@@ -1,0 +1,226 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { asl, DeveloperError } from '@leyyo/core';
+import {
+  BrokerUnavailableError,
+  type Broker,
+  type BrokerMessage,
+  type SubscribeOptions,
+  type Subscription,
+} from '@leyyo/broker';
+
+/** A connected broker for the suite, with how to remove its topics afterwards. */
+export interface BrokerSuiteTarget {
+  readonly broker: Broker;
+  readonly dispose?: (topics: readonly string[], groups: readonly string[]) => Promise<void>;
+}
+
+/** Opens a broker; `prefix` is unique per call, so suites never share topics. */
+export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
+
+/** Waits until the check passes or the time is up. */
+async function until(check: () => boolean, timeoutMs: number): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > end) {
+      throw new Error('timed out');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/**
+ * The behaviour every broker driver must have:
+ * `brokerSuite(2, async (prefix) => ({ broker: ..., dispose: ... }), 30_000)`. The suite closes the
+ * broker at the end, after `dispose`.
+ */
+export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5000): void {
+  const n = String(file);
+  const prefix = `t${String(process.pid)}x${String(Date.now())}`;
+  const topic = (name: string): string => `${prefix}.${name}`;
+  const used: string[] = [];
+  const groups: string[] = [];
+  const purpose = (name: string): string => `${prefix}-${name}`;
+  let target: BrokerSuiteTarget | undefined;
+  let broker: Broker;
+
+  beforeAll(async () => {
+    target = await create(prefix);
+    broker = target.broker;
+    // Every group the suite creates is removed at the end.
+    const subscribe = broker.subscribe.bind(broker);
+    broker.subscribe = async <D>(options: SubscribeOptions<D>): Promise<Subscription> => {
+      const subscription = await subscribe(options);
+      groups.push(subscription.group);
+      return subscription;
+    };
+  });
+
+  afterAll(async () => {
+    if (target === undefined) {
+      return;
+    }
+    await broker.close();
+    await target.dispose?.(
+      used.flatMap((t) => [t, `${t}.dlq`]),
+      groups,
+    );
+  });
+
+  describe(`[${n}.1] publish and consume`, () => {
+    it(`[${n}.1.1] delivers the data, key, version and correlation id`, async () => {
+      const name = topic('order-created');
+      used.push(name);
+      const got: BrokerMessage<{ orderId: number }>[] = [];
+      const correlations: (string | undefined)[] = [];
+      const sub = await broker.subscribe<{ orderId: number }>({
+        topics: name,
+        purpose: purpose('roundtrip'),
+        fromBeginning: true,
+        handler: (m) => {
+          got.push(m);
+          correlations.push(asl.correlationId);
+          return Promise.resolve();
+        },
+      });
+      await asl.run(
+        'test',
+        () => broker.publish(name, { key: 'o1', data: { orderId: 1 }, dataVersion: 2 }),
+        {
+          correlationId: 'corr-1',
+        },
+      );
+      await until(() => got.length === 1, waitMs);
+      expect(got[0]).toMatchObject({
+        topic: name,
+        key: 'o1',
+        data: { orderId: 1 },
+        dataVersion: 2,
+      });
+      expect(got[0]?.headers['correlation-id']).toBe('corr-1');
+      expect(correlations).toEqual(['corr-1']);
+      expect(sub.group.endsWith(`.${prefix}-roundtrip`)).toBe(true);
+      await sub.stop();
+    });
+
+    it(`[${n}.1.2] every group gets every message`, async () => {
+      const name = topic('order-paid');
+      used.push(name);
+      const a: number[] = [];
+      const b: number[] = [];
+      const subA = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('group-a'),
+        fromBeginning: true,
+        handler: (m) => {
+          a.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      const subB = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('group-b'),
+        fromBeginning: true,
+        handler: (m) => {
+          b.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      await broker.publishMany(name, [{ data: 1 }, { data: 2 }, { data: 3 }]);
+      await until(() => a.length === 3 && b.length === 3, waitMs);
+      expect(a).toEqual([1, 2, 3]);
+      expect(b).toEqual([1, 2, 3]);
+      await subA.stop();
+      await subB.stop();
+    });
+  });
+
+  describe(`[${n}.2] failures`, () => {
+    it(`[${n}.2.1] tries a failed message again`, async () => {
+      const name = topic('retry-once');
+      used.push(name);
+      let calls = 0;
+      const sub = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('retrying'),
+        fromBeginning: true,
+        retries: 3,
+        retryDelayMs: 10,
+        handler: () => {
+          calls++;
+          return calls < 3 ? Promise.reject(new Error('not yet')) : Promise.resolve();
+        },
+      });
+      await broker.publish(name, { data: 1 });
+      await until(() => calls === 3, waitMs);
+      await sub.stop();
+    });
+
+    it(`[${n}.2.2] moves a message to the dead letters after its tries`, async () => {
+      const name = topic('always-fails');
+      used.push(name);
+      const dead: BrokerMessage[] = [];
+      const deadSub = await broker.subscribe({
+        topics: `${name}.dlq`,
+        purpose: purpose('dead-letters'),
+        fromBeginning: true,
+        handler: (m) => {
+          dead.push(m);
+          return Promise.resolve();
+        },
+      });
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('failing'),
+        fromBeginning: true,
+        retries: 1,
+        retryDelayMs: 10,
+        handler: () => Promise.reject(new Error('broken')),
+      });
+      await broker.publish(name, { key: 'k', data: { a: 1 } });
+      await until(() => dead.length === 1, waitMs);
+      expect(dead[0]).toMatchObject({ key: 'k', data: { a: 1 } });
+      expect(dead[0]?.headers).toMatchObject({
+        'dlq-error': 'Error',
+        'dlq-attempts': '2',
+        'dlq-topic': name,
+      });
+      await sub.stop();
+      await deadSub.stop();
+    });
+  });
+
+  describe(`[${n}.3] checks`, () => {
+    it(`[${n}.3.1] refuses bad topics, purposes and reserved headers`, async () => {
+      await expect(broker.publish('Orders', { data: 1 })).rejects.toThrow(DeveloperError);
+      await expect(broker.publish('orders', { data: 1 })).rejects.toThrow(DeveloperError);
+      await expect(broker.publish(topic('x.dlq'), { data: 1 })).rejects.toThrow(DeveloperError);
+      await expect(
+        broker.publish(topic('x'), { data: 1, headers: { 'correlation-id': 'mine' } }),
+      ).rejects.toThrow(DeveloperError);
+      await expect(
+        broker.subscribe({ topics: topic('x'), purpose: 'Bad', handler: () => Promise.resolve() }),
+      ).rejects.toThrow(DeveloperError);
+    });
+
+    it(`[${n}.3.2] a broadcast group carries the instance`, async () => {
+      const name = topic('cache-cleared');
+      used.push(name);
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('local-cache'),
+        isBroadcast: true,
+        handler: () => Promise.resolve(),
+      });
+      expect(sub.group.split('.').length).toBe(3);
+      await sub.stop();
+    });
+
+    it(`[${n}.3.3] fails with BrokerUnavailableError once closed`, async () => {
+      await broker.close();
+      await expect(broker.publish(topic('late'), { data: 1 })).rejects.toThrow(
+        BrokerUnavailableError,
+      );
+      await broker.connect();
+    });
+  });
+}

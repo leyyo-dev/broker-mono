@@ -1,0 +1,134 @@
+import {
+  Broker,
+  BrokerSetup,
+  type BrokerSetupOptions,
+  type WireConsumer,
+  type WireConsumerOptions,
+  type WireMessage,
+} from '@leyyo/broker';
+
+interface Group {
+  readonly options: WireConsumerOptions;
+  offset: Map<string, number>;
+  chain: Promise<void>;
+  isStopped: boolean;
+}
+
+/** What `MemoryBroker` keeps: the messages of each topic. */
+export type MemoryTopics = Map<string, WireMessage[]>;
+
+/**
+ * A broker in the process's memory, for tests of code that publishes or consumes:
+ * `MemoryBroker.create().attach()`. Each group gets every message once, in order; a message whose
+ * handling fails comes again to the same group.
+ */
+export class MemoryBroker extends Broker<MemoryTopics> {
+  private readonly _topics: MemoryTopics = new Map();
+  private readonly _groups = new Map<string, Group>();
+  private _isConnected = false;
+
+  /** The setup of a memory broker. */
+  static create(name?: string): BrokerSetup<MemoryBroker> {
+    return new BrokerSetup<MemoryBroker>(name, (o, n) => new MemoryBroker(n, o));
+  }
+
+  protected constructor(name: string | undefined, options: Readonly<BrokerSetupOptions> = {}) {
+    super('memory', name, options.broker);
+  }
+
+  /** The messages of each topic. */
+  get native(): MemoryTopics {
+    return this._topics;
+  }
+
+  /** Whether the broker is open. */
+  get isConnected(): boolean {
+    return this._isConnected;
+  }
+
+  /** Opens the broker. */
+  connect(): Promise<void> {
+    this._isConnected = true;
+    return Promise.resolve();
+  }
+
+  /** Waits until every group handled what was published so far. */
+  async drain(): Promise<void> {
+    await Promise.all([...this._groups.values()].map((g) => g.chain));
+  }
+
+  protected disconnect(): Promise<void> {
+    this._isConnected = false;
+    return Promise.resolve();
+  }
+
+  protected send(topic: string, messages: readonly WireMessage[]): Promise<void> {
+    const list = this._topics.get(topic);
+    if (list === undefined) {
+      return Promise.reject(new Error(`unknown topic ${topic}`));
+    }
+    list.push(...messages);
+    for (const group of this._groups.values()) {
+      if (group.options.topics.includes(topic)) {
+        this._deliver(group);
+      }
+    }
+    return Promise.resolve();
+  }
+
+  protected createTopics(topics: readonly string[]): Promise<void> {
+    for (const topic of topics) {
+      if (!this._topics.has(topic)) {
+        this._topics.set(topic, []);
+      }
+    }
+    return Promise.resolve();
+  }
+
+  protected consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    const existing = this._groups.get(options.group);
+    const offset =
+      existing?.offset ??
+      new Map(
+        options.topics.map((t) => [
+          t,
+          options.fromBeginning ? 0 : (this._topics.get(t)?.length ?? 0),
+        ]),
+      );
+    const group: Group = { options, offset, chain: Promise.resolve(), isStopped: false };
+    this._groups.set(options.group, group);
+    this._deliver(group);
+    return Promise.resolve({
+      stop: async () => {
+        group.isStopped = true;
+        if (this._groups.get(options.group) === group) {
+          this._groups.delete(options.group);
+        }
+        await group.chain;
+      },
+    });
+  }
+
+  private _deliver(group: Group): void {
+    group.chain = group.chain.then(async () => {
+      for (const topic of group.options.topics) {
+        const list = this._topics.get(topic) ?? [];
+        let next = group.offset.get(topic) ?? 0;
+        while (!group.isStopped && next < list.length) {
+          const message = list[next];
+          if (message === undefined) {
+            break;
+          }
+          try {
+            await group.options.onMessage(topic, message);
+            next++;
+            group.offset.set(topic, next);
+          } catch {
+            // Not handled: it comes again with the next delivery.
+            return;
+          }
+        }
+      }
+    });
+  }
+}

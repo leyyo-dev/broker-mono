@@ -1,0 +1,49 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+░██                        ░██
+░██                        ░██
+░████████ ░██░████░███████ ░██    ░██░███████ ░██░████
+░██    ░██░███   ░██    ░██░██   ░██░██    ░██░███
+░██    ░██░██    ░██    ░██░███████ ░█████████░██
+░███   ░██░██    ░██    ░██░██   ░██░██       ░██
+░██░█████ ░██     ░███████ ░██    ░██░███████ ░██
+
+░█████████████  ░███████ ░████████  ░███████
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██░██    ░██░██    ░██░██    ░██
+░██   ░██   ░██ ░███████ ░██    ░██ ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+🟩 leyyo
+🟩 monorepo
+
+🟦 typescript
+
+🟥 x-monorepo
+
+# @leyyo/broker-mono
+
+Message brokers of the Leyyo platform for Node.js: the broker base and its drivers. A broker is
+named, opens at bootstrap and closes at shutdown. Publishing writes the correlation id and the data
+version as headers; every received message runs in a context of its own, is tried again when it
+fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
+
+| Workspace | Folder             | Package               | What it is                                              |
+| --------- | ------------------ | --------------------- | ------------------------------------------------------- |
+| base      | `workspaces/base`  | `@leyyo/broker`       | the broker base, a memory broker and the driver tests   |
+| kafka     | `workspaces/kafka` | `@leyyo/broker-kafka` | the Kafka driver, through the official Confluent client |
+
+## Commands
+
+| Command                    | What it does                                                           |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `npm run check`            | typecheck, lint, format check, knip and the tests                      |
+| `npm run build`            | builds every workspace into its `dist/`                                |
+| `npm test`                 | runs the tests; the Kafka suite runs only when `KAFKA_BROKERS` is set  |
+| `npm run fix`              | formats and fixes lint problems                                        |
+| `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed |
+| `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks |

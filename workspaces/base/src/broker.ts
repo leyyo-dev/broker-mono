@@ -1,0 +1,361 @@
+import { asl, BaseError, DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { BrokerUnavailableError } from './errors.ts';
+
+/** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
+export interface BrokerOptions {
+  /** How many times a failed message is tried again before it goes to the dead letters; 3 by default. */
+  readonly retries?: number;
+  /** The wait before each new try, in milliseconds; 1000 by default. */
+  readonly retryDelayMs?: number;
+}
+
+/** A message to publish. */
+export interface PublishInput<D = unknown> {
+  /** Messages with the same key keep their order. */
+  readonly key?: string;
+  /** The payload; sent as JSON. */
+  readonly data: D;
+  /** The version of the payload's shape; 1 by default. Topics never carry a version. */
+  readonly dataVersion?: number;
+  /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+/** A received message. */
+export interface BrokerMessage<D = unknown> {
+  readonly topic: string;
+  readonly key: string | undefined;
+  readonly data: D;
+  readonly dataVersion: number;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** A consumer: the topics, what it is for, and what it does with each message. */
+export interface SubscribeOptions<D = unknown> {
+  readonly topics: string | readonly string[];
+  /** The purpose of the consumer; the group is `<service>.<purpose>`. */
+  readonly purpose: string;
+  /** Runs for each message in a context of its own, with the message's correlation id. */
+  readonly handler: (message: BrokerMessage<D>) => Promise<void>;
+  /** Every instance receives every message (e.g. clearing a local cache): one group per instance. */
+  readonly isBroadcast?: boolean;
+  /** A new group starts at the oldest message instead of the newest. */
+  readonly fromBeginning?: boolean;
+  /** Tries before the dead letters; the broker's `retries` by default. */
+  readonly retries?: number;
+  /** The wait before each new try; the broker's `retryDelayMs` by default. */
+  readonly retryDelayMs?: number;
+}
+
+/** A running consumer. */
+export interface Subscription {
+  /** The consumer group. */
+  readonly group: string;
+  /** Stops the consumer. */
+  stop(): Promise<void>;
+}
+
+/** A message as the driver sends and receives it. */
+export interface WireMessage {
+  readonly key?: string;
+  readonly value: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** What the driver needs to run a consumer. */
+export interface WireConsumerOptions {
+  readonly group: string;
+  readonly topics: readonly string[];
+  readonly fromBeginning: boolean;
+  /** Handles one message; a rejection means it was not handled and must come again. */
+  readonly onMessage: (topic: string, message: WireMessage) => Promise<void>;
+}
+
+/** A consumer of the driver. */
+export interface WireConsumer {
+  stop(): Promise<void>;
+}
+
+/** Headers the broker writes itself. */
+export const RESERVED_HEADERS: readonly string[] = Object.freeze([
+  'correlation-id',
+  'data-version',
+  'content-type',
+  'dlq-error',
+  'dlq-attempts',
+  'dlq-topic',
+]);
+
+const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
+const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
+const DLQ = '.dlq';
+
+const log = logger.named('leyyo.broker');
+
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * A named connection to a message broker. Drivers extend it and implement the protected methods;
+ * the base checks topics and groups, writes the headers, runs every message in a context of its
+ * own, retries failed messages and moves them to `<topic>.dlq` at the end.
+ */
+export abstract class Broker<N = unknown> {
+  /** The name of the broker, unique among the brokers of the process. */
+  readonly name: string;
+  /** The driver, e.g. `kafka`. */
+  readonly tech: string;
+  private readonly _brokerOptions: BrokerOptions;
+  private readonly _brokerTopics = new Set<string>();
+  private readonly _brokerConsumers = new Set<WireConsumer>();
+
+  /**
+   * Takes the driver, the name and the Leyyo options.
+   * @throws {DeveloperError} `leyyo.broker.invalid-name`, `leyyo.broker.invalid-options`.
+   */
+  protected constructor(tech: string, name: string | undefined, options: BrokerOptions = {}) {
+    const given = name ?? 'default';
+    if (!NAME.test(given)) {
+      throw new DeveloperError('leyyo.broker.invalid-name', 'A broker name is kebab-case', {
+        name: given,
+      });
+    }
+    for (const [option, value] of Object.entries(options)) {
+      if (!Number.isSafeInteger(value) || (value as number) < 0) {
+        throw new DeveloperError(
+          'leyyo.broker.invalid-options',
+          `${option} is a non-negative integer`,
+          { option, value },
+        );
+      }
+    }
+    this.tech = tech;
+    this.name = given;
+    this._brokerOptions = options;
+  }
+
+  /** The client of the driver's library, for what Leyyo does not offer. */
+  abstract get native(): N;
+
+  /** Whether the connection is open. */
+  abstract get isConnected(): boolean;
+
+  /** Opens the connection; the lifecycle calls it at bootstrap. */
+  abstract connect(): Promise<void>;
+
+  /** Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. */
+  async close(): Promise<void> {
+    const consumers = [...this._brokerConsumers];
+    this._brokerConsumers.clear();
+    await Promise.allSettled(consumers.map((c) => c.stop()));
+    this._brokerTopics.clear();
+    await this.disconnect();
+  }
+
+  /**
+   * Publishes one message; the topic is created once when it is missing.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.reserved-header`.
+   * @throws {BrokerUnavailableError} When the broker does not take it.
+   */
+  async publish<D>(topic: string, input: PublishInput<D>): Promise<void> {
+    await this.publishMany(topic, [input]);
+  }
+
+  /** Publishes messages of one topic together. */
+  async publishMany<D>(topic: string, inputs: readonly PublishInput<D>[]): Promise<void> {
+    this._checkTopic(topic, false);
+    if (inputs.length === 0) {
+      return;
+    }
+    const messages = inputs.map((i) => this._wire(i));
+    await this._run('publish', async () => {
+      await this._ensure([topic]);
+      await this.send(topic, messages);
+    });
+  }
+
+  /**
+   * Starts a consumer of the group `<service>.<purpose>` (with the instance for a broadcast). Its
+   * topics and their dead-letter topics are created when missing.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`.
+   */
+  async subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
+    const topics = typeof options.topics === 'string' ? [options.topics] : [...options.topics];
+    topics.forEach((t) => {
+      this._checkTopic(t, true);
+    });
+    if (!NAME.test(options.purpose)) {
+      throw new DeveloperError('leyyo.broker.invalid-purpose', 'A purpose is kebab-case', {
+        purpose: options.purpose,
+      });
+    }
+    const service = systemInfo.serviceName ?? 'service';
+    const group = [
+      service,
+      options.purpose,
+      ...(options.isBroadcast === true ? [this._instance()] : []),
+    ].join('.');
+    const retries = options.retries ?? this._brokerOptions.retries ?? 3;
+    const delayMs = options.retryDelayMs ?? this._brokerOptions.retryDelayMs ?? 1000;
+    const consumer = await this._run('subscribe', async () => {
+      await this._ensure([
+        ...topics,
+        ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
+      ]);
+      return this.consume({
+        group,
+        topics,
+        fromBeginning: options.fromBeginning === true,
+        onMessage: (topic, wire) => this._handle(topic, wire, options.handler, retries, delayMs),
+      });
+    });
+    this._brokerConsumers.add(consumer);
+    return {
+      group,
+      stop: async () => {
+        this._brokerConsumers.delete(consumer);
+        await consumer.stop();
+      },
+    };
+  }
+
+  /** Creates topics that are missing; for setup commands and tests. */
+  async ensureTopics(topics: readonly string[]): Promise<void> {
+    topics.forEach((t) => {
+      this._checkTopic(t, true);
+    });
+    await this._run('ensureTopics', () => this._ensure(topics));
+  }
+
+  /** Sends messages to a topic that exists. */
+  protected abstract send(topic: string, messages: readonly WireMessage[]): Promise<void>;
+  /** Creates the topics that do not exist. */
+  protected abstract createTopics(topics: readonly string[]): Promise<void>;
+  /** Starts a consumer of a group. */
+  protected abstract consume(options: WireConsumerOptions): Promise<WireConsumer>;
+  /** Closes the connection; consumers are stopped already. */
+  protected abstract disconnect(): Promise<void>;
+
+  private async _ensure(topics: readonly string[]): Promise<void> {
+    const missing = topics.filter((t) => !this._brokerTopics.has(t));
+    if (missing.length > 0) {
+      await this.createTopics(missing);
+      missing.forEach((t) => this._brokerTopics.add(t));
+    }
+  }
+
+  private _wire<D>(input: PublishInput<D>): WireMessage {
+    const own = input.headers ?? {};
+    for (const name of Object.keys(own)) {
+      if (RESERVED_HEADERS.includes(name.toLowerCase())) {
+        throw new DeveloperError('leyyo.broker.reserved-header', 'The broker writes this header', {
+          header: name,
+        });
+      }
+    }
+    const correlationId = asl.correlationId;
+    return {
+      ...(input.key === undefined ? {} : { key: input.key }),
+      value: JSON.stringify(input.data),
+      headers: {
+        ...own,
+        'content-type': 'application/json',
+        'data-version': String(input.dataVersion ?? 1),
+        ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
+      },
+    };
+  }
+
+  /** Runs the handler with retries; at the end the message goes to the dead letters. */
+  private async _handle<D>(
+    topic: string,
+    wire: WireMessage,
+    handler: (message: BrokerMessage<D>) => Promise<void>,
+    retries: number,
+    delayMs: number,
+  ): Promise<void> {
+    const correlationId = wire.headers['correlation-id'];
+    let lastError: unknown;
+    let attempts = 0;
+    let message: BrokerMessage<D> | undefined;
+    try {
+      message = {
+        topic,
+        key: wire.key,
+        data: JSON.parse(wire.value) as D,
+        dataVersion: Number(wire.headers['data-version'] ?? 1),
+        headers: wire.headers,
+      };
+    } catch (e) {
+      lastError = e;
+    }
+    while (message !== undefined && attempts <= retries) {
+      attempts++;
+      const current = message;
+      try {
+        await asl.run(
+          'event',
+          () => handler(current),
+          correlationId === undefined ? {} : { correlationId },
+        );
+        return;
+      } catch (e) {
+        lastError = e;
+        if (attempts <= retries) {
+          await wait(delayMs);
+        }
+      }
+    }
+    if (topic.endsWith(DLQ)) {
+      log.error('a dead letter could not be handled', lastError, { topic, attempts });
+      return;
+    }
+    log.error('a message goes to the dead letters', lastError, { topic, attempts });
+    const name = lastError instanceof Error ? lastError.name : typeof lastError;
+    await this.send(topic + DLQ, [
+      {
+        ...(wire.key === undefined ? {} : { key: wire.key }),
+        value: wire.value,
+        headers: {
+          ...wire.headers,
+          'dlq-error': name,
+          'dlq-attempts': String(attempts),
+          'dlq-topic': topic,
+        },
+      },
+    ]);
+  }
+
+  private _checkTopic(topic: string, isDlqAllowed: boolean): void {
+    const isDlq = topic.endsWith(DLQ);
+    const base = isDlq ? topic.slice(0, -DLQ.length) : topic;
+    if (!TOPIC.test(base) || (isDlq && !isDlqAllowed)) {
+      throw new DeveloperError(
+        'leyyo.broker.invalid-topic',
+        'A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq',
+        { topic },
+      );
+    }
+  }
+
+  private _instance(): string {
+    return systemInfo.hostname.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  }
+
+  private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
+    if (!this.isConnected) {
+      throw new BrokerUnavailableError({ broker: this.name, op });
+    }
+    try {
+      return await call();
+    } catch (e) {
+      if (e instanceof BaseError) {
+        throw e;
+      }
+      throw BrokerUnavailableError.from(e, { broker: this.name, op });
+    }
+  }
+}
