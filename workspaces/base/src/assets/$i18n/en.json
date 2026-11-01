@@ -1,0 +1,5 @@
+{
+  "leyyo.broker.error": {
+    "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})"
+  }
+}
