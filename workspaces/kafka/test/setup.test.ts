@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { config, DeveloperError } from '@leyyo/core';
+import { config, DeveloperError, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
 import { KafkaBroker } from '@leyyo/broker-kafka';
 
@@ -25,5 +25,13 @@ describe('[3.1] setup without a cluster', () => {
         (e: unknown) => e,
       );
     expect((error as DeveloperError).code).toBe('leyyo.broker.kafka.missing-brokers');
+  });
+});
+
+describe('[3.2] stereotype', () => {
+  it('[3.2.1] an attached Kafka broker is a `broker:kafka`', () => {
+    const broker = KafkaBroker.create('typed').attach();
+    expect(stereotypes.of(broker)?.kind).toBe('broker');
+    expect(stereotypes.of(broker)?.sub).toBe('kafka');
   });
 });

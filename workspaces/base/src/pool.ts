@@ -1,5 +1,18 @@
-import { DeveloperError } from '@leyyo/core';
+import { DeveloperError, stereotypes } from '@leyyo/core';
 import type { Broker } from './broker.ts';
+
+declare module '@leyyo/core' {
+  interface StereotypeMap {
+    broker: true;
+  }
+}
+
+// The registry is global and tests load the package again, so it is defined once.
+if (!stereotypes.has('broker')) {
+  stereotypes.define('broker', {
+    description: 'A connection to a message broker; the driver is its sub-kind',
+  });
+}
 
 /** The brokers of the process, by name. */
 export interface BrokerPool {
@@ -63,6 +76,7 @@ export class BrokerPoolImpl implements BrokerPool {
       );
     }
     this._brokers.set(broker.name, broker);
+    stereotypes.$leyyo.mark(broker, 'broker', { sub: broker.tech });
   }
 
   /**

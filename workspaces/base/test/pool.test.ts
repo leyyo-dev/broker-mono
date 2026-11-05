@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError } from '@leyyo/core';
+import { DeveloperError, stereotypes } from '@leyyo/core';
 import { brokers, BrokerHost } from '@leyyo/broker';
 import { MemoryBroker } from '@leyyo/broker/testing';
 
@@ -67,5 +67,13 @@ describe('[3.3] host', () => {
   it('[3.3.2] a setup never attached stops the bootstrap', async () => {
     MemoryBroker.create('lost');
     await expect(new BrokerHost().connect()).rejects.toThrow(DeveloperError);
+  });
+});
+
+describe('[3.4] stereotype', () => {
+  it('[3.4.1] an attached broker is a `broker` with its driver as the sub-kind', () => {
+    const main = MemoryBroker.create('main').attach();
+    expect(stereotypes.of(main)?.kind).toBe('broker');
+    expect(stereotypes.of(main)?.sub).toBe('memory');
   });
 });
