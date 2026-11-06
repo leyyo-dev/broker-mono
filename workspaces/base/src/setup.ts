@@ -1,4 +1,4 @@
-import { DeveloperError } from '@leyyo/core';
+import { attachGuard, DeveloperError } from '@leyyo/core';
 import type { Broker, BrokerOptions } from './broker.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
 
@@ -40,11 +40,13 @@ export class BrokerSetup<C extends Broker, O extends BrokerSetupOptions = Broker
 
   /**
    * Creates the broker and adds it to the pool; it opens at bootstrap.
-   * @throws {DeveloperError} `leyyo.broker.attached`, `leyyo.broker.duplicate-name` and the checks
+   * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.broker.attached`, `leyyo.broker.duplicate-name` and the checks
    * of the broker.
    */
   attach(): C {
     this._assertOpen();
+    attachGuard.check({ kind: 'broker', name: this._name ?? 'default', owner: '@leyyo/broker' });
     this._isUsed = true;
     const broker = this._create(this._options, this._name);
     brokerPool.add(this, broker);
