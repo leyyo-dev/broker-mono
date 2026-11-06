@@ -10,6 +10,7 @@ import {
 import confluent from '@confluentinc/kafka-javascript';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { KafkaConfig } from './config/kafka.config.ts';
+import { kafkaCall } from './kafka-call.ctx.ts';
 
 /** The client of the Confluent library, in its KafkaJS-compatible form. */
 export type KafkaClient = KafkaJS.Kafka;
@@ -163,7 +164,7 @@ export class KafkaBroker extends Broker<KafkaClient> {
     await consumer.connect();
     await consumer.subscribe({ topics: [...options.topics] });
     await consumer.run({
-      eachMessage: async ({ topic, message }) => {
+      eachMessage: async ({ topic, partition, message }) => {
         const headers: Record<string, string> = {};
         for (const [k, v] of Object.entries(message.headers ?? {})) {
           const text = headerText(v);
@@ -175,6 +176,9 @@ export class KafkaBroker extends Broker<KafkaClient> {
           ...(message.key === null ? {} : { key: message.key.toString() }),
           value: message.value?.toString() ?? 'null',
           headers,
+          writeCallFields: () => {
+            kafkaCall.setAll({ partition, offset: message.offset });
+          },
         });
       },
     });

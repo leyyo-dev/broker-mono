@@ -120,7 +120,10 @@ export class MemoryBroker extends Broker<MemoryTopics> {
             break;
           }
           try {
-            await group.options.onMessage(topic, message);
+            await group.options.onMessage(topic, {
+              ...message,
+              messageId: `${topic}:${String(next)}`,
+            });
             next++;
             group.offset.set(topic, next);
           } catch {

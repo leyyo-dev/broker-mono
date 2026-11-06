@@ -1,5 +1,4 @@
 import {
-  asl,
   builtin,
   compileHandler,
   defineEndpoint,
@@ -148,7 +147,7 @@ class ListenerPoolImpl implements ListenerPool {
     const plans = new Map<string, HandlerPlan>();
     for (const entry of registry.decoratorsOf(cls, { def: onEventDef })) {
       const member = entry.member ?? '';
-      const plan = compileHandler(cls, member, compile);
+      const plan = compileHandler(cls, member, { ...compile, joinScope: true });
       for (const topic of entry.options as readonly string[]) {
         const other = plans.get(topic);
         if (other !== undefined) {
@@ -178,12 +177,10 @@ class ListenerPoolImpl implements ListenerPool {
     if (plan === undefined) {
       return;
     }
-    const correlationId = message.headers['correlation-id'];
+    // The plan joins the event context the broker opened, with its correlation id and messaging
+    // fields; the message itself stays in the handler context (ctx.6.2).
     const result = await plan.invoke(message.data, (ctx) => {
-      if (correlationId !== undefined) {
-        asl.setCorrelationId(correlationId);
-      }
-      ctx.set(EVENT_MESSAGE, message);
+      ctx.setLocal(EVENT_MESSAGE, message);
     });
     if (!result.ok) {
       throw result.error;

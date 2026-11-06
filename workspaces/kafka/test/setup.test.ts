@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { config, DeveloperError, stereotypes } from '@leyyo/core';
+import { asl, config, DeveloperError, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { KafkaBroker } from '@leyyo/broker-kafka';
+import { KafkaBroker, kafkaCall } from '@leyyo/broker-kafka';
 
 afterEach(() => {
   brokers.$testReset();
@@ -33,5 +33,24 @@ describe('[3.2] stereotype', () => {
     const broker = KafkaBroker.create('typed').attach();
     expect(stereotypes.of(broker)?.kind).toBe('broker');
     expect(stereotypes.of(broker)?.sub).toBe('kafka');
+  });
+});
+
+describe('[3.3] call fields', () => {
+  it('[3.3.1] kafkaCall holds the partition and the offset of an event', async () => {
+    await asl.$test({ kind: 'event' }, () => {
+      kafkaCall.setAll({ partition: 2, offset: '40' });
+      expect([kafkaCall.partition, kafkaCall.offset]).toEqual([2, '40']);
+      return Promise.resolve();
+    });
+  });
+
+  it('[3.3.2] kafkaCall is only for event contexts', async () => {
+    await asl.$test({ kind: 'http' }, () => {
+      expect(() => {
+        kafkaCall.setAll({ partition: 0, offset: '0' });
+      }).toThrow(DeveloperError);
+      return Promise.resolve();
+    });
   });
 });

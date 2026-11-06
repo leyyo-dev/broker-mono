@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asl, DeveloperError } from '@leyyo/core';
+import { asl, DeveloperError, messaging } from '@leyyo/core';
 import {
   BrokerUnavailableError,
   type Broker,
@@ -131,6 +131,34 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       expect(b).toEqual([1, 2, 3]);
       await subA.stop();
       await subB.stop();
+    });
+
+    it(`[${n}.1.3] writes the messaging fields of every attempt`, async () => {
+      const name = topic('order-shipped');
+      used.push(name);
+      const seen: Record<string, string | number | undefined>[] = [];
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('fields'),
+        fromBeginning: true,
+        retries: 1,
+        retryDelayMs: 0,
+        handler: () => {
+          const { system, destination, group, attempt } = messaging;
+          seen.push({ system, destination, group, attempt });
+          return seen.length === 1
+            ? Promise.reject(new Error('first try fails'))
+            : Promise.resolve();
+        },
+      });
+      await broker.publish(name, { data: 1 });
+      await until(() => seen.length === 2, waitMs);
+      const fields = { system: broker.tech, destination: name, group: sub.group };
+      expect(seen).toEqual([
+        { ...fields, attempt: 1 },
+        { ...fields, attempt: 2 },
+      ]);
+      await sub.stop();
     });
   });
 

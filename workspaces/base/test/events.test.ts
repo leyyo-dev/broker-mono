@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   asl,
+  callHandler,
   container,
   DeveloperError,
   Field,
   Input,
+  messaging,
   stereotypes,
   systemInfo,
   ValidationError,
@@ -59,6 +61,27 @@ class AuditTrailListener {
   }
 }
 
+const calls: Record<string, unknown>[] = [];
+
+@Listener({ purpose: 'shipping' })
+class ShipmentListener {
+  @OnEvent('orders.order-shipped')
+  shipped(_data: unknown, ctx: HandlerContext): Promise<void> {
+    calls.push({
+      system: messaging.system,
+      destination: messaging.destination,
+      group: messaging.group,
+      messageId: messaging.messageId,
+      attempt: messaging.attempt,
+      handler: callHandler.name,
+      inContext: asl.find(EVENT_MESSAGE) !== undefined,
+      inHandler: ctx.find(EVENT_MESSAGE)?.topic,
+      correlationId: asl.correlationId,
+    });
+    return Promise.resolve();
+  }
+}
+
 @Producer()
 class OrderProducer {
   @Publish('orders.order-created', { dataVersion: 2 })
@@ -80,6 +103,7 @@ afterEach(async () => {
   listeners.$testReset();
   brokers.$testReset();
   got.length = 0;
+  calls.length = 0;
   failures = 0;
 });
 
@@ -136,6 +160,29 @@ describe('[5.1] listener', () => {
 
   it('[5.1.6] a missing broker stops the mount', async () => {
     await expect(listeners.mount({ listeners: [OrderListener] })).rejects.toThrow(DeveloperError);
+  });
+
+  it('[5.1.7] runs in the event context with its call fields, the message only in ctx', async () => {
+    const broker = await open();
+    await listeners.mount({ listeners: [ShipmentListener] });
+    await asl.run('test', () => broker.publish('orders.order-shipped', { data: {} }), {
+      correlationId: 'c-7',
+    });
+    await broker.drain();
+    const [group] = listeners.list().map((i) => i.group);
+    expect(calls).toEqual([
+      {
+        system: 'memory',
+        destination: 'orders.order-shipped',
+        group,
+        messageId: 'orders.order-shipped:0',
+        attempt: 1,
+        handler: expect.stringContaining('ShipmentListener.shipped') as unknown,
+        inContext: false,
+        inHandler: 'orders.order-shipped',
+        correlationId: 'c-7',
+      },
+    ]);
   });
 });
 

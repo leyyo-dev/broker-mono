@@ -1,6 +1,6 @@
-import { describe } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
-import { KafkaBroker } from '@leyyo/broker-kafka';
+import { KafkaBroker, kafkaCall } from '@leyyo/broker-kafka';
 
 // Runs against a real cluster when KAFKA_BROKERS is set (e.g. `localhost:9094` of the local docker
 // Kafka); skipped otherwise. Every run uses topics of its own and deletes them at the end.
@@ -36,6 +36,46 @@ describe.skipIf(brokers === undefined)(
       },
       60_000,
     );
+
+    describe('[2.4] kafka call fields', () => {
+      it('[2.4.1] a received message has its partition and offset in the context', async () => {
+        const prefix = `f${String(process.pid)}x${String(Date.now())}`;
+        const topic = `${prefix}.order-placed`;
+        const broker = KafkaBroker.create(prefix)
+          .kafka({ brokers: (brokers ?? '').split(';'), partitions: 1 })
+          .attach();
+        await broker.connect();
+        const seen: { partition: number | undefined; offset: string | undefined }[] = [];
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: `${prefix}-fields`,
+          fromBeginning: true,
+          handler: () => {
+            seen.push({ partition: kafkaCall.partition, offset: kafkaCall.offset });
+            return Promise.resolve();
+          },
+        });
+        try {
+          await broker.publish(topic, { data: 1 });
+          const end = Date.now() + 60_000;
+          while (seen.length === 0 && Date.now() < end) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          expect(seen).toEqual([{ partition: 0, offset: '0' }]);
+        } finally {
+          await sub.stop();
+          const admin = broker.native.admin();
+          await admin.connect();
+          await admin.deleteTopics({ topics: [topic, `${topic}.dlq`] });
+          const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+          if (known.has(sub.group)) {
+            await admin.deleteGroups([sub.group]);
+          }
+          await admin.disconnect();
+          await broker.close();
+        }
+      }, 90_000);
+    });
   },
   180_000,
 );

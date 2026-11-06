@@ -1,6 +1,7 @@
 import './guard.ts';
 
 export { KafkaConfig } from './config/kafka.config.ts';
+export { kafkaCall, type KafkaCallFields } from './kafka-call.ctx.ts';
 export {
   KafkaBroker,
   KafkaSetup,

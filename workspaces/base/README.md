@@ -50,6 +50,9 @@ await main.subscribe({
 - A failed message is tried again (`retries`, `retryDelayMs`; 3 and 1000 by default), then moved to
   `<topic>.dlq` with `dlq-error`, `dlq-attempts` and `dlq-topic` headers.
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
+- Every message runs in an `event` context with the `messaging` fields of `@leyyo/core`: `system`
+  (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
+  `attempt`. A driver adds only what it alone has (`kafkaCall` of `@leyyo/broker-kafka`).
 - `@leyyo/broker/testing` has `MemoryBroker` and `brokerSuite`, the tests every driver passes.
 
 ## Listeners and producers
@@ -91,8 +94,9 @@ export class OrderProducer {
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
   `isBroadcast`, `fromBeginning`, `retries` and `retryDelayMs`. They are subscribed at bootstrap,
   after the brokers open, and stopped at shutdown.
-- A listener method runs through the handler pipeline of `@leyyo/core` (context `event`):
-  middleware, `@Input`, duration limits. Data that does not pass `@Input` goes to the dead letters
+- A listener method runs through the handler pipeline of `@leyyo/core` in the event context of its
+  message: middleware, `@Input`, duration limits. The message itself is only in the handler
+  context (`ctx.get(EVENT_MESSAGE)`), never in the async local storage. Data that does not pass `@Input` goes to the dead letters
   without retries.
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.

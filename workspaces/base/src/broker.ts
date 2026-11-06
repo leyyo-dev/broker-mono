@@ -1,4 +1,12 @@
-import { asl, BaseError, DeveloperError, logger, systemInfo, ValidationError } from '@leyyo/core';
+import {
+  asl,
+  BaseError,
+  DeveloperError,
+  logger,
+  messaging,
+  systemInfo,
+  ValidationError,
+} from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 
 /** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
@@ -60,6 +68,13 @@ export interface WireMessage {
   readonly key?: string;
   readonly value: string;
   readonly headers: Readonly<Record<string, string>>;
+  /** The id the system gives a received message, if any; `messaging.messageId`. */
+  readonly messageId?: string;
+  /**
+   * Writes the call fields only the driver has (a Kafka partition and offset) into the context of
+   * a received message; the base runs it in that context, after `messaging`.
+   */
+  readonly writeCallFields?: () => void;
 }
 
 /** What the driver needs to run a consumer. */
@@ -209,7 +224,8 @@ export abstract class Broker<N = unknown> {
         group,
         topics,
         fromBeginning: options.fromBeginning === true,
-        onMessage: (topic, wire) => this._handle(topic, wire, options.handler, retries, delayMs),
+        onMessage: (topic, wire) =>
+          this._handle(topic, group, wire, options.handler, retries, delayMs),
       });
     });
     this._brokerConsumers.add(consumer);
@@ -272,6 +288,7 @@ export abstract class Broker<N = unknown> {
   /** Runs the handler with retries; at the end the message goes to the dead letters. */
   private async _handle<D>(
     topic: string,
+    group: string,
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retries: number,
@@ -295,10 +312,21 @@ export abstract class Broker<N = unknown> {
     while (message !== undefined && attempts <= retries) {
       attempts++;
       const current = message;
+      const attempt = attempts;
       try {
         await asl.run(
           'event',
-          () => handler(current),
+          () => {
+            messaging.setAll({
+              system: this.tech,
+              destination: topic,
+              group,
+              attempt,
+              ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
+            });
+            wire.writeCallFields?.();
+            return handler(current);
+          },
           correlationId === undefined ? {} : { correlationId },
         );
         return;

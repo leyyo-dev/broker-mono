@@ -48,3 +48,5 @@ KafkaBroker.create('events').kafka({ brokers, ssl: true, sasl, partitions: 6 }).
   gives them.
 - Missing topics are created with `partitions` partitions (3 by default), so the cluster's automatic
   topic creation can stay off.
+- A received message also has `kafkaCall.partition` and `kafkaCall.offset` (text, 64-bit) in its
+  context, next to the `messaging` fields of `@leyyo/core`.
