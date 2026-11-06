@@ -1,9 +1,11 @@
 import {
   asl,
   BaseError,
+  correlation,
   DeveloperError,
   logger,
   messaging,
+  propagation,
   systemInfo,
   ValidationError,
 } from '@leyyo/core';
@@ -93,7 +95,7 @@ export interface WireConsumer {
 
 /** Headers the broker writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
-  'correlation-id',
+  correlation.eventHeader,
   'data-version',
   'content-type',
   'dlq-error',
@@ -272,16 +274,17 @@ export abstract class Broker<N = unknown> {
         });
       }
     }
-    const correlationId = asl.correlationId;
+    const headers: Record<string, string> = {
+      ...own,
+      'content-type': 'application/json',
+      'data-version': String(input.dataVersion ?? 1),
+    };
+    correlation.toEvent(headers);
+    propagation.toHeaders(headers);
     return {
       ...(input.key === undefined ? {} : { key: input.key }),
       value: JSON.stringify(input.data),
-      headers: {
-        ...own,
-        'content-type': 'application/json',
-        'data-version': String(input.dataVersion ?? 1),
-        ...(correlationId === undefined ? {} : { 'correlation-id': correlationId }),
-      },
+      headers,
     };
   }
 
@@ -294,7 +297,7 @@ export abstract class Broker<N = unknown> {
     retries: number,
     delayMs: number,
   ): Promise<void> {
-    const correlationId = wire.headers['correlation-id'];
+    const correlationId = correlation.fromEvent(wire.headers);
     let lastError: unknown;
     let attempts = 0;
     let message: BrokerMessage<D> | undefined;
@@ -324,6 +327,7 @@ export abstract class Broker<N = unknown> {
               attempt,
               ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
             });
+            propagation.fromHeaders(wire.headers);
             wire.writeCallFields?.();
             return handler(current);
           },

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker",
-  "version": "4.1.13",
+  "version": "4.1.14",
   "description": "The message broker base of the Leyyo platform for Node.js: named brokers, publishing, consumer groups, retries and dead letters, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^4.1.56",
+    "@leyyo/core": "^4.1.64",
     "vitest": "^5.0.0"
   },
   "peerDependenciesMeta": {
@@ -68,6 +68,6 @@
     }
   },
   "devDependencies": {
-    "@leyyo/core": "^4.1.56"
+    "@leyyo/core": "^4.1.64"
   }
 }

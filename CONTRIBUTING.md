@@ -25,6 +25,9 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Brokers are not providers (`prv.6.1`): a driver extends `Broker` and its setup `BrokerSetup`;
   `.attach()` adds the broker to the pool (`brokers.get(name)`), and `BrokerHost` opens and closes
   them with the lifecycle.
+- The correlation id travels in `correlation-id` (`correlation.toEvent` / `fromEvent` of
+  `@leyyo/core`), the context fields marked `propagate` in the W3C `baggage` header
+  (`propagation`); the broker writes both and sets them again in the listener's context.
 - Topics and groups follow `nam.9`: `<domain>.<event-name>`, no version in the name (`dataVersion`
   travels in a header), groups `<service>.<purpose>`, one group per instance for a broadcast, and
   `<topic>.dlq` created and written only by the broker.

@@ -3,6 +3,7 @@ import {
   asl,
   callHandler,
   container,
+  defineAslRules,
   DeveloperError,
   Field,
   Input,
@@ -216,5 +217,32 @@ describe('[5.2] producer', () => {
 
   it('[5.2.4] a @Publish method outside a producer throws', () => {
     expect(() => published()).toThrow(DeveloperError);
+  });
+});
+
+describe('[5.3] propagation', () => {
+  it('[5.3.1] the propagated context fields reach the listener, in the baggage header', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
+      tenantId: { type: 'text', propagate: true },
+    });
+    const broker = await open();
+    const seen: (string | undefined)[] = [];
+    await broker.subscribe({
+      topics: 'tenants.tenant-seen',
+      purpose: 'propagation',
+      fromBeginning: true,
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    await asl.run('test', async () => {
+      tenant.set('tenantId', 't-9');
+      await broker.publish('tenants.tenant-seen', { data: 1 });
+    });
+    await broker.drain();
+    expect(seen).toEqual(['t-9']);
+    const [sent] = broker.native.get('tenants.tenant-seen') ?? [];
+    expect(sent?.headers['baggage']).toBe('test.broker.Tenant.tenantId=%22t-9%22');
   });
 });
