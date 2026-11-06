@@ -16,3 +16,20 @@ export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 export { BrokerHost } from './host.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupOptions } from './setup.ts';
+export {
+  EVENT_MESSAGE,
+  Listener,
+  listeners,
+  OnEvent,
+  type ListenerMountOptions,
+  type ListenerOptions,
+  type ListenerPool,
+} from './listener.ts';
+export {
+  Producer,
+  Publish,
+  published,
+  type ProduceOptions,
+  type ProducerOptions,
+  type PublishSpec,
+} from './producer.ts';

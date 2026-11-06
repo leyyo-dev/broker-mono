@@ -51,3 +51,48 @@ await main.subscribe({
   `<topic>.dlq` with `dlq-error`, `dlq-attempts` and `dlq-topic` headers.
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
 - `@leyyo/broker/testing` has `MemoryBroker` and `brokerSuite`, the tests every driver passes.
+
+## Listeners and producers
+
+The event side of controllers and remotes: classes whose methods handle or publish events.
+
+```ts
+import { Input } from '@leyyo/core';
+import {
+  Listener,
+  OnEvent,
+  Producer,
+  Publish,
+  published,
+  type ProduceOptions,
+} from '@leyyo/broker';
+
+@Listener({ purpose: 'billing' }) // group: <service>.billing; OrderListener → order without it
+export class OrderListener {
+  @OnEvent('orders.order-created')
+  @Input(OrderCreatedDto)
+  async created(data: OrderCreatedDto, ctx: HandlerContext): Promise<void> {
+    const { key } = ctx.get(EVENT_MESSAGE);
+    await invoices.create(data);
+  }
+}
+
+@Producer() // broker: `default`, or `@Producer({ broker: 'main' })`
+export class OrderProducer {
+  @Publish('orders.order-created', { dataVersion: 2 })
+  @Input(OrderCreatedDto)
+  created(data: OrderCreatedDto, options?: ProduceOptions): Promise<void> {
+    return published(data, options); // replaced by @Producer
+  }
+}
+```
+
+- Both are injectable; their stereotypes are `listener` and `producer`.
+- The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
+  `isBroadcast`, `fromBeginning`, `retries` and `retryDelayMs`. They are subscribed at bootstrap,
+  after the brokers open, and stopped at shutdown.
+- A listener method runs through the handler pipeline of `@leyyo/core` (context `event`):
+  middleware, `@Input`, duration limits. Data that does not pass `@Input` goes to the dead letters
+  without retries.
+- A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
+  nothing.

@@ -1,0 +1,202 @@
+import {
+  asl,
+  builtin,
+  compileHandler,
+  defineEndpoint,
+  defineHost,
+  DeveloperError,
+  registry,
+  stereotypes,
+  token,
+  type AnyClass,
+  type CompileOptions,
+  type HandlerPlan,
+} from '@leyyo/core';
+import type { BrokerMessage, Subscription } from './broker.ts';
+import { brokers } from './pool.ts';
+
+/** Options of `@Listener`; they hold for every event of the class. */
+export interface ListenerOptions {
+  /** The broker it listens on; `default` when left out. */
+  readonly broker?: string;
+  /**
+   * The purpose of its consumer group, `<service>.<purpose>`; the class name in kebab-case without
+   * `Listener` when left out (`OrderBillingListener` → `order-billing`).
+   */
+  readonly purpose?: string;
+  /** Every instance receives every message (e.g. clearing a local cache): one group per instance. */
+  readonly isBroadcast?: boolean;
+  /** A new group starts at the oldest message instead of the newest. */
+  readonly fromBeginning?: boolean;
+  /** Tries before the dead letters; the broker's `retries` by default. */
+  readonly retries?: number;
+  /** The wait before each new try; the broker's `retryDelayMs` by default. */
+  readonly retryDelayMs?: number;
+}
+
+/** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
+export const EVENT_MESSAGE = token<BrokerMessage>('leyyo.broker.EventMessage');
+
+declare module '@leyyo/core' {
+  interface StereotypeMap {
+    listener: true;
+  }
+}
+
+// The registry is global and tests load the package again, so it is defined once.
+if (!stereotypes.has('listener')) {
+  stereotypes.define('listener', {
+    description: 'A class that handles events of a broker',
+    suffix: 'listener',
+    overrides: ['service', 'host'],
+  });
+}
+
+const listenerDef = builtin('leyyo.broker.Listener', () =>
+  defineHost<ListenerOptions | undefined>({
+    fqn: 'leyyo.broker.Listener',
+    context: 'event',
+    stereotype: 'listener',
+  }),
+);
+
+const onEventDef = builtin('leyyo.broker.OnEvent', () =>
+  defineEndpoint<readonly string[]>({
+    fqn: 'leyyo.broker.OnEvent',
+    context: 'event',
+    validate: (topics) => {
+      if (topics.length === 0) {
+        throw new DeveloperError('leyyo.broker.no-topics', '@OnEvent takes at least one topic');
+      }
+    },
+  }),
+);
+
+/**
+ * A class whose `@OnEvent` methods handle the events of a broker, the event side of a controller.
+ * Its methods share one consumer group; listeners are injectable.
+ * ```ts
+ * @Listener({ purpose: 'billing' })
+ * export class OrderListener {
+ *   @OnEvent('orders.order-created')
+ *   @Input(OrderCreatedDto)
+ *   async created(data: OrderCreatedDto): Promise<void> { ... }
+ * }
+ * ```
+ */
+export const Listener = listenerDef.factory((options?: ListenerOptions) =>
+  listenerDef.decorate(options),
+);
+
+/**
+ * A method of a `@Listener` that handles the messages of a topic (or several). The data goes
+ * through `@Input` first; data that does not pass it goes to the dead letters without retries.
+ */
+export const OnEvent = onEventDef.factory((topic: string, ...more: string[]) =>
+  onEventDef.decorate([topic, ...more]),
+);
+
+/** Options of `listeners.mount`. */
+export interface ListenerMountOptions extends CompileOptions {
+  /** The listener classes; every `@Listener` class by default. */
+  readonly listeners?: readonly AnyClass[];
+}
+
+/** The listeners of the process: subscribed once, after the brokers are open. */
+export interface ListenerPool {
+  /**
+   * Compiles the listener methods and subscribes each class with its topics. `BrokerHost` calls
+   * it at bootstrap.
+   * @throws {DeveloperError} `leyyo.broker.duplicate-topic`, `leyyo.broker.not-found`, the checks
+   * of `subscribe` and of `compileHandler`.
+   */
+  mount(options?: ListenerMountOptions): Promise<void>;
+  /** Stops every subscription; `BrokerHost` calls it at shutdown, before the brokers close. */
+  stop(): Promise<void>;
+  /** The running subscriptions, one per listener class. */
+  list(): Subscription[];
+  /** Only for tests: forgets the subscriptions without stopping them. */
+  $testReset(): void;
+}
+
+class ListenerPoolImpl implements ListenerPool {
+  private readonly _subscriptions: Subscription[] = [];
+
+  async mount(options: ListenerMountOptions = {}): Promise<void> {
+    const { listeners = registry.classesBy(listenerDef), ...compile } = options;
+    for (const cls of listeners) {
+      this._subscriptions.push(await this._subscribe(cls, compile));
+    }
+  }
+
+  async stop(): Promise<void> {
+    const running = this._subscriptions.splice(0);
+    await Promise.allSettled(running.map((s) => s.stop()));
+  }
+
+  list(): Subscription[] {
+    return [...this._subscriptions];
+  }
+
+  $testReset(): void {
+    this._subscriptions.length = 0;
+  }
+
+  private async _subscribe(cls: AnyClass, compile: CompileOptions): Promise<Subscription> {
+    const [host] = registry.decoratorsOf(cls, { def: listenerDef });
+    const options = (host?.options as ListenerOptions | undefined) ?? {};
+    const plans = new Map<string, HandlerPlan>();
+    for (const entry of registry.decoratorsOf(cls, { def: onEventDef })) {
+      const member = entry.member ?? '';
+      const plan = compileHandler(cls, member, compile);
+      for (const topic of entry.options as readonly string[]) {
+        const other = plans.get(topic);
+        if (other !== undefined) {
+          throw new DeveloperError(
+            'leyyo.broker.duplicate-topic',
+            `${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}`,
+            { topic, targets: [other.member, member] },
+          );
+        }
+        plans.set(topic, plan);
+      }
+    }
+    return brokers.get(options.broker).subscribe({
+      topics: [...plans.keys()],
+      purpose: options.purpose ?? this._purposeOf(cls),
+      handler: (message) => this._handle(plans, message),
+      ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
+      ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
+      ...(options.retries === undefined ? {} : { retries: options.retries }),
+      ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+    });
+  }
+
+  /** Runs the method of the topic; an error result is thrown, so the broker tries again. */
+  private async _handle(plans: Map<string, HandlerPlan>, message: BrokerMessage): Promise<void> {
+    const plan = plans.get(message.topic);
+    if (plan === undefined) {
+      return;
+    }
+    const correlationId = message.headers['correlation-id'];
+    const result = await plan.invoke(message.data, (ctx) => {
+      if (correlationId !== undefined) {
+        asl.setCorrelationId(correlationId);
+      }
+      ctx.set(EVENT_MESSAGE, message);
+    });
+    if (!result.ok) {
+      throw result.error;
+    }
+  }
+
+  private _purposeOf(cls: AnyClass): string {
+    return cls.name
+      .replace(/Listener$/, '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .toLowerCase();
+  }
+}
+
+/** The listeners of the process. */
+export const listeners: ListenerPool = new ListenerPoolImpl();

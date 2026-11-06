@@ -1,4 +1,4 @@
-import { asl, BaseError, DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { asl, BaseError, DeveloperError, logger, systemInfo, ValidationError } from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 
 /** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
@@ -304,6 +304,10 @@ export abstract class Broker<N = unknown> {
         return;
       } catch (e) {
         lastError = e;
+        // Data that breaks its type does not get better by trying again.
+        if (e instanceof ValidationError) {
+          break;
+        }
         if (attempts <= retries) {
           await wait(delayMs);
         }

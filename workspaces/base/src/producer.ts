@@ -1,0 +1,155 @@
+import {
+  builtin,
+  defineEndpoint,
+  defineHost,
+  DeveloperError,
+  parseInput,
+  registry,
+  stereotypes,
+  type AnyClass,
+  type IoOptions,
+  type UniversalDecorator,
+} from '@leyyo/core';
+import { brokers } from './pool.ts';
+
+/** Options of `@Producer`. */
+export interface ProducerOptions {
+  /** The broker it publishes to; `default` when left out. */
+  readonly broker?: string;
+}
+
+/** Options of `@Publish`. */
+export interface PublishSpec {
+  readonly topic: string;
+  /** The version of the payload's shape; 1 by default. */
+  readonly dataVersion?: number;
+}
+
+/** What a caller of a producer method may add to a message. */
+export interface ProduceOptions {
+  /** Messages with the same key keep their order. */
+  readonly key?: string;
+  /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+declare module '@leyyo/core' {
+  interface StereotypeMap {
+    producer: true;
+  }
+}
+
+// The registry is global and tests load the package again, so it is defined once.
+if (!stereotypes.has('producer')) {
+  stereotypes.define('producer', {
+    description: 'A class that publishes events to a broker',
+    suffix: 'producer',
+    overrides: ['service', 'host'],
+  });
+}
+
+const producerDef = builtin('leyyo.broker.Producer', () =>
+  defineHost<ProducerOptions | undefined>({
+    fqn: 'leyyo.broker.Producer',
+    context: 'event-publisher',
+    stereotype: 'producer',
+  }),
+);
+
+const publishDef = builtin('leyyo.broker.Publish', () =>
+  defineEndpoint<PublishSpec>({
+    fqn: 'leyyo.broker.Publish',
+    context: 'event-publisher',
+    validate: ({ dataVersion }) => {
+      if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
+        throw new DeveloperError(
+          'leyyo.broker.invalid-data-version',
+          'A data version is a positive integer',
+          { dataVersion },
+        );
+      }
+    },
+  }),
+);
+
+/**
+ * Makes the `@Publish` methods of a class publish their data, the event side of a remote: the
+ * data goes through `@Input`, then to the broker. The class is injectable.
+ * ```ts
+ * @Producer()
+ * export class OrderProducer {
+ *   @Publish('orders.order-created')
+ *   @Input(OrderCreatedDto)
+ *   created(data: OrderCreatedDto, options?: ProduceOptions): Promise<void> {
+ *     return published(data, options);
+ *   }
+ * }
+ * ```
+ */
+export const Producer = producerDef.factory(
+  (options?: ProducerOptions): UniversalDecorator =>
+    (value, context) => {
+      producerDef.decorate(options)(value, context);
+      context.addInitializer(function (this: unknown) {
+        install(this as AnyClass, options ?? {});
+      });
+    },
+);
+
+/**
+ * A method of a `@Producer` that publishes its first argument to the topic; the second argument
+ * takes the key and the headers (`ProduceOptions`). Its body is replaced;
+ * write `return published(data, options)`.
+ */
+export const Publish = publishDef.factory((topic: string, options: { dataVersion?: number } = {}) =>
+  publishDef.decorate({ ...options, topic }),
+);
+
+/**
+ * The body of a `@Publish` method, replaced by `@Producer`; it takes the method's arguments, so
+ * none of them is unused.
+ * @throws {DeveloperError} `leyyo.broker.not-a-producer` when it runs: the class has no `@Producer`.
+ */
+export function published(...call: unknown[]): Promise<void> {
+  throw new DeveloperError(
+    'leyyo.broker.not-a-producer',
+    'A @Publish method runs only in a @Producer class',
+    { args: call.length },
+  );
+}
+
+/**
+ * Writes the publishing method of every `@Publish` member.
+ * @throws {DeveloperError} `leyyo.broker.no-publish` when the class has none.
+ */
+function install(cls: AnyClass, options: ProducerOptions): void {
+  const entries = registry.decoratorsOf(cls, { def: publishDef });
+  if (entries.length === 0) {
+    throw new DeveloperError(
+      'leyyo.broker.no-publish',
+      `@Producer ${cls.name} has no @Publish methods`,
+      { target: cls.name },
+    );
+  }
+  const inputDef = registry.find('leyyo.core.Input');
+  const proto = cls.prototype as Record<string, unknown>;
+  for (const entry of entries) {
+    const member = entry.member ?? '';
+    const spec = entry.options as PublishSpec;
+    const [input] =
+      inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
+    const type = (input?.options as IoOptions | undefined)?.type;
+    Object.defineProperty(proto, member, {
+      value: async (data: unknown, produce: ProduceOptions = {}): Promise<void> => {
+        await brokers.get(options.broker).publish(spec.topic, {
+          data: type === undefined ? data : parseInput(data, type),
+          ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
+          ...(produce.key === undefined ? {} : { key: produce.key }),
+          ...(produce.headers === undefined ? {} : { headers: produce.headers }),
+        });
+      },
+      writable: true,
+      configurable: true,
+    });
+  }
+}
