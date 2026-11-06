@@ -1,6 +1,6 @@
 import './guard.ts';
 
-export { KafkaConfig } from './kafka.config.ts';
+export { KafkaConfig } from './config/kafka.config.ts';
 export {
   KafkaBroker,
   KafkaSetup,

@@ -9,7 +9,7 @@ import {
 } from '@leyyo/broker';
 import confluent from '@confluentinc/kafka-javascript';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
-import { KafkaConfig } from './kafka.config.ts';
+import { KafkaConfig } from './config/kafka.config.ts';
 
 /** The client of the Confluent library, in its KafkaJS-compatible form. */
 export type KafkaClient = KafkaJS.Kafka;

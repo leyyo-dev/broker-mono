@@ -1,5 +1,5 @@
 import { asl, BaseError, DeveloperError, logger, systemInfo } from '@leyyo/core';
-import { BrokerUnavailableError } from './errors.ts';
+import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 
 /** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
 export interface BrokerOptions {
