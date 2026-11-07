@@ -15,8 +15,13 @@ import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 export interface BrokerOptions {
   /** How many times a failed message is tried again before it goes to the dead letters; 3 by default. */
   readonly retries?: number;
-  /** The wait before each new try, in milliseconds; 1000 by default. */
+  /**
+   * The wait before the first new try, in milliseconds; 1000 by default. It doubles with every try
+   * (1 s, 2 s, 4 s...) up to `retryMaxDelayMs`.
+   */
   readonly retryDelayMs?: number;
+  /** The longest wait between two tries, in milliseconds; 30000 by default. */
+  readonly retryMaxDelayMs?: number;
 }
 
 /** A message to publish. */
@@ -53,8 +58,10 @@ export interface SubscribeOptions<D = unknown> {
   readonly fromBeginning?: boolean;
   /** Tries before the dead letters; the broker's `retries` by default. */
   readonly retries?: number;
-  /** The wait before each new try; the broker's `retryDelayMs` by default. */
+  /** The wait before the first new try, doubled every time; the broker's `retryDelayMs` by default. */
   readonly retryDelayMs?: number;
+  /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
+  readonly retryMaxDelayMs?: number;
 }
 
 /** A running consumer. */
@@ -106,6 +113,13 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'dlq-attempts',
   'dlq-topic',
 ]);
+
+/** How a consumer tries a failed message again. */
+interface RetryPolicy {
+  readonly retries: number;
+  readonly delayMs: number;
+  readonly maxDelayMs: number;
+}
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
@@ -230,8 +244,11 @@ export abstract class Broker<N = unknown> {
       options.purpose,
       ...(options.isBroadcast === true ? [this._instance()] : []),
     ].join('.');
-    const retries = options.retries ?? this._brokerOptions.retries ?? 3;
-    const delayMs = options.retryDelayMs ?? this._brokerOptions.retryDelayMs ?? 1000;
+    const retry: RetryPolicy = {
+      retries: options.retries ?? this._brokerOptions.retries ?? 3,
+      delayMs: options.retryDelayMs ?? this._brokerOptions.retryDelayMs ?? 1000,
+      maxDelayMs: options.retryMaxDelayMs ?? this._brokerOptions.retryMaxDelayMs ?? 30_000,
+    };
     const consumer = await this._run('subscribe', async () => {
       await this._ensure([
         ...topics,
@@ -242,8 +259,7 @@ export abstract class Broker<N = unknown> {
         topics,
         fromBeginning: options.fromBeginning === true,
         isBroadcast: options.isBroadcast === true,
-        onMessage: (topic, wire) =>
-          this._handle(topic, group, wire, options.handler, retries, delayMs),
+        onMessage: (topic, wire) => this._handle(topic, group, wire, options.handler, retry),
       });
     });
     this._brokerConsumers.add(consumer);
@@ -310,9 +326,9 @@ export abstract class Broker<N = unknown> {
     group: string,
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
-    retries: number,
-    delayMs: number,
+    retry: RetryPolicy,
   ): Promise<void> {
+    const { retries } = retry;
     const correlationId = correlation.fromEvent(wire.headers);
     let lastError: unknown;
     let attempts = 0;
@@ -357,7 +373,8 @@ export abstract class Broker<N = unknown> {
           break;
         }
         if (attempts <= retries) {
-          await wait(delayMs);
+          // Doubled every try, up to the longest wait: a dependency that is down gets time to come back.
+          await wait(Math.min(retry.delayMs * 2 ** (attempts - 1), retry.maxDelayMs));
         }
       }
     }

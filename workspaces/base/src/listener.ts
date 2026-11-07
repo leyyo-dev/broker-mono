@@ -29,8 +29,10 @@ export interface ListenerOptions {
   readonly fromBeginning?: boolean;
   /** Tries before the dead letters; the broker's `retries` by default. */
   readonly retries?: number;
-  /** The wait before each new try; the broker's `retryDelayMs` by default. */
+  /** The wait before the first new try, doubled every time; the broker's `retryDelayMs` by default. */
   readonly retryDelayMs?: number;
+  /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
+  readonly retryMaxDelayMs?: number;
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
@@ -168,6 +170,9 @@ class ListenerPoolImpl implements ListenerPool {
       ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
       ...(options.retries === undefined ? {} : { retries: options.retries }),
       ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+      ...(options.retryMaxDelayMs === undefined
+        ? {}
+        : { retryMaxDelayMs: options.retryMaxDelayMs }),
     });
   }
 

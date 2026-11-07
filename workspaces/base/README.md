@@ -47,8 +47,10 @@ await main.subscribe({
   a header. Missing topics are created when first used.
 - Headers `correlation-id`, `data-version` and `content-type` are written by the broker; a handler
   runs in a context with the message's correlation id.
-- A failed message is tried again (`retries`, `retryDelayMs`; 3 and 1000 by default), then moved to
-  `<topic>.dlq` with `dlq-error`, `dlq-attempts` and `dlq-topic` headers.
+- A failed message is tried again (`retries`, 3 by default), then moved to `<topic>.dlq` with
+  `dlq-error`, `dlq-attempts` and `dlq-topic` headers. The wait doubles with every try, from
+  `retryDelayMs` (1000) up to `retryMaxDelayMs` (30000): 1 s, 2 s, 4 s... Data that does not pass
+  its `@Input` is not tried again.
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
 - Every message runs in an `event` context with the `messaging` fields of `@leyyo/core`: `system`
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
@@ -92,7 +94,7 @@ export class OrderProducer {
 
 - Both are injectable; their stereotypes are `listener` and `producer`.
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
-  `isBroadcast`, `fromBeginning`, `retries` and `retryDelayMs`. They are subscribed at bootstrap,
+  `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs` and `retryMaxDelayMs`. They are subscribed at bootstrap,
   after the brokers open, and stopped at shutdown.
 - A listener method runs through the handler pipeline of `@leyyo/core` in the event context of its
   message: middleware, `@Input`, duration limits. The message itself is only in the handler
