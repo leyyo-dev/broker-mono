@@ -7,6 +7,7 @@ import { MemoryBroker } from '@leyyo/broker/testing';
 
 afterEach(() => {
   brokers.$testReset();
+  health.$testReset();
   config.$testReset();
 });
 
