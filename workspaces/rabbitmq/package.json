@@ -1,0 +1,68 @@
+{
+  "name": "@leyyo/broker-rabbitmq",
+  "version": "4.1.17",
+  "description": "The RabbitMQ driver of the Leyyo broker, through rabbitmq-client",
+  "keywords": [
+    "leyyo",
+    "broker",
+    "rabbitmq",
+    "amqp",
+    "typescript",
+    "x-be-component",
+    "x-mr-child"
+  ],
+  "homepage": "https://github.com/leyyonet/broker-mono#readme",
+  "bugs": {
+    "url": "https://github.com/leyyonet/broker-mono/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leyyonet/broker-mono.git",
+    "directory": "workspaces/rabbitmq"
+  },
+  "license": "ISC",
+  "author": {
+    "name": "Mustafa Yelmer"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "@leyyo/broker-mono": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --check .",
+    "format:fix": "prettier --write .",
+    "test:fix": "vitest run --update",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "check": "npm run x:type && npm run lint && npm run format && npm run test",
+    "fix": "npm run format:fix && npm run lint:fix",
+    "clean": "rimraf dist",
+    "clean:all": "rimraf dist",
+    "x:type": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@leyyo/broker": "^4.1.0",
+    "@leyyo/core": "^4.1.64"
+  },
+  "devDependencies": {
+    "@leyyo/broker": "*",
+    "@leyyo/core": "^4.1.64"
+  },
+  "dependencies": {
+    "rabbitmq-client": "^5.1.0"
+  }
+}

@@ -84,6 +84,8 @@ export interface WireConsumerOptions {
   readonly group: string;
   readonly topics: readonly string[];
   readonly fromBeginning: boolean;
+  /** One group per instance (`isBroadcast`); a driver may drop its queue when the instance goes. */
+  readonly isBroadcast: boolean;
   /** Handles one message; a rejection means it was not handled and must come again. */
   readonly onMessage: (topic: string, message: WireMessage) => Promise<void>;
 }
@@ -98,6 +100,8 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
   'data-version',
   'content-type',
+  // Drivers without a message key of their own (RabbitMQ) carry it in this header.
+  'message-key',
   'dlq-error',
   'dlq-attempts',
   'dlq-topic',
@@ -226,6 +230,7 @@ export abstract class Broker<N = unknown> {
         group,
         topics,
         fromBeginning: options.fromBeginning === true,
+        isBroadcast: options.isBroadcast === true,
         onMessage: (topic, wire) =>
           this._handle(topic, group, wire, options.handler, retries, delayMs),
       });

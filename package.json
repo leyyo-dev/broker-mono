@@ -23,7 +23,8 @@
   "type": "module",
   "workspaces": [
     "workspaces/base",
-    "workspaces/kafka"
+    "workspaces/kafka",
+    "workspaces/rabbitmq"
   ],
   "engines": {
     "node": ">=26"
