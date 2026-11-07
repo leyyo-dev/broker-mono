@@ -1,13 +1,18 @@
-import { Injectable, OnBootstrap, OnShutdown } from '@leyyo/core';
+import { Injectable, OnBootstrap, OnShutdown, packageGuard } from '@leyyo/core';
 import { listeners } from './listener.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
 
 // The pool with the methods the package uses itself.
 const brokerPool = brokers as BrokerPoolImpl;
 
+// Names of the health checks registered so far; a check is registered once per process.
+const checked = new Set<string>();
+
 /**
  * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
- * Joins the application when the package is imported; never call it yourself.
+ * When the application has imported `@leyyo/app-infra`, every broker gets a non-critical
+ * health check, `broker-<name>`. Joins the application when the package is imported; never
+ * call it yourself.
  */
 @Injectable()
 export class BrokerHost {
@@ -20,6 +25,7 @@ export class BrokerHost {
   async connect(): Promise<void> {
     brokerPool.verify();
     await Promise.all(brokerPool.list().map((c) => c.connect()));
+    await this._registerChecks();
     await listeners.mount();
   }
 
@@ -28,5 +34,23 @@ export class BrokerHost {
   async close(): Promise<void> {
     await listeners.stop();
     await Promise.allSettled(brokerPool.list().map((c) => c.close()));
+  }
+
+  /**
+   * A check per broker, when the application has imported `@leyyo/app-infra`; it is never
+   * loaded from here, so an application without it gets no infra endpoints.
+   */
+  private async _registerChecks(): Promise<void> {
+    if (!packageGuard.has('@leyyo/app-infra')) {
+      return;
+    }
+    const infra = await import('@leyyo/app-infra');
+    for (const connection of brokerPool.list()) {
+      const name = `broker-${connection.name}`;
+      if (!checked.has(name)) {
+        infra.health.register({ name, critical: false, check: () => connection.ping() });
+        checked.add(name);
+      }
+    }
   }
 }

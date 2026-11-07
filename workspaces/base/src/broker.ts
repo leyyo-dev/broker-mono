@@ -177,6 +177,17 @@ export abstract class Broker<N = unknown> {
   }
 
   /**
+   * The health check of the broker: whether its connection is open. It asks the server nothing,
+   * so a broker that went away counts only once the driver notices.
+   * @throws {BrokerUnavailableError} When the connection is not open.
+   */
+  ping(): Promise<void> {
+    return this.isConnected
+      ? Promise.resolve()
+      : Promise.reject(new BrokerUnavailableError({ broker: this.name, op: 'ping' }));
+  }
+
+  /**
    * Publishes one message; the topic is created once when it is missing.
    * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.reserved-header`.
    * @throws {BrokerUnavailableError} When the broker does not take it.
