@@ -2,9 +2,8 @@
 
 - **Back-off**: growing waits between tries; today the wait is fixed.
 - **Replaying dead letters**: a command that moves messages of `<topic>.dlq` back to `<topic>`.
-- **More drivers** (`workspaces.md`; Kafka, RabbitMQ, NATS JetStream and AWS are done): GCP
-  Pub/Sub and Azure Service Bus (a topic, a subscription per group), with the gcp / azure phase of
-  leyyo/server-mono. They keep and acknowledge messages, so they are brokers;
+- **More drivers** (`workspaces.md`; Kafka, RabbitMQ, NATS JetStream, AWS and GCP are done):
+  Azure Service Bus (a topic, a subscription per group), with the azure phase of leyyo/server-mono. They keep and acknowledge messages, so they are brokers;
   leyyo/pubsub-mono handed them over on 2026-11-07.
 - **Redpanda**: no package of its own; run the Kafka suite against it once and say so in the README.
 - **Left out** (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet),
