@@ -32,11 +32,12 @@ named, opens at bootstrap and closes at shutdown. Publishing writes the correlat
 version as headers; every received message runs in a context of its own, is tried again when it
 fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
 
-| Workspace | Folder                | Package                  | What it is                                              |
-| --------- | --------------------- | ------------------------ | ------------------------------------------------------- |
-| base      | `workspaces/base`     | `@leyyo/broker`          | the broker base, a memory broker and the driver tests   |
-| kafka     | `workspaces/kafka`    | `@leyyo/broker-kafka`    | the Kafka driver, through the official Confluent client |
-| rabbitmq  | `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | the RabbitMQ driver, through rabbitmq-client            |
+| Workspace | Folder                | Package                  | What it is                                                     |
+| --------- | --------------------- | ------------------------ | -------------------------------------------------------------- |
+| base      | `workspaces/base`     | `@leyyo/broker`          | the broker base, a memory broker and the driver tests          |
+| kafka     | `workspaces/kafka`    | `@leyyo/broker-kafka`    | the Kafka driver, through the official Confluent client        |
+| rabbitmq  | `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | the RabbitMQ driver, through rabbitmq-client                   |
+| nats      | `workspaces/nats`     | `@leyyo/broker-nats`     | the NATS JetStream driver, through the official nats.js client |
 
 ## Commands
 
