@@ -102,3 +102,18 @@ export class OrderProducer {
   without retries.
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
+
+## Health and metrics
+
+When the application has imported `@leyyo/app-infra`, `BrokerHost` gives every broker a
+non-critical health check, `broker-<name>` (`Broker.ping`: whether the connection is open), and
+`brokerMetrics` measures the messages on the metrics endpoint:
+
+| Metric                            | Labels                          |
+| --------------------------------- | ------------------------------- |
+| `broker_messages_published_total` | `connection`, `topic`           |
+| `broker_messages_consumed_total`  | `connection`, `topic`, `result` |
+| `broker_message_duration_seconds` | `connection`, `topic`           |
+
+`result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed).
+The duration covers the retries. Without `@leyyo/app-infra` nothing is measured.

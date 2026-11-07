@@ -14,6 +14,12 @@ export {
 } from './broker.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 export { BrokerHost } from './host.ts';
+export {
+  brokerMetrics,
+  type BrokerMetrics,
+  type ConsumeResult,
+  type MetricFactory,
+} from './metrics.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupOptions } from './setup.ts';
 export {

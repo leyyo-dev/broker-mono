@@ -1,0 +1,50 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { config } from '@leyyo/core';
+import { MetricsService } from '@leyyo/app-infra';
+import { brokerMetrics, brokers } from '@leyyo/broker';
+import { MemoryBroker } from '@leyyo/broker/testing';
+
+afterEach(() => {
+  brokerMetrics.$testReset();
+  brokers.$testReset();
+  config.$testReset();
+});
+
+describe('[9.1] metrics', () => {
+  it('[9.1.1] published and consumed messages are counted by how their handling ended', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const service = new MetricsService();
+    brokerMetrics.attach(service);
+    brokerMetrics.attach(service);
+    const broker = MemoryBroker.create('main').attach();
+    await broker.connect();
+    let calls = 0;
+    await broker.subscribe({
+      topics: 'orders.order-created',
+      purpose: 'metrics',
+      fromBeginning: true,
+      retries: 1,
+      retryDelayMs: 0,
+      handler: () => {
+        calls++;
+        return calls === 1 ? Promise.reject(new Error('once')) : Promise.resolve();
+      },
+    });
+    await broker.publishMany('orders.order-created', [{ data: 1 }, { data: 2 }]);
+    await broker.drain();
+    const text = await service.render();
+    expect(text).toContain(
+      'broker_messages_published_total{connection="main",topic="orders.order-created"} 2',
+    );
+    expect(text).toContain(
+      'broker_messages_consumed_total{connection="main",topic="orders.order-created",result="retried"} 1',
+    );
+    expect(text).toContain(
+      'broker_messages_consumed_total{connection="main",topic="orders.order-created",result="ok"} 1',
+    );
+    expect(text).toContain(
+      'broker_message_duration_seconds_count{connection="main",topic="orders.order-created"} 2',
+    );
+    await broker.close();
+  });
+});

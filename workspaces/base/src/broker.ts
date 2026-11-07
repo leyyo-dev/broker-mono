@@ -10,6 +10,7 @@ import {
   ValidationError,
 } from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+import { brokerMetrics, type ConsumeResult } from './metrics.ts';
 
 /** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
 export interface BrokerOptions {
@@ -221,6 +222,7 @@ export abstract class Broker<N = unknown> {
       await this._ensure([topic]);
       await this.send(topic, messages);
     });
+    brokerMetrics.published(this.name, topic, messages.length);
   }
 
   /**
@@ -328,6 +330,19 @@ export abstract class Broker<N = unknown> {
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
   ): Promise<void> {
+    const startedAt = performance.now();
+    const result = await this._consume(topic, group, wire, handler, retry);
+    brokerMetrics.consumed(this.name, topic, result, (performance.now() - startedAt) / 1000);
+  }
+
+  /** Runs the handler with retries, then sends the message to the dead letters; answers how it ended. */
+  private async _consume<D>(
+    topic: string,
+    group: string,
+    wire: WireMessage,
+    handler: (message: BrokerMessage<D>) => Promise<void>,
+    retry: RetryPolicy,
+  ): Promise<ConsumeResult> {
     const { retries } = retry;
     const correlationId = correlation.fromEvent(wire.headers);
     let lastError: unknown;
@@ -365,7 +380,7 @@ export abstract class Broker<N = unknown> {
           },
           correlationId === undefined ? {} : { correlationId },
         );
-        return;
+        return attempt === 1 ? 'ok' : 'retried';
       } catch (e) {
         lastError = e;
         // Data that breaks its type does not get better by trying again.
@@ -380,7 +395,7 @@ export abstract class Broker<N = unknown> {
     }
     if (topic.endsWith(DLQ)) {
       log.error('a dead letter could not be handled', lastError, { topic, attempts });
-      return;
+      return 'dropped';
     }
     log.error('a message goes to the dead letters', lastError, { topic, attempts });
     const name = lastError instanceof Error ? lastError.name : typeof lastError;
@@ -396,6 +411,7 @@ export abstract class Broker<N = unknown> {
         },
       },
     ]);
+    return 'dead-letter';
   }
 
   private _checkTopic(topic: string, isDlqAllowed: boolean): void {
