@@ -40,6 +40,7 @@ fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
 | nats      | `workspaces/nats`     | `@leyyo/broker-nats`     | the NATS JetStream driver, through the official nats.js client |
 | aws       | `workspaces/aws`      | `@leyyo/broker-aws`      | the AWS driver: SNS topics and SQS queues, through the AWS SDK |
 | gcp       | `workspaces/gcp`      | `@leyyo/broker-gcp`      | the Google Cloud driver: Pub/Sub topics and subscriptions      |
+| azure     | `workspaces/azure`    | `@leyyo/broker-azure`    | the Azure driver: Service Bus topics and subscriptions         |
 
 ## Commands
 

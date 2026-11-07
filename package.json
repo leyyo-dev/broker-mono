@@ -27,7 +27,8 @@
     "workspaces/rabbitmq",
     "workspaces/nats",
     "workspaces/aws",
-    "workspaces/gcp"
+    "workspaces/gcp",
+    "workspaces/azure"
   ],
   "engines": {
     "node": ">=26"
