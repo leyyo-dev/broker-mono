@@ -25,7 +25,8 @@
     "workspaces/base",
     "workspaces/kafka",
     "workspaces/rabbitmq",
-    "workspaces/nats"
+    "workspaces/nats",
+    "workspaces/aws"
   ],
   "engines": {
     "node": ">=26"

@@ -38,6 +38,7 @@ fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
 | kafka     | `workspaces/kafka`    | `@leyyo/broker-kafka`    | the Kafka driver, through the official Confluent client        |
 | rabbitmq  | `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | the RabbitMQ driver, through rabbitmq-client                   |
 | nats      | `workspaces/nats`     | `@leyyo/broker-nats`     | the NATS JetStream driver, through the official nats.js client |
+| aws       | `workspaces/aws`      | `@leyyo/broker-aws`      | the AWS driver: SNS topics and SQS queues, through the AWS SDK |
 
 ## Commands
 
