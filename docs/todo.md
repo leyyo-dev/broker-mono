@@ -18,5 +18,4 @@
 - **Hook transport on real servers** (2026-11-08): `brokerHookTransport` is tested only with
   `BrokerMemory`. On Kafka a reply group joins with a delay, so the first request of a channel
   may miss an answer that comes back very fast; check it against `my-kafka-test` and, if it does,
-  start the reply subscription earlier or with `fromBeginning`. `consume` has no broadcast form
-  yet (a command every instance must hear); `HookTransport.consume` takes no options.
+  start the reply subscription earlier or with `fromBeginning`.

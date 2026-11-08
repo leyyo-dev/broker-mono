@@ -161,18 +161,40 @@ brokers.hook(brokerHookTransport(brokers.get('bus')), { digestKey: { id: 'k1', s
   field of the driver's config goes out as an HMAC-SHA256 digest with `digestKey`, or is left out
   without it; `.native(...)` is never sent. A hook never delays or fails the broker; nothing is
   built while none is attached.
-- `brokerHookTransport(broker, { group?, timeoutMs? })` is the broker transport of every Leyyo
-  hook (`sqls.hook(...)`, `schedulers.hook(...)`, ...). Its topics are `leyyo.{channel}`
-  (`leyyo.sql.opened`), Leyyo's own: `publish`, `subscribe` and `ensureTopics` refuse them.
+- `brokerHookTransport(broker, { group?, instance?, timeoutMs? })` is the broker transport of
+  every Leyyo hook (`sqls.hook(...)`, `schedulers.hook(...)`, ...). Its topics are
+  `leyyo.{channel}` (`leyyo.sql.opened`), Leyyo's own: `publish`, `subscribe` and `ensureTopics`
+  refuse them.
   - `send` publishes the event to `leyyo.{channel}`, keyed `{area}:{name}` when it has both, so
     the events of one source keep their order.
-  - `consume` subscribes to `leyyo.{channel}` in the group `<service>.hook-<channel>` (`group`
-    replaces the service), so one instance takes each message; it returns what stops it.
+  - `consume(channel, handler, { mode })` subscribes to `leyyo.{channel}`. `shared` (the default)
+    reads in the group `<service>.hook-<channel>`, so one instance takes each message (a trigger, a
+    clear); `broadcast` reads in `<service>.hook-<channel>.<instance>`, so every instance takes
+    every message (a pause, a cancel, clearing a cache). `group` replaces the service, `instance`
+    the pod's `HOSTNAME`. It returns what stops it.
   - `request` publishes to `leyyo.{channel}` with a new `request-id` header and `reply-to:
-leyyo.{channel}.reply`; the other side answers on that topic with the same `request-id`. The
-    answers of a channel are read by one broadcast subscription of the transport, started by its
-    first request. No answer within `timeoutMs` (10000) fails with `HookRequestTimeoutError`.
-    Use one transport per broker in a process.
+leyyo.{channel}.reply`; the other side answers on that topic with the same `request-id` and a
+    `HookReply` of `@leyyo/core`. The request resolves with its data, or rejects with the refusal:
+    its own class when the class is registered with core (`ConflictError`, ...), else a
+    `BaseError` carrying the received name. An answer that is not a `HookReply` rejects with
+    `HookReplyInvalidError`, no answer within `timeoutMs` (10000) with `HookRequestTimeoutError`.
+    The answers of a channel are read by one broadcast subscription of the transport, started by
+    its first request; two transports on one broker in a process need their own `instance`.
+- `brokerHookReplier(broker, { group?, instance? })` is the other side of `request`, for a server
+  of hooks:
+
+  ```ts
+  const stop = await brokerHookReplier(broker).answer('scheduler.jobs', (query) =>
+    jobs.list(query),
+  );
+  ```
+
+  It consumes `leyyo.{channel}` (`shared` by default, `{ mode: 'broadcast' }` as `consume`) and
+  publishes `hookReplyTool.ok(result)` to `leyyo.{channel}.reply` with the request's
+  `request-id`, or `hookReplyTool.fail(error)` when the handler throws: a Leyyo error as its
+  public JSON, anything else as an `InternalServerError` (the cause is logged, never sent). The
+  reply never goes to the request's `reply-to`, so a request cannot redirect it; a message
+  without `request-id` is not answered.
 
 <!-- lists:start -->
 
@@ -187,6 +209,7 @@ The error classes the package defines.
 | Error                     | Extends                   | Message                                                       |
 | ------------------------- | ------------------------- | ------------------------------------------------------------- |
 | `BrokerUnavailableError`  | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                     |
+| `HookReplyInvalidError`   | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply    |
 | `HookRequestTimeoutError` | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms |
 
 ## Developer error codes
@@ -200,6 +223,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.duplicate-topic`      | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
 | `leyyo.broker.invalid-data-version` | A data version is a positive integer                                              |
 | `leyyo.broker.invalid-group`        | A group service is kebab-case                                                     |
+| `leyyo.broker.invalid-instance`     | A group instance is kebab-case                                                    |
 | `leyyo.broker.invalid-name`         | A broker name is kebab-case                                                       |
 | `leyyo.broker.invalid-options`      | ${option} is a non-negative integer                                               |
 | `leyyo.broker.invalid-purpose`      | A purpose is kebab-case                                                           |

@@ -54,11 +54,17 @@ export interface BrokerBaseLeyyo<O> {
    */
   publish<D>(topic: string, input: PublishInput<D>): Promise<void>;
   /**
-   * `subscribe` for Leyyo's own topics: it takes `leyyo.` topics, and `service` replaces the
-   * service name in the group (`<service>.<purpose>`).
-   * @throws {DeveloperError} `leyyo.broker.invalid-group` for a service that is not kebab-case.
+   * `subscribe` for Leyyo's own topics: it takes `leyyo.` topics, `service` replaces the
+   * service name in the group (`<service>.<purpose>`) and `instance` the pod's `HOSTNAME` in a
+   * broadcast group (`<service>.<purpose>.<instance>`).
+   * @throws {DeveloperError} `leyyo.broker.invalid-group` for a service, and
+   * `leyyo.broker.invalid-instance` for an instance, that is not kebab-case.
    */
-  subscribe<D>(options: SubscribeOptions<D>, service?: string): Promise<Subscription>;
+  subscribe<D>(
+    options: SubscribeOptions<D>,
+    service?: string,
+    instance?: string,
+  ): Promise<Subscription>;
 }
 
 const RETRY_OPTIONS = ['retries', 'retryDelayMs', 'retryMaxDelayMs'] as const;
@@ -231,7 +237,8 @@ export abstract class BrokerBase<
       options: () => this.resolved(),
       library: this._libraryGiven,
       publish: (topic, input) => this._brokerPublish(topic, [input], true),
-      subscribe: (options, service) => this._brokerSubscribe(options, true, service),
+      subscribe: (options, service, instance) =>
+        this._brokerSubscribe(options, true, service, instance),
     };
     return this._leyyo;
   }
@@ -339,7 +346,7 @@ export abstract class BrokerBase<
    * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`.
    */
   subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
-    return this._brokerSubscribe(options, false, undefined);
+    return this._brokerSubscribe(options, false, undefined, undefined);
   }
 
   /** Creates topics that are missing; for setup commands and tests. */
@@ -405,6 +412,7 @@ export abstract class BrokerBase<
     options: SubscribeOptions<D>,
     isLeyyo: boolean,
     service: string | undefined,
+    instance: string | undefined,
   ): Promise<Subscription> {
     const topics = typeof options.topics === 'string' ? [options.topics] : [...options.topics];
     topics.forEach((t) => {
@@ -420,11 +428,16 @@ export abstract class BrokerBase<
         service,
       });
     }
+    if (instance !== undefined && !NAME.test(instance)) {
+      throw new DeveloperError('leyyo.broker.invalid-instance', 'A group instance is kebab-case', {
+        instance,
+      });
+    }
     const owner = service ?? systemInfo.serviceName ?? 'service';
     const group = [
       owner,
       options.purpose,
-      ...(options.isBroadcast === true ? [this._instance()] : []),
+      ...(options.isBroadcast === true ? [instance ?? this._instance()] : []),
     ].join('.');
     const own = this.resolved();
     const retry: RetryPolicy = {

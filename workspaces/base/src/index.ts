@@ -16,11 +16,15 @@ export {
   type WireMessage,
 } from './base.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+export { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 export { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
 export {
+  brokerHookReplier,
   brokerHookTransport,
   HOOK_REPLY_TO_HEADER,
   HOOK_REQUEST_ID_HEADER,
+  type BrokerHookReplier,
+  type BrokerHookReplierOptions,
   type BrokerHookTransportOptions,
 } from './hook-transport.ts';
 export type { BrokerHook } from './hooks.ts';

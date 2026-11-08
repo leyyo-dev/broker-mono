@@ -41,7 +41,13 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - `brokerHookTransport` (`src/hook-transport.ts`) is the broker transport of every Leyyo hook, on
   `leyyo.{channel}` topics. The public `publish`, `subscribe` and `ensureTopics` refuse `leyyo.`
   topics (an exception to `nam.9.1` that only Leyyo uses); the transport goes through
-  `$leyyo.publish` / `$leyyo.subscribe`, which take them.
+  `$leyyo.publish` / `$leyyo.subscribe`, which take them. `$leyyo.subscribe(options, service?,
+instance?)` replaces the service and, for a broadcast, the instance (the pod's `HOSTNAME`) in the
+  group. `consume` maps `HookConsumeOptions.mode` of `@leyyo/core` onto it: `shared` is the
+  group per service, `broadcast` the base's broadcast group per instance (`isBroadcast`). A
+  `request` is answered with a `HookReply` of core, opened with `hookReplyTool.unwrap`; anything
+  else fails with `HookReplyInvalidError`. `brokerHookReplier` is the answering side
+  (`hookReplyTool.ok` / `fail`), used by the reference server of leyyo/playbook-mono.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

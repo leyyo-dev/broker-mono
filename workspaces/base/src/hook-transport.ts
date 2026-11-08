@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { DeveloperError, type HookTransport } from '@leyyo/core';
+import {
+  BaseError,
+  DeveloperError,
+  hookReplyTool,
+  InternalServerError,
+  logger,
+  type HookConsumeOptions,
+  type HookTransport,
+} from '@leyyo/core';
 import type { BrokerBase, BrokerMessage, Subscription } from './base.ts';
+import { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 import { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
 
 /** What `brokerHookTransport` takes besides its broker. */
@@ -11,8 +20,40 @@ export interface BrokerHookTransportOptions {
    * (the channel's dots as dashes). Kebab-case.
    */
   readonly group?: string;
+  /**
+   * The last part of the groups of one instance, instead of the pod's `HOSTNAME`: the `broadcast`
+   * consumers and the answers of `request`. Kebab-case; for tests and for a process that runs
+   * several transports on one broker.
+   */
+  readonly instance?: string;
   /** How long `request` waits for its answer, in milliseconds; 10000 by default. */
   readonly timeoutMs?: number;
+}
+
+/** What `brokerHookReplier` takes besides its broker. */
+export interface BrokerHookReplierOptions {
+  /** The first part of the consumer groups, instead of the service name. Kebab-case. */
+  readonly group?: string;
+  /** The last part of a `broadcast` group, instead of the pod's `HOSTNAME`. Kebab-case. */
+  readonly instance?: string;
+}
+
+/** The other side of `request`: answers the requests of a channel with a `HookReply`. */
+export interface BrokerHookReplier {
+  /**
+   * Answers the requests on `leyyo.{channel}`: runs `handler` with the data of each request and
+   * publishes `hookReplyTool.ok(result)` to `leyyo.{channel}.reply` with the request's
+   * `request-id`, or `hookReplyTool.fail(error)` when it throws (a Leyyo error as its public JSON,
+   * anything else as an `InternalServerError`). A message without `request-id` is an event, not a
+   * request, and is dropped. `options.mode` is that of `HookTransport.consume`. Returns what stops
+   * it.
+   * @throws {DeveloperError} `leyyo.broker.invalid-group`, `leyyo.broker.invalid-instance`.
+   */
+  answer<R>(
+    channel: string,
+    handler: (data: unknown) => Promise<R>,
+    options?: HookConsumeOptions,
+  ): Promise<() => Promise<void>>;
 }
 
 /** The header of a request and its answer that matches them: a new id per request. */
@@ -27,15 +68,26 @@ const topicOf = (channel: string): string => `leyyo.${channel}`;
 /** A channel as a part of a purpose: `sql.opened` -> `sql-opened`. */
 const dashed = (channel: string): string => channel.replaceAll('.', '-');
 
+/** The topic of the answers of a hook channel: `leyyo.{channel}.reply`. */
+const replyTopicOf = (channel: string): string => `${topicOf(channel)}.reply`;
+
+/** The purpose of the consumers of a hook channel: `hook-<channel>`. */
+const purposeOf = (channel: string): string => `hook-${dashed(channel)}`;
+
+const log = logger.named('leyyo.broker');
+
 /** A request waiting for its answer. */
 interface Pending {
+  readonly channel: string;
   readonly resolve: (data: unknown) => void;
+  readonly reject: (error: Error) => void;
 }
 
 /** The hook transport over a broker; see `brokerHookTransport`. */
 class BrokerHookTransportImpl implements HookTransport {
   private readonly _broker: BrokerBase;
   private readonly _group: string | undefined;
+  private readonly _instance: string | undefined;
   private readonly _timeoutMs: number;
   private readonly _pending = new Map<string, Pending>();
   private readonly _replies = new Map<string, Promise<Subscription>>();
@@ -51,6 +103,7 @@ class BrokerHookTransportImpl implements HookTransport {
     }
     this._broker = broker;
     this._group = options.group;
+    this._instance = options.instance;
     this._timeoutMs = timeoutMs;
   }
 
@@ -63,7 +116,7 @@ class BrokerHookTransportImpl implements HookTransport {
   }
 
   async request<R>(channel: string, data?: object): Promise<R> {
-    const replyTopic = `${topicOf(channel)}.reply`;
+    const replyTopic = replyTopicOf(channel);
     await this._repliesOf(channel, replyTopic);
     const id = randomUUID();
     let timer: NodeJS.Timeout | undefined;
@@ -73,9 +126,14 @@ class BrokerHookTransportImpl implements HookTransport {
         reject(new HookRequestTimeoutError({ channel, timeoutMs: this._timeoutMs }));
       }, this._timeoutMs);
       this._pending.set(id, {
+        channel,
         resolve: (value) => {
           clearTimeout(timer);
           resolve(value as R);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
         },
       });
     });
@@ -96,14 +154,17 @@ class BrokerHookTransportImpl implements HookTransport {
   async consume(
     channel: string,
     handler: (data: unknown) => Promise<void>,
+    options?: HookConsumeOptions,
   ): Promise<() => Promise<void>> {
     const subscription = await this._broker.$leyyo.subscribe(
       {
         topics: topicOf(channel),
-        purpose: `hook-${dashed(channel)}`,
+        purpose: purposeOf(channel),
+        isBroadcast: options?.mode === 'broadcast',
         handler: (message: BrokerMessage) => handler(message.data),
       },
       this._group,
+      this._instance,
     );
     return () => subscription.stop();
   }
@@ -134,6 +195,7 @@ class BrokerHookTransportImpl implements HookTransport {
           },
         },
         this._group,
+        this._instance,
       );
       this._replies.set(channel, replies);
       // A subscription that failed is tried again by the next request.
@@ -144,14 +206,91 @@ class BrokerHookTransportImpl implements HookTransport {
     return replies;
   }
 
-  /** Hands an answer to the request of its id; answers to other requests are dropped. */
+  /**
+   * Hands an answer to the request of its id, opened with `hookReplyTool.unwrap`; answers to other
+   * requests are dropped. An answer that is not a `HookReply` fails the request with
+   * `HookReplyInvalidError`.
+   */
   private _answer(message: BrokerMessage): void {
     const id = message.headers[HOOK_REQUEST_ID_HEADER];
     const pending = id === undefined ? undefined : this._pending.get(id);
-    if (id !== undefined && pending !== undefined) {
-      this._pending.delete(id);
-      pending.resolve(message.data);
+    if (id === undefined || pending === undefined) {
+      return;
     }
+    this._pending.delete(id);
+    if (!hookReplyTool.isReply(message.data)) {
+      pending.reject(new HookReplyInvalidError({ channel: pending.channel }));
+      return;
+    }
+    try {
+      pending.resolve(hookReplyTool.unwrap(message.data));
+    } catch (e) {
+      // `unwrap` throws the revived error, a `BaseError`; anything else is wrapped all the same.
+      pending.reject(e instanceof Error ? e : InternalServerError.cast(e));
+    }
+  }
+}
+
+/** The replier over a broker; see `brokerHookReplier`. */
+class BrokerHookReplierImpl implements BrokerHookReplier {
+  private readonly _broker: BrokerBase;
+  private readonly _group: string | undefined;
+  private readonly _instance: string | undefined;
+
+  constructor(broker: BrokerBase, options: BrokerHookReplierOptions) {
+    this._broker = broker;
+    this._group = options.group;
+    this._instance = options.instance;
+  }
+
+  async answer<R>(
+    channel: string,
+    handler: (data: unknown) => Promise<R>,
+    options?: HookConsumeOptions,
+  ): Promise<() => Promise<void>> {
+    const subscription = await this._broker.$leyyo.subscribe(
+      {
+        topics: topicOf(channel),
+        purpose: purposeOf(channel),
+        isBroadcast: options?.mode === 'broadcast',
+        handler: (message: BrokerMessage) => this._reply(channel, message, handler),
+      },
+      this._group,
+      this._instance,
+    );
+    return () => subscription.stop();
+  }
+
+  /**
+   * Runs the handler for one request and publishes its reply. The reply goes to
+   * `leyyo.{channel}.reply`, never to the request's `reply-to`, so a request cannot send it
+   * elsewhere. A reply that cannot be published fails the message, which the broker tries again.
+   */
+  private async _reply<R>(
+    channel: string,
+    message: BrokerMessage,
+    handler: (data: unknown) => Promise<R>,
+  ): Promise<void> {
+    const id = message.headers[HOOK_REQUEST_ID_HEADER];
+    if (id === undefined) {
+      log.warn('a hook message without a request id was not answered', { channel });
+      return;
+    }
+    let reply;
+    try {
+      reply = hookReplyTool.ok(await handler(message.data));
+    } catch (e) {
+      if (!(e instanceof BaseError)) {
+        // Only an InternalServerError leaves; the cause stays in this log.
+        log.error('a hook request failed', { channel, cause: e });
+      }
+      reply = hookReplyTool.fail(e);
+    }
+    await this._broker.$leyyo.publish(replyTopicOf(channel), {
+      key: id,
+      data: reply,
+      headers: { [HOOK_REQUEST_ID_HEADER]: id },
+    });
   }
 }
 
@@ -161,19 +300,37 @@ class BrokerHookTransportImpl implements HookTransport {
  * Leyyo uses.
  * - `send` publishes the event to `leyyo.{channel}`, keyed `{area}:{name}` when the event has both,
  *   so the events of one source keep their order.
- * - `consume` subscribes to `leyyo.{channel}` in the group `<service>.hook-<channel>`, so one
- *   instance of the service takes each message; it returns what stops it.
+ * - `consume` subscribes to `leyyo.{channel}`: `shared` (the default) in the group
+ *   `<service>.hook-<channel>`, so one instance of the service takes each message; `broadcast` in
+ *   the group `<service>.hook-<channel>.<instance>` (the pod's `HOSTNAME`, `nam.9.7`), so every
+ *   instance takes every message. It returns what stops it.
  * - `request` publishes to `leyyo.{channel}` with a new id in `request-id` and the answer's topic,
- *   `leyyo.{channel}.reply`, in `reply-to`; the other side answers there with the same
- *   `request-id`. Each channel has one subscription to its answers per transport (a broadcast
- *   group, so every instance hears them), started by its first request. Use one transport per
- *   broker in a process: two would share that group.
+ *   `leyyo.{channel}.reply`, in `reply-to`; the other side answers there with a `HookReply` of
+ *   `@leyyo/core` and the same `request-id` (`brokerHookReplier`). The request resolves with
+ *   `hookReplyTool.unwrap(reply)`: the data, or the refusal thrown as its class when it is
+ *   registered, else as a `BaseError` carrying its name. Each channel has one subscription to its
+ *   answers per transport (a broadcast group, so every instance hears them), started by its first
+ *   request. Two transports on one broker in a process need their own `instance`.
  * @throws {DeveloperError} `leyyo.broker.invalid-options` for a `timeoutMs` that is not a positive
- * integer. `request` fails with `HookRequestTimeoutError` when no answer comes in time.
+ * integer. `request` fails with `HookRequestTimeoutError` when no answer comes in time and with
+ * `HookReplyInvalidError` when the answer is not a `HookReply`.
  */
 export function brokerHookTransport(
   broker: BrokerBase,
   options: BrokerHookTransportOptions = {},
 ): HookTransport {
   return new BrokerHookTransportImpl(broker, options);
+}
+
+/**
+ * The other side of `brokerHookTransport`'s `request`, for a server of hooks (leyyo/common-mono's
+ * `docs/hooks.md`, section 3.1): `brokerHookReplier(broker).answer('scheduler.jobs', (q) => ...)`
+ * consumes the requests on `leyyo.{channel}` and publishes each `HookReply` to
+ * `leyyo.{channel}.reply` with the request's `request-id`.
+ */
+export function brokerHookReplier(
+  broker: BrokerBase,
+  options: BrokerHookReplierOptions = {},
+): BrokerHookReplier {
+  return new BrokerHookReplierImpl(broker, options);
 }

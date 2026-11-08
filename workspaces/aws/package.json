@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-aws",
-  "version": "4.1.28",
+  "version": "4.1.29",
   "description": "The AWS driver of the Leyyo broker: SNS topics and SQS queues, through the AWS SDK",
   "keywords": [
     "leyyo",
@@ -57,11 +57,11 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^4.1.0",
-    "@leyyo/core": "^4.1.81"
+    "@leyyo/core": "^4.1.89"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
-    "@leyyo/core": "^4.1.81"
+    "@leyyo/core": "^4.1.89"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "^3.1164.0",

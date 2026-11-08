@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BaseError,
   Config,
+  ConflictError,
   DeveloperError,
   Field,
+  hookReplyTool,
+  InternalServerError,
   Secret,
   sourceHookTool,
   type HookTransport,
@@ -11,10 +15,12 @@ import {
 } from '@leyyo/core';
 import {
   BrokerSetup,
+  brokerHookReplier,
   brokerHookTransport,
   brokers,
   HOOK_REPLY_TO_HEADER,
   HOOK_REQUEST_ID_HEADER,
+  HookReplyInvalidError,
   HookRequestTimeoutError,
   type BrokerHook,
   type BrokerMessage,
@@ -230,11 +236,11 @@ describe('[10.2] brokerHookTransport', () => {
           const replyTo = m.headers[HOOK_REPLY_TO_HEADER] ?? '';
           // An answer to another request comes first and is dropped.
           await broker.$leyyo.publish(replyTo, {
-            data: { jobs: [] },
+            data: hookReplyTool.ok({ jobs: [] }),
             headers: { [HOOK_REQUEST_ID_HEADER]: 'other' },
           });
           await broker.$leyyo.publish(replyTo, {
-            data: { jobs: [(m.data as { prefix: string }).prefix + 'job'] },
+            data: hookReplyTool.ok({ jobs: [(m.data as { prefix: string }).prefix + 'job'] }),
             headers: { [HOOK_REQUEST_ID_HEADER]: id },
           });
         },
@@ -275,6 +281,168 @@ describe('[10.2] brokerHookTransport', () => {
     const broker = BrokerMemory.create().configure({}).attach();
     const transport: HookTransport = brokerHookTransport(broker, { timeoutMs: 20 });
     await expect(transport.request('scheduler.state')).rejects.toThrow();
+  });
+
+  it('[10.2.7] shared: two instances of a service share one group, one takes each message', async () => {
+    const broker = await openMemory();
+    const got: string[] = [];
+    for (const instance of ['pod-a', 'pod-b']) {
+      const transport = brokerHookTransport(broker, { group: 'billing-service', instance });
+      await transport.consume(
+        'scheduler.trigger-job',
+        (data) => {
+          got.push(`${instance}:${(data as { job: string }).job}`);
+          return Promise.resolve();
+        },
+        { mode: 'shared' },
+      );
+    }
+    const sender = brokerHookTransport(broker);
+    await sender.send('scheduler.trigger-job', { job: 'a' });
+    await sender.send('scheduler.trigger-job', { job: 'b' });
+    await broker.drain();
+    expect(got.map((g) => g.split(':')[1])).toEqual(['a', 'b']);
+  });
+
+  it('[10.2.8] broadcast: every instance of a service takes every message', async () => {
+    const broker = await openMemory();
+    const got: string[] = [];
+    const stops: (() => Promise<void>)[] = [];
+    for (const instance of ['pod-a', 'pod-b']) {
+      const transport = brokerHookTransport(broker, { group: 'billing-service', instance });
+      stops.push(
+        await transport.consume(
+          'scheduler.pause-job',
+          (data) => {
+            got.push(`${instance}:${(data as { job: string }).job}`);
+            return Promise.resolve();
+          },
+          { mode: 'broadcast' },
+        ),
+      );
+    }
+    const sender = brokerHookTransport(broker);
+    await sender.send('scheduler.pause-job', { job: 'a' });
+    await broker.drain();
+    expect(got.sort()).toEqual(['pod-a:a', 'pod-b:a']);
+    await stops[0]?.();
+    await sender.send('scheduler.pause-job', { job: 'b' });
+    await broker.drain();
+    expect(got.sort()).toEqual(['pod-a:a', 'pod-b:a', 'pod-b:b']);
+  });
+
+  it('[10.2.9] brokerHookReplier answers a request with an ok HookReply', async () => {
+    const broker = await openMemory();
+    await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', (q) =>
+      Promise.resolve({ jobs: [(q as { prefix: string }).prefix + 'job'] }),
+    );
+    const transport = brokerHookTransport(broker, { instance: 'pod-a' });
+    expect(await transport.request('scheduler.jobs', { prefix: 'a-' })).toEqual({
+      jobs: ['a-job'],
+    });
+    const reply = broker.native.get('leyyo.scheduler.jobs.reply')?.[0];
+    expect(JSON.parse(reply?.value ?? '')).toEqual({ isOk: true, data: { jobs: ['a-job'] } });
+    expect(reply?.headers[HOOK_REQUEST_ID_HEADER]).toBe(
+      broker.native.get('leyyo.scheduler.jobs')?.[0]?.headers[HOOK_REQUEST_ID_HEADER],
+    );
+  });
+
+  it('[10.2.10] a refusal of a registered class rejects with that class', async () => {
+    const broker = await openMemory();
+    await brokerHookReplier(broker, { group: 'scheduler-server' }).answer(
+      'scheduler.pause-job',
+      () => Promise.reject(new ConflictError({ job: 'a' })),
+    );
+    const transport = brokerHookTransport(broker);
+    const error = await transport
+      .request('scheduler.pause-job', { job: 'a' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConflictError);
+    expect((error as ConflictError).params).toMatchObject({ job: 'a' });
+  });
+
+  it('[10.2.11] a refusal of an unknown name rejects with a BaseError carrying the name', async () => {
+    const broker = await openMemory();
+    // The other side is not Leyyo's and refuses with a class this process does not know.
+    await broker.$leyyo.subscribe(
+      {
+        topics: 'leyyo.scheduler.pause-job',
+        purpose: 'server',
+        handler: (m) =>
+          broker.$leyyo.publish('leyyo.scheduler.pause-job.reply', {
+            data: {
+              isOk: false,
+              error: { name: 'JobFrozenError', message: 'Job a is frozen', params: { job: 'a' } },
+            },
+            headers: { [HOOK_REQUEST_ID_HEADER]: m.headers[HOOK_REQUEST_ID_HEADER] ?? '' },
+          }),
+      },
+      'scheduler-server',
+    );
+    const transport = brokerHookTransport(broker);
+    const error = await transport
+      .request('scheduler.pause-job', { job: 'a' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BaseError);
+    expect((error as BaseError).name).toBe('JobFrozenError');
+  });
+
+  it('[10.2.12] an answer that is not a HookReply rejects with HookReplyInvalidError', async () => {
+    const broker = await openMemory();
+    await broker.$leyyo.subscribe(
+      {
+        topics: 'leyyo.scheduler.jobs',
+        purpose: 'server',
+        handler: (m) =>
+          broker.$leyyo.publish('leyyo.scheduler.jobs.reply', {
+            data: { jobs: [] },
+            headers: { [HOOK_REQUEST_ID_HEADER]: m.headers[HOOK_REQUEST_ID_HEADER] ?? '' },
+          }),
+      },
+      'scheduler-server',
+    );
+    const transport = brokerHookTransport(broker);
+    const error = await transport.request('scheduler.jobs').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HookReplyInvalidError);
+    expect((error as HookReplyInvalidError).params).toMatchObject({ channel: 'scheduler.jobs' });
+  });
+
+  it('[10.2.13] a foreign error of the replier goes as an InternalServerError', async () => {
+    const broker = await openMemory();
+    await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', () =>
+      Promise.reject(new TypeError('secret detail')),
+    );
+    const transport = brokerHookTransport(broker);
+    const error = await transport.request('scheduler.jobs').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InternalServerError);
+    const reply = broker.native.get('leyyo.scheduler.jobs.reply')?.[0]?.value ?? '';
+    expect(reply).not.toContain('secret detail');
+  });
+
+  it('[10.2.14] the replier drops a message without a request id', async () => {
+    const broker = await openMemory();
+    let calls = 0;
+    await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', () => {
+      calls += 1;
+      return Promise.resolve({});
+    });
+    await brokerHookTransport(broker).send('scheduler.jobs', { job: 'a' });
+    await broker.drain();
+    expect(calls).toBe(0);
+    expect(broker.native.get('leyyo.scheduler.jobs.reply')).toBeUndefined();
+  });
+
+  it('[10.2.15] an instance that is not kebab-case is refused', async () => {
+    const broker = await openMemory();
+    expect(
+      await codeOf(() =>
+        brokerHookTransport(broker, { instance: 'Pod_A' }).consume(
+          'sql.opened',
+          () => Promise.resolve(),
+          { mode: 'broadcast' },
+        ),
+      ),
+    ).toBe('leyyo.broker.invalid-instance');
   });
 });
 

@@ -10,6 +10,7 @@ import {
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  testResets,
 } from '@leyyo/core';
 import type { BrokerMessage, Subscription } from './base.ts';
 import { brokers } from './pool.ts';
@@ -202,3 +203,8 @@ class ListenerPoolImpl implements ListenerPool {
 
 /** The listeners of the process. */
 export const listeners: ListenerPool = new ListenerPoolImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.broker.listeners', () => {
+  listeners.$testReset();
+});

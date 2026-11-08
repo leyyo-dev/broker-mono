@@ -3,6 +3,7 @@ import {
   stereotypes,
   type HookTransport,
   type TransportHookOptions,
+  testResets,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
@@ -121,3 +122,8 @@ export class BrokerPoolImpl implements BrokerPool {
 
 /** The brokers of the process: `brokers.get('main')`. */
 export const brokers: BrokerPool = new BrokerPoolImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.broker.brokers', () => {
+  brokers.$testReset();
+});
