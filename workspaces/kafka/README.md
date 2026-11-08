@@ -40,7 +40,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-kafka
 ```
 
 ```ts
-BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach(); // BROKER_KAFKA_BROKERS=h1:9092;h2:9092
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_BROKERS=h1:9092;h2:9092
 BrokerKafka.create('events')
   .configure({ brokers, ssl: true, partitions: 6 })
   .native({ sasl: { mechanism: 'plain', username, password } })

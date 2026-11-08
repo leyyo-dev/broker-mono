@@ -41,8 +41,8 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-gcp
 ```
 
 ```ts
-BrokerGcp.create().configure(BROKER_GCP_CONFIG).attach(); // BROKER_GCP_*, or GOOGLE_CLOUD_PROJECT
-BrokerGcp.create('events').configure({ projectId: 'acme', concurrency: 10 }).attach();
+BrokerGcp.configure(BROKER_GCP_CONFIG); // BROKER_GCP_*, or GOOGLE_CLOUD_PROJECT
+BrokerGcp.named('events').configure({ projectId: 'acme', concurrency: 10 });
 ```
 
 - `BROKER_GCP_*` (`BrokerGcpConfig`) is read at bootstrap when the broker is configured with it;

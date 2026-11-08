@@ -39,7 +39,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-azure
 ```
 
 ```ts
-BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach(); // BROKER_AZURE_CONNECTION_STRING=...
+BrokerAzure.configure(BROKER_AZURE_CONFIG); // BROKER_AZURE_CONNECTION_STRING=...
 BrokerAzure.create('events')
   .configure({ namespace: 'acme.servicebus.windows.net', credential, concurrency: 4 })
   .attach();

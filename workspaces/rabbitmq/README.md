@@ -42,8 +42,8 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-rabbitmq
 ```
 
 ```ts
-BrokerRabbitmq.create().configure(BROKER_RABBITMQ_CONFIG).attach(); // BROKER_RABBITMQ_URL=amqp://...
-BrokerRabbitmq.create('jobs').configure({ url, concurrency: 10 }).attach();
+BrokerRabbitmq.configure(BROKER_RABBITMQ_CONFIG); // BROKER_RABBITMQ_URL=amqp://...
+BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
 ```
 
 - `BROKER_RABBITMQ_*` (`BrokerRabbitmqConfig`) is read at bootstrap when the broker is configured

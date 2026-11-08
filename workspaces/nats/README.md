@@ -41,7 +41,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-nats
 ```
 
 ```ts
-BrokerNats.create().configure(BROKER_NATS_CONFIG).attach(); // BROKER_NATS_SERVERS=h1:4222;h2:4222
+BrokerNats.configure(BROKER_NATS_CONFIG); // BROKER_NATS_SERVERS=h1:4222;h2:4222
 BrokerNats.create('events')
   .configure({ servers, token, concurrency: 10, ackWaitMs: 120_000 })
   .attach();

@@ -40,8 +40,8 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-aws
 ```
 
 ```ts
-BrokerAws.create().configure(BROKER_AWS_CONFIG).attach(); // BROKER_AWS_*, or AWS_REGION
-BrokerAws.create('events').configure({ region: 'eu-central-1', concurrency: 10 }).attach();
+BrokerAws.configure(BROKER_AWS_CONFIG); // BROKER_AWS_*, or AWS_REGION
+BrokerAws.named('events').configure({ region: 'eu-central-1', concurrency: 10 });
 BrokerAws.create('local')
   .configure({ endpoint: 'http://localhost:4566' }) // LocalStack
   .native({ sns: { credentials }, sqs: { credentials } })

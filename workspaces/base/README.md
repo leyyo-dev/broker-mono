@@ -30,7 +30,7 @@ creates a named broker; this package gives every broker the same API.
 import { brokers } from '@leyyo/broker';
 import { BROKER_KAFKA_CONFIG, BrokerKafka } from '@leyyo/broker-kafka';
 
-BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach(); // BROKER_KAFKA_*, read at bootstrap
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*, read at bootstrap
 
 const main = brokers.get('main');
 await main.publish('orders.order-created', { key: order.id, data: order, dataVersion: 2 });
@@ -68,8 +68,8 @@ optional `.native(...)` and `.attach()`:
 BrokerKafka.create()
   .configure({ brokers: ['localhost:9092'], retries: 5 })
   .attach(); // options
-BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach(); // BROKER_KAFKA_*
-BrokerKafka.create('events').configure(BrokerKafkaConfig).attach(); // BROKER_KAFKA_EVENTS_*
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*
+BrokerKafka.named('events').configure(BrokerKafkaConfig); // BROKER_KAFKA_EVENTS_*
 BrokerKafka.create()
   .configure(() => BrokerKafkaConfig)
   .native({ sasl })
