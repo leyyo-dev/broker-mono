@@ -196,6 +196,19 @@ leyyo.{channel}.reply`; the other side answers on that topic with the same `requ
   reply never goes to the request's `reply-to`, so a request cannot redirect it; a message
   without `request-id` is not answered.
 
+A hook is attached at three levels:
+
+| Level           | Call                                                           | Reaches                    |
+| --------------- | -------------------------------------------------------------- | -------------------------- |
+| every source    | `sourceHooks.hook(h, { override? })` of `@leyyo/core`          | every connection, any area |
+| the broker area | `brokers.hook(h, { override? })`                               | every broker of the area   |
+| one broker      | `BrokerKafka.create('events').configure(...).hook(h).attach()` | that broker only           |
+
+A broker without hooks of its own sends to the defaults (every source, then the area). A broker with
+hooks of its own sends only to them; a default attached with `override: true` takes its events
+anyway, and its own hooks are skipped then. `.hook(...)` may be called several times on a setup,
+each call adding a hook. The precedence is in section 1.1 of `docs/hooks.md` of leyyo/common-mono.
+
 <!-- lists:start -->
 
 ## Environment variables

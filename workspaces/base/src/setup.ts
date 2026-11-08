@@ -4,7 +4,11 @@ import {
   sourceSettings,
   type ConfigClass,
   type ConfigRef,
+  HookSet,
+  type HookTransport,
+  type TransportHookOptions,
 } from '@leyyo/core';
+import type { BrokerHook } from './hooks.ts';
 import { BROKER_DEFAULT_NAME, type BrokerBase, type BrokerSettings } from './base.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
 
@@ -33,9 +37,10 @@ export interface BrokerSetupLeyyo<D extends BrokerBase> {
 }
 
 /**
- * The setup of a broker: `.configure(...)` (required), `.native(...)` (optional), `.attach()`.
- * Each method is called at most once; a setup is attached once, and one never attached stops the
- * start. `L` is the type of the library's own options.
+ * The setup of a broker: `.configure(...)` (required), `.native(...)` and `.hook(...)`
+ * (optional), `.attach()`. Each method but `.hook(...)` is called at most once; a setup is
+ * attached once, and one never attached stops the start. `L` is the type of the library's own
+ * options.
  */
 export class BrokerSetup<D extends BrokerBase, O extends object, C extends object = O, L = never> {
   private readonly _name: string;
@@ -43,6 +48,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
   private readonly _own: ConfigClass<C> | undefined;
   private _given: { readonly value: O | ConfigRef<C> } | undefined;
   private _native: { readonly value: L } | undefined;
+  private _hooks: HookSet<BrokerHook> | undefined;
   private _isUsed = false;
   private _leyyo: BrokerSetupLeyyo<D> | undefined;
 
@@ -84,6 +90,24 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
     this._assertOpen();
     this._assertOnce(this._native, 'native');
     this._native = { value: options };
+    return this;
+  }
+
+  /**
+   * A hook of this broker only, told when it opens and closes: an object of `BrokerHook`, or a
+   * transport whose `send` takes the events on `broker.opened` and `broker.closed`. Unlike the
+   * other methods it may be called several times; each call adds a hook. A broker with hooks of
+   * its own sends only to them, not to those of `brokers.hook(...)` or of every data source,
+   * unless one of those was attached with `override` (`docs/hooks.md` of leyyo/common-mono,
+   * section 1.1). With a `digestKey`, secrets of the config go out as digests. Only the
+   * application attaches.
+   * @throws {DeveloperError} `leyyo.broker.attached`, `leyyo.core.pool.attach-in-construction`,
+   * `leyyo.core.pool.attach-from-package`.
+   */
+  hook(value: BrokerHook | HookTransport, options?: TransportHookOptions): this {
+    this._assertOpen();
+    this._hooks ??= new HookSet<BrokerHook>('broker', '@leyyo/broker');
+    this._hooks.add(value, options);
     return this;
   }
 
@@ -134,7 +158,11 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       { area: 'broker', name: this._name },
       BROKER_DEFAULT_NAME,
     );
-    return this._create(settings, this._name, this._native?.value);
+    const built = this._create(settings, this._name, this._native?.value);
+    if (this._hooks !== undefined) {
+      built.$leyyo.setHooks(this._hooks);
+    }
+    return built;
   }
 
   private _assertOnce(value: unknown, method: string): void {

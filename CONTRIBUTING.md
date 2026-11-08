@@ -38,6 +38,13 @@ standard TC39 decorators, `@leyyo/core` imported first.
   (`src/hooks.ts`, `HookSet<BrokerHook>`, `BrokerHook = SourceHook`). `BrokerBase.connect()` runs
   the driver's protected `open()` and then tells the hooks (`sourceHookTool.opened`); `close()`
   tells them after `disconnect()`. Drivers implement `open()`, never `connect()`.
+- A broker's own hooks (`.hook(...)` of `BrokerSetup`, the one setup method that may repeat) go
+  into a `HookSet` of that setup; it hands the set to the broker with `$leyyo.setHooks(...)` right
+  after the factory, so drivers need no code for it, and the base passes it as `own` to
+  `sourceHookTool`. The base never checks the area's `isEmpty` itself: the hooks of every data
+  source (`sourceHooks` of core) or the broker's own may be there without the area's;
+  `sourceHookTool` builds nothing when no hook would take the event. Tests that use `sourceHooks`
+  reset it with `sourceHooks.$testReset()`.
 - `brokerHookTransport` (`src/hook-transport.ts`) is the broker transport of every Leyyo hook, on
   `leyyo.{channel}` topics. The public `publish`, `subscribe` and `ensureTopics` refuse `leyyo.`
   topics (an exception to `nam.9.1` that only Leyyo uses); the transport goes through

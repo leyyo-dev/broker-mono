@@ -2,7 +2,7 @@ import {
   DeveloperError,
   stereotypes,
   type HookTransport,
-  type TransportHookOptions,
+  type HookAddOptions,
   testResets,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
@@ -36,11 +36,13 @@ export interface BrokerPool {
    * Attaches a hook of the broker area (leyyo/common-mono's `docs/hooks.md`): a `BrokerHook`, or a
    * transport whose `send` takes `broker.opened` and `broker.closed`. Every broker tells every hook
    * when it opens and when it closes; secrets of its config go out digested with
-   * `options.digestKey`, or are left out without it. Only the application attaches.
+   * `options.digestKey`, or are left out without it. A broker with hooks of its own (`.hook(...)`
+   * of its setup) skips this one, unless it was attached with `override`, which replaces them.
+   * Only the application attaches.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package`.
    */
-  hook(hookOrTransport: BrokerHook | HookTransport, options?: TransportHookOptions): void;
+  hook(hookOrTransport: BrokerHook | HookTransport, options?: HookAddOptions): void;
   /** Only for tests: forgets every broker, setup and hook without closing them. */
   $testReset(): void;
 }
@@ -68,7 +70,7 @@ export class BrokerPoolImpl implements BrokerPool {
     return [...this._brokers.values()];
   }
 
-  hook(hookOrTransport: BrokerHook | HookTransport, options?: TransportHookOptions): void {
+  hook(hookOrTransport: BrokerHook | HookTransport, options?: HookAddOptions): void {
     brokerHooks.add(hookOrTransport, options);
   }
 

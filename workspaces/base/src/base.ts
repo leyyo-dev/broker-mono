@@ -10,10 +10,11 @@ import {
   sourceSettings,
   systemInfo,
   ValidationError,
+  type HookSet,
   type SourceSettings,
 } from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
-import { brokerHooks } from './hooks.ts';
+import { brokerHooks, type BrokerHook } from './hooks.ts';
 import { brokerMetrics, type ConsumeResult } from './metrics.ts';
 
 /** The options every broker driver's options extend: how consumers retry. */
@@ -48,6 +49,11 @@ export interface BrokerBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * Gives the broker the hooks of its own (`.hook(...)` of its setup); its setup calls it before
+   * it opens.
+   */
+  setHooks(own: HookSet<BrokerHook>): void;
   /**
    * `publish` for Leyyo's own topics: it takes `leyyo.` topics (the hook transport,
    * leyyo/common-mono's `docs/hooks.md`), which the public `publish` refuses.
@@ -201,6 +207,7 @@ export abstract class BrokerBase<
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
   private _brokerOpenedAt: number | undefined;
+  private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -236,6 +243,9 @@ export abstract class BrokerBase<
     this._leyyo ??= {
       options: () => this.resolved(),
       library: this._libraryGiven,
+      setHooks: (own) => {
+        this._brokerOwnHooks = own;
+      },
       publish: (topic, input) => this._brokerPublish(topic, [input], true),
       subscribe: (options, service, instance) =>
         this._brokerSubscribe(options, true, service, instance),
@@ -278,7 +288,9 @@ export abstract class BrokerBase<
 
   /**
    * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. An open
-   * broker stays as it is. Once it is open, the hooks of `brokers.hook(...)` are told (`opened`).
+   * broker stays as it is. Once it is open, the hooks are told (`opened`): the broker's own
+   * (`.hook(...)` of its setup) when it has any, else those of `brokers.hook(...)` and of every
+   * data source.
    * @throws {BaseError} what the driver's `open` throws (`ConfigLoadError`, `DeveloperError`, ...).
    */
   async connect(): Promise<void> {
@@ -310,6 +322,7 @@ export abstract class BrokerBase<
           tech: this.tech,
           name: this.name,
           openedAt,
+          own: this._brokerOwnHooks,
         });
       }
     }
@@ -368,11 +381,11 @@ export abstract class BrokerBase<
   /** Closes the connection; consumers are stopped already. */
   protected abstract disconnect(): Promise<void>;
 
-  /** Tells the hooks that the broker opened; nothing is built without a hook. */
+  /**
+   * Tells the hooks that the broker opened: its own when it has any, else those of
+   * `brokers.hook(...)` and of every data source; `sourceHookTool` builds nothing without a hook.
+   */
   private _brokerTellOpened(): void {
-    if (brokerHooks.isEmpty) {
-      return;
-    }
     let options: O;
     try {
       options = this.resolved();
@@ -388,6 +401,7 @@ export abstract class BrokerBase<
       settings: this._sourceSettings,
       options,
       library: this._libraryGiven,
+      own: this._brokerOwnHooks,
     });
   }
 

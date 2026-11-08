@@ -9,6 +9,7 @@ import {
   InternalServerError,
   Secret,
   sourceHookTool,
+  sourceHooks,
   type HookTransport,
   type SourceClosed,
   type SourceOpened,
@@ -83,6 +84,7 @@ async function codeOf(call: () => Promise<unknown>): Promise<string | undefined>
 
 afterEach(() => {
   brokers.$testReset();
+  sourceHooks.$testReset();
 });
 
 describe('[10.1] broker hooks', () => {
@@ -186,6 +188,96 @@ describe('[10.1] broker hooks', () => {
     expect(got[0]?.key).toBe('broker:other');
     expect((got[0]?.data as SourceOpened).name).toBe('other');
     await other.close();
+  });
+
+  it('[10.1.6] a broker with hooks of its own sends only to them', async () => {
+    const area: string[] = [];
+    const own: string[] = [];
+    const sent: string[] = [];
+    const transport: HookTransport = {
+      send: (channel) => {
+        sent.push(channel);
+        return Promise.resolve();
+      },
+      request: () => Promise.reject(new Error('no request')),
+      consume: () => Promise.resolve(() => Promise.resolve()),
+    };
+    brokers.hook({ opened: (e) => void area.push(e.name), closed: (e) => void area.push(e.name) });
+    const broker = BrokerMemory.create('orders')
+      .configure({})
+      .hook({ opened: (e) => void own.push(`opened ${e.name}`) })
+      .hook(transport)
+      .attach();
+    await broker.connect();
+    await broker.close();
+    await settle();
+    expect(own).toEqual(['opened orders']);
+    expect(sent).toEqual(['broker.opened', 'broker.closed']);
+    expect(area).toEqual([]);
+  });
+
+  it('[10.1.7] a broker without hooks of its own still sends to the area', async () => {
+    const area: string[] = [];
+    const own: string[] = [];
+    brokers.hook({ opened: (e) => void area.push(e.name) });
+    const broker = BrokerMemory.create('orders')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .attach();
+    await broker.connect();
+    await openMemory('other');
+    await settle();
+    expect(own).toEqual(['orders']);
+    expect(area).toEqual(['other']);
+  });
+
+  it('[10.1.8] an area hook with override replaces the hooks of a broker', async () => {
+    const area: string[] = [];
+    const plain: string[] = [];
+    const own: string[] = [];
+    brokers.hook({ opened: (e) => void area.push(e.name) }, { override: true });
+    brokers.hook({ opened: (e) => void plain.push(e.name) });
+    const broker = BrokerMemory.create('orders')
+      .configure({})
+      .hook({ opened: (e) => void own.push(e.name) })
+      .attach();
+    await broker.connect();
+    await openMemory('other');
+    await settle();
+    expect(area).toEqual(['orders', 'other']);
+    expect(plain).toEqual(['other']);
+    expect(own).toEqual([]);
+  });
+
+  it('[10.1.9] a hook of every data source reaches a broker', async () => {
+    const opened: string[][] = [];
+    const closed: string[][] = [];
+    sourceHooks.hook({
+      opened: (e) => void opened.push([e.area, e.name]),
+      closed: (e) => void closed.push([e.area, e.name]),
+    });
+    const broker = await openMemory('orders');
+    await broker.close();
+    await settle();
+    expect(opened).toEqual([['broker', 'orders']]);
+    expect(closed).toEqual([['broker', 'orders']]);
+  });
+
+  it('[10.1.10] .hook(...) adds on every call and is refused once attached', async () => {
+    const first: string[] = [];
+    const second: string[] = [];
+    const setup = BrokerMemory.create('orders')
+      .configure({})
+      .hook({ opened: (e) => void first.push(e.name) })
+      .hook({ opened: (e) => void second.push(e.name) });
+    const broker = setup.attach();
+    expect(() => setup.hook({})).toThrow(
+      expect.objectContaining({ code: 'leyyo.broker.attached' }),
+    );
+    await broker.connect();
+    await settle();
+    expect(first).toEqual(['orders']);
+    expect(second).toEqual(['orders']);
   });
 });
 
