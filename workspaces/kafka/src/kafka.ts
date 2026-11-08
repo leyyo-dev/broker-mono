@@ -95,7 +95,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
    * {DeveloperError} `leyyo.broker.kafka.missing-brokers` for an empty list of brokers.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }

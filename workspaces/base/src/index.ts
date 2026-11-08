@@ -16,6 +16,14 @@ export {
   type WireMessage,
 } from './base.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+export { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
+export {
+  brokerHookTransport,
+  HOOK_REPLY_TO_HEADER,
+  HOOK_REQUEST_ID_HEADER,
+  type BrokerHookTransportOptions,
+} from './hook-transport.ts';
+export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
 export {
   brokerMetrics,

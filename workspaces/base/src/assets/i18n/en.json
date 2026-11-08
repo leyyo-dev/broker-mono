@@ -1,5 +1,6 @@
 {
   "leyyo.broker.error": {
-    "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})"
+    "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})",
+    "HookRequestTimeoutError": "No answer on hook channel {{channel}} within {{timeoutMs}} ms"
   }
 }

@@ -142,7 +142,7 @@ export class BrokerAzure extends BrokerBase<
    * {DeveloperError} `leyyo.broker.azure.missing-connection` without a connection string or a
    * namespace with its credential.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }

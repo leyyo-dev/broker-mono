@@ -119,7 +119,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
    * {DeveloperError} `leyyo.broker.nats.missing-servers` for an empty list of servers.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }

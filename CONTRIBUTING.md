@@ -34,6 +34,14 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - Topics and groups follow `nam.9`: `<domain>.<event-name>`, no version in the name (`dataVersion`
   travels in a header), groups `<service>.<purpose>`, one group per instance for a broadcast, and
   `<topic>.dlq` created and written only by the broker.
+- Hooks (leyyo/common-mono's `docs/hooks.md`): `brokers.hook(...)` adds to `brokerHooks`
+  (`src/hooks.ts`, `HookSet<BrokerHook>`, `BrokerHook = SourceHook`). `BrokerBase.connect()` runs
+  the driver's protected `open()` and then tells the hooks (`sourceHookTool.opened`); `close()`
+  tells them after `disconnect()`. Drivers implement `open()`, never `connect()`.
+- `brokerHookTransport` (`src/hook-transport.ts`) is the broker transport of every Leyyo hook, on
+  `leyyo.{channel}` topics. The public `publish`, `subscribe` and `ensureTopics` refuse `leyyo.`
+  topics (an exception to `nam.9.1` that only Leyyo uses); the transport goes through
+  `$leyyo.publish` / `$leyyo.subscribe`, which take them.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

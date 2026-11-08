@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BrokerUnavailableError } from '@leyyo/broker';
+import { BrokerUnavailableError, HookRequestTimeoutError } from '@leyyo/broker';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
 // Every exported literal value and error class has an en text (the leyyo `txt` rule).
@@ -8,7 +8,7 @@ const texts = en as Record<string, Record<string, string> | undefined>;
 describe('[4.1] en texts', () => {
   it('[4.1.1] every error class has a text', () => {
     const errors = texts['leyyo.broker.error'] ?? {};
-    for (const cls of [BrokerUnavailableError]) {
+    for (const cls of [BrokerUnavailableError, HookRequestTimeoutError]) {
       expect(errors[cls.name], cls.name).toBeTypeOf('string');
     }
   });

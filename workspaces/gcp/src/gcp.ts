@@ -114,7 +114,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
    * win over those of `.native(...)`.
    * @throws {ConfigLoadError} when the config of the broker is wrong.
    */
-  async connect(): Promise<void> {
+  protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }

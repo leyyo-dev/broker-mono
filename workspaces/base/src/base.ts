@@ -6,12 +6,14 @@ import {
   logger,
   messaging,
   propagation,
+  sourceHookTool,
   sourceSettings,
   systemInfo,
   ValidationError,
   type SourceSettings,
 } from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+import { brokerHooks } from './hooks.ts';
 import { brokerMetrics, type ConsumeResult } from './metrics.ts';
 
 /** The options every broker driver's options extend: how consumers retry. */
@@ -46,6 +48,17 @@ export interface BrokerBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * `publish` for Leyyo's own topics: it takes `leyyo.` topics (the hook transport,
+   * leyyo/common-mono's `docs/hooks.md`), which the public `publish` refuses.
+   */
+  publish<D>(topic: string, input: PublishInput<D>): Promise<void>;
+  /**
+   * `subscribe` for Leyyo's own topics: it takes `leyyo.` topics, and `service` replaces the
+   * service name in the group (`<service>.<purpose>`).
+   * @throws {DeveloperError} `leyyo.broker.invalid-group` for a service that is not kebab-case.
+   */
+  subscribe<D>(options: SubscribeOptions<D>, service?: string): Promise<Subscription>;
 }
 
 const RETRY_OPTIONS = ['retries', 'retryDelayMs', 'retryMaxDelayMs'] as const;
@@ -151,6 +164,8 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const DLQ = '.dlq';
+/** Topics of Leyyo itself (the hook transport); an application never names one. */
+const LEYYO_TOPIC = 'leyyo.';
 
 const log = logger.named('leyyo.broker');
 
@@ -179,6 +194,7 @@ export abstract class BrokerBase<
   private _leyyo: BrokerBaseLeyyo<O> | undefined;
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
+  private _brokerOpenedAt: number | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -211,7 +227,12 @@ export abstract class BrokerBase<
    * @internal
    */
   get $leyyo(): BrokerBaseLeyyo<O> {
-    this._leyyo ??= { options: () => this.resolved(), library: this._libraryGiven };
+    this._leyyo ??= {
+      options: () => this.resolved(),
+      library: this._libraryGiven,
+      publish: (topic, input) => this._brokerPublish(topic, [input], true),
+      subscribe: (options, service) => this._brokerSubscribe(options, true, service),
+    };
     return this._leyyo;
   }
 
@@ -248,16 +269,43 @@ export abstract class BrokerBase<
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;
 
-  /** Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. */
-  abstract connect(): Promise<void>;
+  /**
+   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. An open
+   * broker stays as it is. Once it is open, the hooks of `brokers.hook(...)` are told (`opened`).
+   * @throws {BaseError} what the driver's `open` throws (`ConfigLoadError`, `DeveloperError`, ...).
+   */
+  async connect(): Promise<void> {
+    if (this.isConnected) {
+      return;
+    }
+    await this.open();
+    this._brokerOpenedAt = Date.now();
+    this._brokerTellOpened();
+  }
 
-  /** Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. */
+  /**
+   * Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. The hooks
+   * are told (`closed`) when it was open.
+   */
   async close(): Promise<void> {
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
     await Promise.allSettled(consumers.map((c) => c.stop()));
     this._brokerTopics.clear();
-    await this.disconnect();
+    const openedAt = this._brokerOpenedAt;
+    this._brokerOpenedAt = undefined;
+    try {
+      await this.disconnect();
+    } finally {
+      if (openedAt !== undefined) {
+        sourceHookTool.closed(brokerHooks, {
+          area: 'broker',
+          tech: this.tech,
+          name: this.name,
+          openedAt,
+        });
+      }
+    }
   }
 
   /**
@@ -282,7 +330,66 @@ export abstract class BrokerBase<
 
   /** Publishes messages of one topic together. */
   async publishMany<D>(topic: string, inputs: readonly PublishInput<D>[]): Promise<void> {
-    this._checkTopic(topic, false);
+    await this._brokerPublish(topic, inputs, false);
+  }
+
+  /**
+   * Starts a consumer of the group `<service>.<purpose>` (with the instance for a broadcast). Its
+   * topics and their dead-letter topics are created when missing.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`.
+   */
+  subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
+    return this._brokerSubscribe(options, false, undefined);
+  }
+
+  /** Creates topics that are missing; for setup commands and tests. */
+  async ensureTopics(topics: readonly string[]): Promise<void> {
+    topics.forEach((t) => {
+      this._checkTopic(t, true, false);
+    });
+    await this._run('ensureTopics', () => this._ensure(topics));
+  }
+
+  /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
+  protected abstract open(): Promise<void>;
+  /** Sends messages to a topic that exists. */
+  protected abstract send(topic: string, messages: readonly WireMessage[]): Promise<void>;
+  /** Creates the topics that do not exist. */
+  protected abstract createTopics(topics: readonly string[]): Promise<void>;
+  /** Starts a consumer of a group. */
+  protected abstract consume(options: WireConsumerOptions): Promise<WireConsumer>;
+  /** Closes the connection; consumers are stopped already. */
+  protected abstract disconnect(): Promise<void>;
+
+  /** Tells the hooks that the broker opened; nothing is built without a hook. */
+  private _brokerTellOpened(): void {
+    if (brokerHooks.isEmpty) {
+      return;
+    }
+    let options: O;
+    try {
+      options = this.resolved();
+    } catch (e) {
+      log.warn('the opened hook of a broker could not be told', { broker: this.name, cause: e });
+      return;
+    }
+    sourceHookTool.opened(brokerHooks, {
+      area: 'broker',
+      tech: this.tech,
+      name: this.name,
+      driver: this,
+      settings: this._sourceSettings,
+      options,
+      library: this._libraryGiven,
+    });
+  }
+
+  private async _brokerPublish<D>(
+    topic: string,
+    inputs: readonly PublishInput<D>[],
+    isLeyyo: boolean,
+  ): Promise<void> {
+    this._checkTopic(topic, false, isLeyyo);
     if (inputs.length === 0) {
       return;
     }
@@ -294,24 +401,28 @@ export abstract class BrokerBase<
     brokerMetrics.published(this.name, topic, messages.length);
   }
 
-  /**
-   * Starts a consumer of the group `<service>.<purpose>` (with the instance for a broadcast). Its
-   * topics and their dead-letter topics are created when missing.
-   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`.
-   */
-  async subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
+  private async _brokerSubscribe<D>(
+    options: SubscribeOptions<D>,
+    isLeyyo: boolean,
+    service: string | undefined,
+  ): Promise<Subscription> {
     const topics = typeof options.topics === 'string' ? [options.topics] : [...options.topics];
     topics.forEach((t) => {
-      this._checkTopic(t, true);
+      this._checkTopic(t, true, isLeyyo);
     });
     if (!NAME.test(options.purpose)) {
       throw new DeveloperError('leyyo.broker.invalid-purpose', 'A purpose is kebab-case', {
         purpose: options.purpose,
       });
     }
-    const service = systemInfo.serviceName ?? 'service';
+    if (service !== undefined && !NAME.test(service)) {
+      throw new DeveloperError('leyyo.broker.invalid-group', 'A group service is kebab-case', {
+        service,
+      });
+    }
+    const owner = service ?? systemInfo.serviceName ?? 'service';
     const group = [
-      service,
+      owner,
       options.purpose,
       ...(options.isBroadcast === true ? [this._instance()] : []),
     ].join('.');
@@ -343,23 +454,6 @@ export abstract class BrokerBase<
       },
     };
   }
-
-  /** Creates topics that are missing; for setup commands and tests. */
-  async ensureTopics(topics: readonly string[]): Promise<void> {
-    topics.forEach((t) => {
-      this._checkTopic(t, true);
-    });
-    await this._run('ensureTopics', () => this._ensure(topics));
-  }
-
-  /** Sends messages to a topic that exists. */
-  protected abstract send(topic: string, messages: readonly WireMessage[]): Promise<void>;
-  /** Creates the topics that do not exist. */
-  protected abstract createTopics(topics: readonly string[]): Promise<void>;
-  /** Starts a consumer of a group. */
-  protected abstract consume(options: WireConsumerOptions): Promise<WireConsumer>;
-  /** Closes the connection; consumers are stopped already. */
-  protected abstract disconnect(): Promise<void>;
 
   private async _ensure(topics: readonly string[]): Promise<void> {
     const missing = topics.filter((t) => !this._brokerTopics.has(t));
@@ -497,7 +591,7 @@ export abstract class BrokerBase<
     }
   }
 
-  private _checkTopic(topic: string, isDlqAllowed: boolean): void {
+  private _checkTopic(topic: string, isDlqAllowed: boolean, isLeyyoAllowed: boolean): void {
     const isDlq = topic.endsWith(DLQ);
     const base = isDlq ? topic.slice(0, -DLQ.length) : topic;
     if (!TOPIC.test(base) || (isDlq && !isDlqAllowed)) {
@@ -505,6 +599,15 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-topic',
         'A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq',
         { topic },
+      );
+    }
+    if (!isLeyyoAllowed && topic.startsWith(LEYYO_TOPIC)) {
+      throw new DeveloperError(
+        'leyyo.broker.invalid-topic',
+        "Topics starting with leyyo. are Leyyo's",
+        {
+          topic,
+        },
       );
     }
   }

@@ -144,6 +144,36 @@ non-critical health check, `broker-<name>` (`Broker.ping`: whether the connectio
 `result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed).
 The duration covers the retries. Without `@leyyo/app-infra` nothing is measured.
 
+## Hooks
+
+An application that keeps a registry of its services hears every broker open and close
+(leyyo/common-mono's `docs/hooks.md`):
+
+```ts
+import { brokerHookTransport, brokers, type BrokerHook } from '@leyyo/broker';
+
+brokers.hook({ opened: (e) => registry.add(e), closed: (e) => registry.drop(e) }); // a BrokerHook
+brokers.hook(brokerHookTransport(brokers.get('bus')), { digestKey: { id: 'k1', secret } });
+```
+
+- `opened` (`SourceOpened`: area `broker`, tech, name, driver, the resolved options, ...) comes
+  after a broker opened, `closed` (`SourceClosed`, with `openMs`) after it closed. A `@Secret()`
+  field of the driver's config goes out as an HMAC-SHA256 digest with `digestKey`, or is left out
+  without it; `.native(...)` is never sent. A hook never delays or fails the broker; nothing is
+  built while none is attached.
+- `brokerHookTransport(broker, { group?, timeoutMs? })` is the broker transport of every Leyyo
+  hook (`sqls.hook(...)`, `schedulers.hook(...)`, ...). Its topics are `leyyo.{channel}`
+  (`leyyo.sql.opened`), Leyyo's own: `publish`, `subscribe` and `ensureTopics` refuse them.
+  - `send` publishes the event to `leyyo.{channel}`, keyed `{area}:{name}` when it has both, so
+    the events of one source keep their order.
+  - `consume` subscribes to `leyyo.{channel}` in the group `<service>.hook-<channel>` (`group`
+    replaces the service), so one instance takes each message; it returns what stops it.
+  - `request` publishes to `leyyo.{channel}` with a new `request-id` header and `reply-to:
+leyyo.{channel}.reply`; the other side answers on that topic with the same `request-id`. The
+    answers of a channel are read by one broadcast subscription of the transport, started by its
+    first request. No answer within `timeoutMs` (10000) fails with `HookRequestTimeoutError`.
+    Use one transport per broker in a process.
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -154,9 +184,10 @@ None: the package reads no environment variable.
 
 The error classes the package defines.
 
-| Error                    | Extends                   | Message                                   |
-| ------------------------ | ------------------------- | ----------------------------------------- |
-| `BrokerUnavailableError` | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}}) |
+| Error                     | Extends                   | Message                                                       |
+| ------------------------- | ------------------------- | ------------------------------------------------------------- |
+| `BrokerUnavailableError`  | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                     |
+| `HookRequestTimeoutError` | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms |
 
 ## Developer error codes
 
@@ -168,6 +199,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.duplicate-name`       | A broker of this name is already attached                                         |
 | `leyyo.broker.duplicate-topic`      | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
 | `leyyo.broker.invalid-data-version` | A data version is a positive integer                                              |
+| `leyyo.broker.invalid-group`        | A group service is kebab-case                                                     |
 | `leyyo.broker.invalid-name`         | A broker name is kebab-case                                                       |
 | `leyyo.broker.invalid-options`      | ${option} is a non-negative integer                                               |
 | `leyyo.broker.invalid-purpose`      | A purpose is kebab-case                                                           |

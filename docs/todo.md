@@ -15,3 +15,8 @@
   token (`LOCALSTACK_AUTH_TOKEN`), so `my-localstack` does not start. Run its suite with
   `BROKER_AWS_ENDPOINT` (LocalStack with a token, or a real account). `@leyyo/broker-azure` has
   not run against Service Bus or its emulator; run it with `BROKER_AZURE_CONNECTION_STRING`.
+- **Hook transport on real servers** (2026-11-08): `brokerHookTransport` is tested only with
+  `BrokerMemory`. On Kafka a reply group joins with a delay, so the first request of a channel
+  may miss an answer that comes back very fast; check it against `my-kafka-test` and, if it does,
+  start the reply subscription earlier or with `fromBeginning`. `consume` has no broadcast form
+  yet (a command every instance must hear); `HookTransport.consume` takes no options.

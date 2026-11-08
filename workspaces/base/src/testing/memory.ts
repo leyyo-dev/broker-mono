@@ -59,7 +59,7 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
   }
 
   /** Opens the broker. */
-  connect(): Promise<void> {
+  protected open(): Promise<void> {
     this._isConnected = true;
     return Promise.resolve();
   }
