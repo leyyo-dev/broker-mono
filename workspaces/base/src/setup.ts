@@ -64,6 +64,12 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
     this._name = name ?? BROKER_DEFAULT_NAME;
     this._create = create;
     this._own = own;
+    attachGuard.check({
+      kind: 'broker',
+      name: this._name,
+      owner: '@leyyo/broker',
+      skipCreator: true,
+    });
     brokerPool.track(this);
   }
 
