@@ -73,6 +73,15 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   | `BROKER_GCP_EMULATOR_HOST`       | `my-pubsub-emulator`                                          |
   | `BROKER_AZURE_CONNECTION_STRING` | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
 
+## Notes from the todo (2026-11-09)
+
+- More drivers: every driver of `workspaces.md` is done (Kafka, RabbitMQ, NATS JetStream, AWS,
+  GCP, Azure); a new one comes when a use needs it. leyyo/pubsub-mono handed the clouds over on
+  2026-11-07.
+- Left out (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet), Redis
+  Streams (Redis is a cache without a disk, `cas.1.3`). Job queues live in leyyo/queue-mono, MQTT
+  in leyyo/mqtt-mono.
+
 ## Before committing
 
 `npm run check` must pass. Every commit raises the version, the same in every workspace:
