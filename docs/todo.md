@@ -10,3 +10,8 @@
 - **Left out** (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet),
   Redis Streams (Redis is a cache without a disk, `cas.1.3`). Job queues live in
   leyyo/queue-mono, MQTT in leyyo/mqtt-mono.
+- **AWS and Azure against real servers** (2026-11-08): `@leyyo/broker-aws` was last run against
+  LocalStack before the `dsr` migration; `localstack/localstack:latest` now asks for an account
+  token (`LOCALSTACK_AUTH_TOKEN`), so `my-localstack` does not start. Run its suite with
+  `BROKER_AWS_ENDPOINT` (LocalStack with a token, or a real account). `@leyyo/broker-azure` has
+  not run against Service Bus or its emulator; run it with `BROKER_AZURE_CONNECTION_STRING`.

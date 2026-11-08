@@ -40,10 +40,17 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-aws
 ```
 
 ```ts
-AwsSnsBroker.create('main').attach(); // region and credentials from the SDK's own chain
-AwsSnsBroker.create('events').aws({ region: 'eu-central-1', concurrency: 10 }).attach();
-AwsSnsBroker.create('local').aws({ endpoint: 'http://localhost:4566' }).attach(); // LocalStack
+BrokerAws.create().configure(BROKER_AWS_CONFIG).attach(); // BROKER_AWS_*, or AWS_REGION
+BrokerAws.create('events').configure({ region: 'eu-central-1', concurrency: 10 }).attach();
+BrokerAws.create('local')
+  .configure({ endpoint: 'http://localhost:4566' }) // LocalStack
+  .native({ sns: { credentials }, sqs: { credentials } })
+  .attach();
 ```
+
+- `BROKER_AWS_*` (`BrokerAwsConfig`) is read at bootstrap when the broker is configured with it;
+  `AWS_REGION` and `AWS_ENDPOINT_URL` are its aliases. Credentials come from the SDK's own chain
+  or from `.native(...)`.
 
 - A topic is an SNS topic; a consumer group is an SQS queue subscribed to the topics of the
   group. Every group gets every message; the instances of a group share them.
@@ -51,8 +58,8 @@ AwsSnsBroker.create('local').aws({ endpoint: 'http://localhost:4566' }).attach()
   a key), so messages of one key keep their order, as with Kafka. `fifo: false` gives standard
   topics and queues: more throughput, no order.
 - SNS names cannot have dots: the names use `_` for them and FIFO ones end with `.fifo`
-  (`orders.order-created` → `orders_order-created.fifo`, `AwsSnsBroker.topicNameOf`,
-  `AwsSnsBroker.queueNameOf`). A queue name longer than 80 characters ends with a hash.
+  (`orders.order-created` → `orders_order-created.fifo`, `BrokerAws.topicNameOf`,
+  `BrokerAws.queueNameOf`). A queue name longer than 80 characters ends with a hash.
 - A broadcast group (`isBroadcast`) gets a queue that is removed when it stops. A queue of an
   instance that died stays; remove it by hand or with a lifecycle rule.
 - `<topic>.dlq` has a queue of its own, so dead letters are kept (14 days, the most SQS allows).
@@ -63,3 +70,38 @@ AwsSnsBroker.create('local').aws({ endpoint: 'http://localhost:4566' }).attach()
 - SNS has no message key and takes at most ten attributes: the headers, with the key as
   `message-key`, travel as one attribute in JSON. The SNS message id is `messaging.messageId`.
 - The policy of a queue lets every SNS topic of the account write to it, so a group may add topics.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                             | Type                 | Default    | Secret | Aliases            |
+| ------------------------------- | -------------------- | ---------- | ------ | ------------------ |
+| `BROKER_AWS_REGION`             | text \| undefined    | (optional) |        | `AWS_REGION`       |
+| `BROKER_AWS_ENDPOINT`           | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL` |
+| `BROKER_AWS_CONCURRENCY`        | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_VISIBILITY_SECONDS` | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_FIFO`               | boolean \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRIES`            | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |                    |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                    | Message                                            |
+| ----------------------- | -------------------------------------------------- |
+| `leyyo.broker.not-open` | The AWS clients exist once the broker is connected |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

@@ -1,10 +1,13 @@
 import './guard.ts';
 
-export { RabbitMqConfig } from './config/rabbitmq.config.ts';
 export {
-  RabbitMqBroker,
-  RabbitMqSetup,
+  BROKER_RABBITMQ_CONFIG,
+  BrokerRabbitmqConfig,
+  type BrokerRabbitmqOptions,
+} from './config/rabbitmq.config.ts';
+export {
+  BrokerRabbitmq,
+  BrokerRabbitmqSetup,
+  type BrokerRabbitmqNative,
   type RabbitMqClient,
-  type RabbitMqOptions,
-  type RabbitMqSetupOptions,
 } from './rabbitmq.ts';

@@ -1,0 +1,53 @@
+import { Alias, Config, Field } from '@leyyo/core';
+import type { BrokerOptions } from '@leyyo/broker';
+
+/** The FQN of `BrokerAwsConfig`, its token in `.configure(...)`. */
+export const BROKER_AWS_CONFIG = 'leyyo.broker.aws.BrokerAwsConfig';
+
+/**
+ * The options of an AWS broker. Credentials come from the default chain of the AWS SDK or from
+ * `.native({ sns: { credentials }, sqs: { credentials } })`.
+ */
+export interface BrokerAwsOptions extends BrokerOptions {
+  /** The region; the SDK's own (the profile) when missing. */
+  readonly region?: string | undefined;
+  /** Another endpoint of SNS and SQS, e.g. LocalStack's `http://localhost:4566`. */
+  readonly endpoint?: string | undefined;
+  /** Messages a consumer receives at once, 1 to 10; 1 when missing. They are handled in order. */
+  readonly concurrency?: number | undefined;
+  /**
+   * How long a received message stays hidden from the other instances, in seconds; 60 when
+   * missing. A longer handler keeps its message hidden, so it is not handled twice.
+   */
+  readonly visibilitySeconds?: number | undefined;
+  /**
+   * FIFO topics and queues, so messages of one key (of one topic without a key) keep their order, as
+   * the broker promises; true when missing. `false` gives standard ones: more throughput, no order.
+   */
+  readonly fifo?: boolean | undefined;
+}
+
+/**
+ * The config of an AWS broker, `BROKER_AWS_*`, read only when a broker uses it
+ * (`.configure(BROKER_AWS_CONFIG)`). The AWS SDK's own variables are aliases: `AWS_REGION` and
+ * `AWS_ENDPOINT_URL`.
+ */
+@Config(BROKER_AWS_CONFIG, { prefix: 'BROKER_AWS', onDemand: true })
+export class BrokerAwsConfig implements BrokerAwsOptions {
+  /** `BROKER_AWS_REGION`, or `AWS_REGION`. */
+  @Field('text | undefined') @Alias('AWS_REGION') region: string | undefined;
+  /** `BROKER_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL`. */
+  @Field('text | undefined') @Alias('AWS_ENDPOINT_URL') endpoint: string | undefined;
+  /** `BROKER_AWS_CONCURRENCY`: messages a consumer receives at once, 1 to 10; 1 when missing. */
+  @Field('integer | undefined') concurrency: number | undefined;
+  /** `BROKER_AWS_VISIBILITY_SECONDS`: how long a received message stays hidden; 60 when missing. */
+  @Field('integer | undefined') visibilitySeconds: number | undefined;
+  /** `BROKER_AWS_FIFO`: FIFO topics and queues; true when missing. */
+  @Field('boolean | undefined') fifo: boolean | undefined;
+  /** `BROKER_AWS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `BROKER_AWS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `BROKER_AWS_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
+  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+}

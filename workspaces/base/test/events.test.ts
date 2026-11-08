@@ -25,7 +25,7 @@ import {
   type BrokerMessage,
   type ProduceOptions,
 } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 
 class OrderCreated {
   @Field('text')
@@ -93,8 +93,8 @@ class OrderProducer {
 }
 
 /** A connected memory broker named `default`. */
-async function open(): Promise<MemoryBroker> {
-  const broker = MemoryBroker.create().attach();
+async function open(): Promise<BrokerMemory> {
+  const broker = BrokerMemory.create().configure({}).attach();
   await broker.connect();
   return broker;
 }

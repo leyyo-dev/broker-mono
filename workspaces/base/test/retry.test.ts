@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { brokers } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 
 afterEach(() => {
   brokers.$testReset();
@@ -8,7 +8,7 @@ afterEach(() => {
 
 describe('[8.1] back-off', () => {
   it('[8.1.1] the wait doubles with every try, up to the longest wait', async () => {
-    const broker = MemoryBroker.create().attach();
+    const broker = BrokerMemory.create().configure({}).attach();
     await broker.connect();
     const times: number[] = [];
     await broker.subscribe({
@@ -36,6 +36,6 @@ describe('[8.1] back-off', () => {
   });
 
   it('[8.1.2] the broker rejects a negative longest wait', () => {
-    expect(() => MemoryBroker.create('bad').broker({ retryMaxDelayMs: -1 }).attach()).toThrow();
+    expect(() => BrokerMemory.create('bad').configure({ retryMaxDelayMs: -1 }).attach()).toThrow();
   });
 });

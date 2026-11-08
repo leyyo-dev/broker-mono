@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { config, DeveloperError, logger } from '@leyyo/core';
+import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -15,10 +15,14 @@ import {
   type CreateSubscriptionOptions,
   type ServiceBusReceivedMessage,
   type ServiceBusReceiver,
+  type ServiceBusClientOptions,
   type ServiceBusSender,
-  type TokenCredential,
 } from '@azure/service-bus';
-import { AzureServiceBusConfig } from './config/service-bus.config.ts';
+import {
+  BrokerAzureConfig,
+  type BrokerAzureConf,
+  type BrokerAzureOptions,
+} from './config/azure.config.ts';
 
 /** The clients of the Azure library: one for messages, one for topics and subscriptions. */
 export interface AzureServiceBusClient {
@@ -26,43 +30,19 @@ export interface AzureServiceBusClient {
   readonly admin: ServiceBusAdministrationClient;
 }
 
-/** The options of `.azure(...)`: where the clients connect and how consumers work. */
-export interface AzureServiceBusOptions {
-  /** The connection string of the namespace; `AZURE_SERVICEBUS_CONNECTION_STRING` when left out. */
-  readonly connectionString?: string;
-  /** The namespace, e.g. `acme.servicebus.windows.net`, with `credential`, instead of a string. */
-  readonly namespace?: string;
-  /** The credential of `namespace`, e.g. a `DefaultAzureCredential` of `@azure/identity`. */
-  readonly credential?: TokenCredential;
-  /**
-   * Another connection string for creating topics and subscriptions, when it differs from the
-   * one for messages (the emulator answers them on another port).
-   */
-  readonly adminConnectionString?: string;
-  /** Sessions (or, without sessions, messages) a consumer works on at once; 1 by default. */
-  readonly concurrency?: number;
-  /**
-   * Sessions: a message's key is its session (the topic without a key), so messages of one key keep
-   * their order, as the broker promises; true by default. `false` gives more throughput, no order.
-   */
-  readonly sessions?: boolean;
-}
+/** The library's own options of `.native(...)`: retries, the WebSocket transport, the user agent. */
+export type BrokerAzureNative = ServiceBusClientOptions;
 
-/** Options an Azure setup collects, by setup method. */
-export interface AzureServiceBusSetupOptions extends BrokerSetupOptions {
-  readonly azure?: AzureServiceBusOptions;
-}
-
-/** The setup of `AzureServiceBusBroker`: `.azure(...)`, `.broker(...)`, `.attach()`. */
-export class AzureServiceBusSetup extends BrokerSetup<
-  AzureServiceBusBroker,
-  AzureServiceBusSetupOptions
-> {
-  /** The connection and how consumers work. */
-  azure(options: AzureServiceBusOptions): this {
-    return this.set('azure', options);
-  }
-}
+/**
+ * The setup of `BrokerAzure`: `.configure(...)`, `.native(...)` with the options of the message
+ * client, `.attach()`.
+ */
+export class BrokerAzureSetup extends BrokerSetup<
+  BrokerAzure,
+  BrokerAzureOptions,
+  BrokerAzureConf,
+  BrokerAzureNative
+> {}
 
 const DLQ = '.dlq';
 const KEY_HEADER = 'message-key';
@@ -98,8 +78,8 @@ const isNoSession = (e: unknown): boolean =>
  * A broker on Azure Service Bus: a topic is a Service Bus topic of the same name, a consumer group a
  * subscription of each of its topics, named after the group, so every group gets every message and
  * the instances of a group share them:
- * `AzureServiceBusBroker.create('main').azure({ connectionString }).attach()`. Without options it
- * reads `AZURE_SERVICEBUS_CONNECTION_STRING` when it connects.
+ * `BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach()` reads `BROKER_AZURE_*`,
+ * `.configure({ connectionString })` or `.configure({ namespace, credential })` takes the options.
  *
  * Subscriptions use sessions by default: a message's key is its session, so messages of one key keep
  * their order. A broadcast group gets subscriptions removed when it stops (or five minutes after its
@@ -107,19 +87,31 @@ const isNoSession = (e: unknown): boolean =>
  * until read. A subscription gets the messages published after it was created: `fromBeginning` has
  * nothing to replay.
  */
-export class AzureServiceBusBroker extends Broker<AzureServiceBusClient> {
-  private readonly _options: AzureServiceBusOptions;
+export class BrokerAzure extends BrokerBase<
+  AzureServiceBusClient,
+  BrokerAzureOptions,
+  BrokerAzureConf
+> {
+  private readonly _library: BrokerAzureNative;
   private _client: AzureServiceBusClient | undefined;
   private readonly _senders = new Map<string, ServiceBusSender>();
 
   /** The setup of an Azure Service Bus broker. */
-  static create(name?: string): AzureServiceBusSetup {
-    return new AzureServiceBusSetup(name, (o, n) => new AzureServiceBusBroker(n, o));
+  static create(name?: string): BrokerAzureSetup {
+    return new BrokerAzureSetup(
+      name,
+      (settings, n, library) => new BrokerAzure(n, settings, library),
+      BrokerAzureConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<AzureServiceBusSetupOptions>) {
-    super('azure-servicebus', name, options.broker);
-    this._options = options.azure ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerAzureOptions, BrokerAzureConf>,
+    library: BrokerAzureNative | undefined,
+  ) {
+    super('azure-servicebus', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** The subscription of a group: its name, or within 50 characters with a hash at the end. */
@@ -133,7 +125,7 @@ export class AzureServiceBusBroker extends Broker<AzureServiceBusClient> {
 
   /**
    * The clients.
-   * @throws {DeveloperError} `leyyo.broker.azure.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): AzureServiceBusClient {
     return this._ready();
@@ -146,35 +138,35 @@ export class AzureServiceBusBroker extends Broker<AzureServiceBusClient> {
 
   /**
    * Opens the clients and checks that the namespace answers.
-   * @throws {DeveloperError} `leyyo.broker.azure.missing-connection` when neither the code nor
-   * `AZURE_SERVICEBUS_CONNECTION_STRING` gives a connection.
+   * @throws {ConfigLoadError} when the config of the broker is wrong;
+   * {DeveloperError} `leyyo.broker.azure.missing-connection` without a connection string or a
+   * namespace with its credential.
    */
   async connect(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const { namespace, credential, adminConnectionString } = this._options;
+    const { namespace, credential, connectionString, adminConnectionString } = this.resolved();
     let client: AzureServiceBusClient;
     if (namespace !== undefined && credential !== undefined) {
       client = {
-        messages: new ServiceBusClient(namespace, credential),
+        messages: new ServiceBusClient(namespace, credential, this._library),
         admin:
           adminConnectionString === undefined
             ? new ServiceBusAdministrationClient(namespace, credential)
             : new ServiceBusAdministrationClient(adminConnectionString),
       };
     } else {
-      const connection =
-        this._options.connectionString ?? config.get(AzureServiceBusConfig).connectionString;
+      const connection = connectionString;
       if (connection === undefined || connection === '') {
         throw new DeveloperError(
           'leyyo.broker.azure.missing-connection',
-          'Give the Service Bus connection in .azure({ connectionString }) or AZURE_SERVICEBUS_CONNECTION_STRING',
+          'Give the Service Bus connection string, or a namespace with its credential',
           { broker: this.name },
         );
       }
       client = {
-        messages: new ServiceBusClient(connection),
+        messages: new ServiceBusClient(connection, this._library),
         admin: new ServiceBusAdministrationClient(adminConnectionString ?? connection),
       };
     }
@@ -232,12 +224,12 @@ export class AzureServiceBusBroker extends Broker<AzureServiceBusClient> {
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { admin } = this._ready();
-    const subscription = AzureServiceBusBroker.subscriptionOf(options.group);
+    const subscription = BrokerAzure.subscriptionOf(options.group);
     for (const topic of options.topics) {
       await this._subscribe(topic, subscription, options.isBroadcast);
     }
     const abort = new AbortController();
-    const workers = Math.max(1, this._options.concurrency ?? 1);
+    const workers = Math.max(1, this.resolved().concurrency ?? 1);
     const loops = options.topics.flatMap((topic) =>
       Array.from({ length: this._hasSessions() ? workers : 1 }, () =>
         this._work(topic, subscription, options, abort.signal),
@@ -432,13 +424,13 @@ export class AzureServiceBusBroker extends Broker<AzureServiceBusClient> {
   }
 
   private _hasSessions(): boolean {
-    return this._options.sessions ?? true;
+    return this.resolved().sessions ?? true;
   }
 
   private _ready(): AzureServiceBusClient {
     if (this._client === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.azure.not-connected',
+        'leyyo.broker.not-open',
         'The Service Bus clients exist once the broker is connected',
         { broker: this.name },
       );

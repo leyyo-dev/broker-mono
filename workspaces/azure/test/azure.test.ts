@@ -1,13 +1,13 @@
 import { describe } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
-import { AzureServiceBusBroker, serviceBus } from '@leyyo/broker-azure';
+import { BrokerAzure, serviceBus } from '@leyyo/broker-azure';
 
-// Runs against Service Bus (or its emulator) when AZURE_SERVICEBUS_CONNECTION_STRING is set;
-// AZURE_SERVICEBUS_ADMIN_CONNECTION_STRING gives the emulator's management port. Skipped otherwise.
+// Runs against Service Bus (or its emulator) when BROKER_AZURE_CONNECTION_STRING is set;
+// BROKER_AZURE_ADMIN_CONNECTION_STRING gives the emulator's management port. Skipped otherwise.
 // Every run uses topics of its own and deletes them, with their subscriptions.
-const connectionString = process.env['AZURE_SERVICEBUS_CONNECTION_STRING'];
+const connectionString = process.env['BROKER_AZURE_CONNECTION_STRING'];
 const adminConnectionString =
-  process.env['AZURE_SERVICEBUS_ADMIN_CONNECTION_STRING'] ?? connectionString ?? '';
+  process.env['BROKER_AZURE_ADMIN_CONNECTION_STRING'] ?? connectionString ?? '';
 
 describe.skipIf(connectionString === undefined)(
   '[2] azure',
@@ -15,8 +15,8 @@ describe.skipIf(connectionString === undefined)(
     brokerSuite(
       2,
       async (prefix) => {
-        const broker = AzureServiceBusBroker.create(prefix)
-          .azure({ connectionString: connectionString ?? '', adminConnectionString })
+        const broker = BrokerAzure.create(prefix)
+          .configure({ connectionString: connectionString ?? '', adminConnectionString })
           .attach();
         await broker.connect();
         return {

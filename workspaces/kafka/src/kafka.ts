@@ -1,38 +1,35 @@
-import { config, DeveloperError, systemInfo } from '@leyyo/core';
+import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
 import confluent from '@confluentinc/kafka-javascript';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
-import { KafkaConfig } from './config/kafka.config.ts';
+import { BrokerKafkaConfig, type BrokerKafkaOptions } from './config/kafka.config.ts';
 import { kafkaCall } from './kafka-call.ctx.ts';
 
 /** The client of the Confluent library, in its KafkaJS-compatible form. */
 export type KafkaClient = KafkaJS.Kafka;
 
-/** The options of `.kafka(...)`: the client's options and how new topics are made. */
-export interface KafkaOptions extends Partial<KafkaJS.KafkaConfig> {
-  /** Partitions of a topic the broker creates; 3 by default. */
-  readonly partitions?: number;
-}
+/** The library's own options of `.native(...)`: SASL, TLS objects, timeouts, retries of the client. */
+export type BrokerKafkaNative = Partial<KafkaJS.KafkaConfig>;
 
-/** Options a Kafka setup collects, by setup method. */
-export interface KafkaSetupOptions extends BrokerSetupOptions {
-  readonly kafka?: KafkaOptions;
-}
+/**
+ * The setup of `BrokerKafka`: `.configure(...)`, `.native(...)` with the options of the client
+ * (the `brokers`, `clientId` and `ssl` of the options win), `.attach()`.
+ */
+export class BrokerKafkaSetup extends BrokerSetup<
+  BrokerKafka,
+  BrokerKafkaOptions,
+  BrokerKafkaOptions,
+  BrokerKafkaNative
+> {}
 
-/** The setup of `KafkaBroker`: `.kafka(...)`, `.broker(...)`, `.attach()`. */
-export class KafkaSetup extends BrokerSetup<KafkaBroker, KafkaSetupOptions> {
-  /** The client's options (brokers, ssl, sasl, timeouts) and the partitions of new topics. */
-  kafka(options: KafkaOptions): this {
-    return this.set('kafka', options);
-  }
-}
+const log = logger.named('leyyo.broker.kafka');
 
 interface Connected {
   readonly kafka: KafkaClient;
@@ -53,27 +50,35 @@ function headerText(value: unknown): string | undefined {
 
 /**
  * A broker on Kafka through the official Confluent client:
- * `KafkaBroker.create('main').kafka({ brokers: ['localhost:9092'] }).attach()`. Without brokers in
- * code it reads `KAFKA_BROKERS` when it connects. Topics are created by the broker when missing, so
- * automatic topic creation of the cluster can stay off.
+ * `BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach()` reads `BROKER_KAFKA_*`,
+ * `.configure({ brokers: ['localhost:9092'] })` takes the options. Topics are created by the broker
+ * when missing, so automatic topic creation of the cluster can stay off.
  */
-export class KafkaBroker extends Broker<KafkaClient> {
-  private readonly _options: KafkaOptions;
+export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
+  private readonly _library: BrokerKafkaNative;
   private _connected: Connected | undefined;
 
   /** The setup of a Kafka broker. */
-  static create(name?: string): KafkaSetup {
-    return new KafkaSetup(name, (o, n) => new KafkaBroker(n, o));
+  static create(name?: string): BrokerKafkaSetup {
+    return new BrokerKafkaSetup(
+      name,
+      (settings, n, library) => new BrokerKafka(n, settings, library),
+      BrokerKafkaConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<KafkaSetupOptions>) {
-    super('kafka', name, options.broker);
-    this._options = options.kafka ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerKafkaOptions, BrokerKafkaOptions>,
+    library: BrokerKafkaNative | undefined,
+  ) {
+    super('kafka', name, settings, library);
+    this._library = library ?? {};
   }
 
   /**
    * The client.
-   * @throws {DeveloperError} `leyyo.broker.kafka.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): KafkaClient {
     return this._ready().kafka;
@@ -85,31 +90,34 @@ export class KafkaBroker extends Broker<KafkaClient> {
   }
 
   /**
-   * Connects the producer and the admin client.
-   * @throws {DeveloperError} `leyyo.broker.kafka.missing-brokers` when neither the code nor
-   * `KAFKA_BROKERS` gives brokers.
+   * Connects the producer and the admin client. The brokers, the client id and TLS of the options
+   * win over those of `.native(...)`.
+   * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
+   * {DeveloperError} `leyyo.broker.kafka.missing-brokers` for an empty list of brokers.
    */
   async connect(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }
-    // `partitions` is for new topics, not an option of the client.
-    const client: Partial<KafkaJS.KafkaConfig> = { ...this._options };
-    Reflect.deleteProperty(client, 'partitions');
-    const brokers = client.brokers ?? config.get(KafkaConfig).brokers;
-    if (brokers === undefined || brokers.length === 0) {
-      throw new DeveloperError(
-        'leyyo.broker.kafka.missing-brokers',
-        'Give the Kafka brokers in .kafka({ brokers }) or KAFKA_BROKERS',
-        { broker: this.name },
-      );
+    const { brokers, clientId, ssl } = this.resolved();
+    if (brokers.length === 0) {
+      throw new DeveloperError('leyyo.broker.kafka.missing-brokers', 'Give at least one broker', {
+        broker: this.name,
+      });
+    }
+    const own = { brokers, clientId, ssl };
+    for (const key of ['brokers', 'clientId', 'ssl'] as const) {
+      if (own[key] !== undefined && this._library[key] !== undefined) {
+        log.warn(`${key} of .native(...) is overridden by the options`, { broker: this.name });
+      }
     }
     const kafka = new confluent.KafkaJS.Kafka({
       kafkaJS: {
-        clientId: systemInfo.serviceName ?? 'leyyo',
         logLevel: confluent.KafkaJS.logLevel.NOTHING,
-        ...client,
-        brokers,
+        ...this._library,
+        clientId: clientId ?? this._library.clientId ?? systemInfo.serviceName ?? 'leyyo',
+        brokers: [...brokers],
+        ...(ssl === undefined ? {} : { ssl }),
       },
     });
     const producer = kafka.producer();
@@ -147,7 +155,7 @@ export class KafkaBroker extends Broker<KafkaClient> {
     }
     try {
       await admin.createTopics({
-        topics: missing.map((topic) => ({ topic, numPartitions: this._options.partitions ?? 3 })),
+        topics: missing.map((topic) => ({ topic, numPartitions: this.resolved().partitions ?? 3 })),
       });
     } catch (e) {
       // Another instance may have created it meanwhile.
@@ -192,7 +200,7 @@ export class KafkaBroker extends Broker<KafkaClient> {
   private _ready(): Connected {
     if (this._connected === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.kafka.not-connected',
+        'leyyo.broker.not-open',
         'The Kafka client exists once the broker is connected',
         { broker: this.name },
       );

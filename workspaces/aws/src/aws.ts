@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -27,7 +27,9 @@ import {
   SetQueueAttributesCommand,
   SQSClient,
   type Message,
+  type SQSClientConfig,
 } from '@aws-sdk/client-sqs';
+import { BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
 
 /** The clients of the AWS SDK: SNS for the topics, SQS for the queues of the groups. */
 export interface AwsSnsClient {
@@ -35,40 +37,22 @@ export interface AwsSnsClient {
   readonly sqs: SQSClient;
 }
 
-/** The options of `.aws(...)`: where the clients connect and how consumers work. */
-export interface AwsSnsOptions {
-  /** The region; the SDK's own (`AWS_REGION`, the profile) when left out. */
-  readonly region?: string;
-  /** Another endpoint, e.g. LocalStack's `http://localhost:4566`. */
-  readonly endpoint?: string;
-  /** The credentials; the SDK's own chain (environment, profile, role) when left out. */
-  readonly credentials?: SNSClientConfig['credentials'];
-  /** Messages a consumer receives at once, 1 to 10; 1 by default. They are handled in order. */
-  readonly concurrency?: number;
-  /**
-   * How long a received message stays hidden from the other instances, in seconds; 60 by default.
-   * A longer handler keeps its message hidden, so it is not handled twice.
-   */
-  readonly visibilitySeconds?: number;
-  /**
-   * FIFO topics and queues, so messages of one key (of one topic without a key) keep their order, as
-   * the broker promises; true by default. `false` gives standard ones: more throughput, no order.
-   */
-  readonly fifo?: boolean;
+/** The library's own options of `.native(...)`, per client: credentials, retries, handlers. */
+export interface BrokerAwsNative {
+  readonly sns?: SNSClientConfig;
+  readonly sqs?: SQSClientConfig;
 }
 
-/** Options an AWS setup collects, by setup method. */
-export interface AwsSnsSetupOptions extends BrokerSetupOptions {
-  readonly aws?: AwsSnsOptions;
-}
-
-/** The setup of `AwsSnsBroker`: `.aws(...)`, `.broker(...)`, `.attach()`. */
-export class AwsSnsSetup extends BrokerSetup<AwsSnsBroker, AwsSnsSetupOptions> {
-  /** The region, endpoint and credentials of the clients, and how consumers work. */
-  aws(options: AwsSnsOptions): this {
-    return this.set('aws', options);
-  }
-}
+/**
+ * The setup of `BrokerAws`: `.configure(...)`, `.native(...)` with the options of the SNS and SQS
+ * clients (the `region` and `endpoint` of the options win), `.attach()`.
+ */
+export class BrokerAwsSetup extends BrokerSetup<
+  BrokerAws,
+  BrokerAwsOptions,
+  BrokerAwsOptions,
+  BrokerAwsNative
+> {}
 
 /** The body of an SQS message an SNS topic delivered (not raw). */
 interface SnsEnvelope {
@@ -101,8 +85,9 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
 /**
  * A broker on AWS: a topic is an SNS topic, a consumer group an SQS queue subscribed to the topics
  * of the group, so every group gets every message and the instances of a group share them:
- * `AwsSnsBroker.create('main').aws({ region: 'eu-central-1' }).attach()`. Without options the SDK
- * finds the region and the credentials itself.
+ * `BrokerAws.create().configure(BROKER_AWS_CONFIG).attach()` reads `BROKER_AWS_*`,
+ * `.configure({ region: 'eu-central-1' })` takes the options. Without a region the SDK finds it
+ * itself; the credentials always come from the SDK's chain or `.native(...)`.
  *
  * Topics and queues are FIFO by default: a message's key is its message group, so messages of one
  * key keep their order. SNS names cannot have dots, so the names use `_` for them and end with
@@ -110,19 +95,27 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
  * `<topic>.dlq` also gets a queue, so dead letters are kept (14 days). A queue gets the messages
  * published after it subscribed: `fromBeginning` has nothing to replay.
  */
-export class AwsSnsBroker extends Broker<AwsSnsClient> {
-  private readonly _options: AwsSnsOptions;
+export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
+  private readonly _library: BrokerAwsNative;
   private _client: AwsSnsClient | undefined;
   private readonly _arns = new Map<string, string>();
 
   /** The setup of an AWS broker. */
-  static create(name?: string): AwsSnsSetup {
-    return new AwsSnsSetup(name, (o, n) => new AwsSnsBroker(n, o));
+  static create(name?: string): BrokerAwsSetup {
+    return new BrokerAwsSetup(
+      name,
+      (settings, n, library) => new BrokerAws(n, settings, library),
+      BrokerAwsConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<AwsSnsSetupOptions>) {
-    super('aws-sns', name, options.broker);
-    this._options = options.aws ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerAwsOptions, BrokerAwsOptions>,
+    library: BrokerAwsNative | undefined,
+  ) {
+    super('aws-sns', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** The SNS name of a topic: dots become `_`, which topics never have; FIFO ones end with `.fifo`. */
@@ -152,7 +145,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
 
   /**
    * The clients.
-   * @throws {DeveloperError} `leyyo.broker.aws.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): AwsSnsClient {
     return this._ready();
@@ -163,18 +156,33 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
     return this._client !== undefined;
   }
 
-  /** Opens the clients and checks that SNS answers. */
+  /**
+   * Opens the clients and checks that SNS answers. The region and the endpoint of the options win
+   * over those of `.native(...)`.
+   * @throws {ConfigLoadError} when the config of the broker is wrong.
+   */
   async connect(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const { region, endpoint, credentials } = this._options;
-    const config = {
+    const { region, endpoint } = this.resolved();
+    const own = {
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
-      ...(credentials === undefined ? {} : { credentials }),
     };
-    const client: AwsSnsClient = { sns: new SNSClient(config), sqs: new SQSClient(config) };
+    for (const [kind, given] of Object.entries(this._library)) {
+      for (const key of Object.keys(own)) {
+        if ((given as Record<string, unknown> | undefined)?.[key] !== undefined) {
+          log.warn(`${kind}.${key} of .native(...) is overridden by the options`, {
+            broker: this.name,
+          });
+        }
+      }
+    }
+    const client: AwsSnsClient = {
+      sns: new SNSClient({ ...this._library.sns, ...own }),
+      sqs: new SQSClient({ ...this._library.sqs, ...own }),
+    };
     try {
       await client.sns.send(new ListTopicsCommand({}));
     } catch (e) {
@@ -219,7 +227,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
       await this._arnOf(topic);
       if (topic.endsWith(DLQ)) {
         // Without a subscriber, SNS drops what it gets; the dead letters wait in this queue.
-        await this._bind(AwsSnsBroker.queueNameOf(topic, this._isFifo()), [topic]);
+        await this._bind(BrokerAws.queueNameOf(topic, this._isFifo()), [topic]);
       }
     }
   }
@@ -227,7 +235,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { sns, sqs } = this._ready();
     const bound = await this._bind(
-      AwsSnsBroker.queueNameOf(options.group, this._isFifo()),
+      BrokerAws.queueNameOf(options.group, this._isFifo()),
       options.topics,
     );
     const abort = new AbortController();
@@ -255,7 +263,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
     const { sns } = this._ready();
     const created = await sns.send(
       new CreateTopicCommand({
-        Name: AwsSnsBroker.topicNameOf(topic, this._isFifo()),
+        Name: BrokerAws.topicNameOf(topic, this._isFifo()),
         ...(this._isFifo() ? { Attributes: { FifoTopic: 'true' } } : {}),
       }),
     );
@@ -321,7 +329,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
     signal: AbortSignal,
   ): Promise<void> {
     const { sqs } = this._ready();
-    const max = Math.min(10, Math.max(1, this._options.concurrency ?? 1));
+    const max = Math.min(10, Math.max(1, this.resolved().concurrency ?? 1));
     const isStopped = (): boolean => signal.aborted;
     while (!isStopped()) {
       let messages: Message[];
@@ -383,7 +391,7 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
       ) as Record<string, string>;
       const { [KEY_HEADER]: key, ...headers } = all;
       const topicName = (envelope.TopicArn ?? '').split(':').pop() ?? '';
-      await options.onMessage(AwsSnsBroker.topicOf(topicName), {
+      await options.onMessage(BrokerAws.topicOf(topicName), {
         ...(key === undefined ? {} : { key }),
         value: envelope.Message ?? 'null',
         headers,
@@ -407,17 +415,17 @@ export class AwsSnsBroker extends Broker<AwsSnsClient> {
   }
 
   private _isFifo(): boolean {
-    return this._options.fifo ?? true;
+    return this.resolved().fifo ?? true;
   }
 
   private _visibility(): number {
-    return this._options.visibilitySeconds ?? 60;
+    return this.resolved().visibilitySeconds ?? 60;
   }
 
   private _ready(): AwsSnsClient {
     if (this._client === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.aws.not-connected',
+        'leyyo.broker.not-open',
         'The AWS clients exist once the broker is connected',
         { broker: this.name },
       );

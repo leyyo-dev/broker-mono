@@ -14,7 +14,7 @@ import { brokers } from './pool.ts';
 
 /** Options of `@Producer`. */
 export interface ProducerOptions {
-  /** The broker it publishes to; `default` when left out. */
+  /** The broker it publishes to; `main` when left out. */
   readonly broker?: string;
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Container, Injectable, packageGuard } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 import { attachHere } from './fixtures/attacher.ts';
 
 afterEach(() => {
@@ -13,7 +13,7 @@ describe('[6.1] only the application attaches (prv.6.5, prv.6.6)', () => {
   it('[6.1.1] an attach while the container creates an instance is refused', () => {
     @Injectable()
     class Opener {
-      readonly opened = MemoryBroker.create('in-ctor').attach();
+      readonly opened = BrokerMemory.create('in-ctor').configure({}).attach();
     }
     expect(() => new Container().get(Opener)).toThrow(
       expect.objectContaining({ code: 'leyyo.core.pool.attach-in-construction' }),
@@ -25,7 +25,7 @@ describe('[6.1] only the application attaches (prv.6.5, prv.6.6)', () => {
       '@test/attacher',
       new URL('./fixtures/attacher.ts', import.meta.url).href,
     );
-    expect(() => attachHere(MemoryBroker.create('from-lib'))).toThrow(
+    expect(() => attachHere(BrokerMemory.create('from-lib'))).toThrow(
       expect.objectContaining({ code: 'leyyo.core.pool.attach-from-package' }),
     );
   });

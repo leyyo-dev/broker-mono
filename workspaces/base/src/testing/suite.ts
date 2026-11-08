@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import {
   BrokerUnavailableError,
-  type Broker,
+  type BrokerBase,
   type BrokerMessage,
   type SubscribeOptions,
   type Subscription,
@@ -10,7 +10,7 @@ import {
 
 /** A connected broker for the suite, with how to remove its topics afterwards. */
 export interface BrokerSuiteTarget {
-  readonly broker: Broker;
+  readonly broker: BrokerBase;
   readonly dispose?: (topics: readonly string[], groups: readonly string[]) => Promise<void>;
 }
 
@@ -41,7 +41,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
   const groups: string[] = [];
   const purpose = (name: string): string => `${prefix}-${name}`;
   let target: BrokerSuiteTarget | undefined;
-  let broker: Broker;
+  let broker: BrokerBase;
 
   beforeAll(async () => {
     target = await create(prefix);

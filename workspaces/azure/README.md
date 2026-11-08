@@ -39,17 +39,18 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-azure
 ```
 
 ```ts
-AzureServiceBusBroker.create('main').attach(); // AZURE_SERVICEBUS_CONNECTION_STRING=Endpoint=sb://...
-AzureServiceBusBroker.create('events')
-  .azure({ namespace: 'acme.servicebus.windows.net', credential, concurrency: 4 })
+BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach(); // BROKER_AZURE_CONNECTION_STRING=...
+BrokerAzure.create('events')
+  .configure({ namespace: 'acme.servicebus.windows.net', credential, concurrency: 4 })
   .attach();
 ```
 
-- `AZURE_SERVICEBUS_CONNECTION_STRING` (`AzureServiceBusConfig`) is read when the broker connects,
-  unless `.azure(...)` gives a connection string or a namespace with a credential (e.g. a
-  `DefaultAzureCredential` of `@azure/identity`, which the application installs).
+- `BROKER_AZURE_*` (`BrokerAzureConfig`) is read at bootstrap when the broker is configured with
+  it. A namespace with a credential (e.g. a `DefaultAzureCredential` of `@azure/identity`, which the
+  application installs) is given only in the options: a credential is an object, so the config
+  (`BrokerAzureConf`) has no field for it.
 - A topic is a Service Bus topic of the same name; a consumer group is a subscription of each of its
-  topics, named after the group (`AzureServiceBusBroker.subscriptionOf`; within 50 characters, a
+  topics, named after the group (`BrokerAzure.subscriptionOf`; within 50 characters, a
   longer one ends with a hash). Every group gets every message; the instances of a group share them.
 - Subscriptions use sessions by default: a message's key is its session (the topic without a key),
   so messages of one key keep their order, as with Kafka. `sessions: false` gives more throughput,
@@ -65,3 +66,39 @@ AzureServiceBusBroker.create('events')
 - The headers travel as application properties, the key as `message-key`; every message gets a
   `messageId`, which is `messaging.messageId`.
 - The emulator answers management calls on another port: give it as `adminConnectionString`.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                                    | Type                 | Default    | Secret | Aliases |
+| -------------------------------------- | -------------------- | ---------- | ------ | ------- |
+| `BROKER_AZURE_CONNECTION_STRING`       | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_NAMESPACE`               | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_ADMIN_CONNECTION_STRING` | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_CONCURRENCY`             | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_SESSIONS`                | boolean \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRIES`                 | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRY_DELAY_MS`          | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRY_MAX_DELAY_MS`      | integer \| undefined | (optional) |        |         |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                                    | Message                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------- |
+| `leyyo.broker.azure.missing-connection` | Give the Service Bus connection string, or a namespace with its credential |
+| `leyyo.broker.not-open`                 | The Service Bus clients exist once the broker is connected                 |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

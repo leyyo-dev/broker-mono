@@ -41,14 +41,17 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-nats
 ```
 
 ```ts
-NatsBroker.create('main').attach(); // NATS_SERVERS=host1:4222;host2:4222
-NatsBroker.create('events').nats({ servers, token, concurrency: 10, ackWaitMs: 120_000 }).attach();
+BrokerNats.create().configure(BROKER_NATS_CONFIG).attach(); // BROKER_NATS_SERVERS=h1:4222;h2:4222
+BrokerNats.create('events')
+  .configure({ servers, token, concurrency: 10, ackWaitMs: 120_000 })
+  .attach();
 ```
 
-- `NATS_SERVERS` (`NatsConfig`) is read when the broker connects, unless `.nats({ servers })` gives
-  them. The server runs with JetStream (`nats-server -js`).
+- `BROKER_NATS_*` (`BrokerNatsConfig`) is read at bootstrap when the broker is configured with it;
+  TLS and credentials files go to `.native(...)`. The server runs with JetStream
+  (`nats-server -js`).
 - A topic is the subject of a stream of its own, kept on disk; the stream is named after the topic
-  with `_` for its dots (`orders.order-created` → `orders_order-created`, `NatsBroker.streamOf`).
+  with `_` for its dots (`orders.order-created` → `orders_order-created`, `BrokerNats.streamOf`).
 - A consumer group is a durable pull consumer of each stream (`orders-service.billing` →
   `orders-service_billing`). Every group gets every message; the instances of a group share them.
   A group keeps the settings it was created with, e.g. where it started.
@@ -62,3 +65,40 @@ NatsBroker.create('events').nats({ servers, token, concurrency: 10, ackWaitMs: 1
   `Nats-Msg-Id`, which is `messaging.messageId` and lets JetStream drop a message sent twice.
 - A received message also has `natsCall.stream` and `natsCall.sequence` in its context, next to
   the `messaging` fields of `@leyyo/core`.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                              | Type                 | Default    | Secret | Aliases |
+| -------------------------------- | -------------------- | ---------- | ------ | ------- |
+| `BROKER_NATS_SERVERS`            | List<text>           | (required) |        |         |
+| `BROKER_NATS_USER`               | text \| undefined    | (optional) |        |         |
+| `BROKER_NATS_PASSWORD`           | text \| undefined    | (optional) | secret |         |
+| `BROKER_NATS_TOKEN`              | text \| undefined    | (optional) | secret |         |
+| `BROKER_NATS_CONCURRENCY`        | integer \| undefined | (optional) |        |         |
+| `BROKER_NATS_ACK_WAIT_MS`        | integer \| undefined | (optional) |        |         |
+| `BROKER_NATS_RETRIES`            | integer \| undefined | (optional) |        |         |
+| `BROKER_NATS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
+| `BROKER_NATS_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                                | Message                                                 |
+| ----------------------------------- | ------------------------------------------------------- |
+| `leyyo.broker.nats.missing-servers` | Give at least one server                                |
+| `leyyo.broker.not-open`             | The NATS connection exists once the broker is connected |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

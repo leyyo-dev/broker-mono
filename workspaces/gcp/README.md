@@ -41,12 +41,16 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-gcp
 ```
 
 ```ts
-GooglePubSubBroker.create('main').attach(); // project and credentials from the environment
-GooglePubSubBroker.create('events').gcp({ projectId: 'acme', concurrency: 10 }).attach();
+BrokerGcp.create().configure(BROKER_GCP_CONFIG).attach(); // BROKER_GCP_*, or GOOGLE_CLOUD_PROJECT
+BrokerGcp.create('events').configure({ projectId: 'acme', concurrency: 10 }).attach();
 ```
 
+- `BROKER_GCP_*` (`BrokerGcpConfig`) is read at bootstrap when the broker is configured with it;
+  `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST` are its aliases. Credentials come from
+  Application Default Credentials or from `.native({ credentials })`.
+
 - A topic is a Pub/Sub topic of the same name; a consumer group is a subscription per topic,
-  `<group>--<topic>` (`GooglePubSubBroker.subscriptionOf`). Every group gets every message; the
+  `<group>--<topic>` (`BrokerGcp.subscriptionOf`). Every group gets every message; the
   instances of a group share them. A topic name starts with a letter, as Pub/Sub wants.
 - Delivery is ordered by default: a message's key is its ordering key (the topic without a key),
   so messages of one key keep their order, as with Kafka. `ordering: false` gives more throughput,
@@ -60,4 +64,38 @@ GooglePubSubBroker.create('events').gcp({ projectId: 'acme', concurrency: 10 }).
 - `concurrency` (1 by default) is how many messages a consumer takes at once; they are handled one
   after the other. The library extends the deadline of a message while its handler runs.
 - The headers travel as attributes, the key as `message-key`; the Pub/Sub message id is
-  `messaging.messageId`. `PUBSUB_EMULATOR_HOST` points the library at the emulator.
+  `messaging.messageId`. `emulatorHost` points the client at the emulator.
+
+<!-- lists:start -->
+
+## Environment variables
+
+| Key                             | Type                 | Default    | Secret | Aliases                |
+| ------------------------------- | -------------------- | ---------- | ------ | ---------------------- |
+| `BROKER_GCP_PROJECT_ID`         | text \| undefined    | (optional) |        | `GOOGLE_CLOUD_PROJECT` |
+| `BROKER_GCP_EMULATOR_HOST`      | text \| undefined    | (optional) |        | `PUBSUB_EMULATOR_HOST` |
+| `BROKER_GCP_CONCURRENCY`        | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_ORDERING`           | boolean \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRIES`            | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |                        |
+
+Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
+
+## Errors
+
+The package defines no error classes.
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                    | Message                                                |
+| ----------------------- | ------------------------------------------------------ |
+| `leyyo.broker.not-open` | The Pub/Sub client exists once the broker is connected |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

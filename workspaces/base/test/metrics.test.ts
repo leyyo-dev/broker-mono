@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { config } from '@leyyo/core';
 import { MetricsService } from '@leyyo/app-infra';
 import { brokerMetrics, brokers } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 
 afterEach(() => {
   brokerMetrics.$testReset();
@@ -16,7 +16,7 @@ describe('[9.1] metrics', () => {
     const service = new MetricsService();
     brokerMetrics.attach(service);
     brokerMetrics.attach(service);
-    const broker = MemoryBroker.create('main').attach();
+    const broker = BrokerMemory.create('main').configure({}).attach();
     await broker.connect();
     let calls = 0;
     await broker.subscribe({

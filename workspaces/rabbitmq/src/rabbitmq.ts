@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { config, DeveloperError, systemInfo } from '@leyyo/core';
+import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
   BrokerUnavailableError,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -15,32 +15,26 @@ import {
   type ConnectionOptions,
   type Publisher,
 } from 'rabbitmq-client';
-import { RabbitMqConfig } from './config/rabbitmq.config.ts';
+import { BrokerRabbitmqConfig, type BrokerRabbitmqOptions } from './config/rabbitmq.config.ts';
 
 /** The connection of the rabbitmq-client library. */
 export type RabbitMqClient = Connection;
 
-/** The options of `.rabbitmq(...)`: the connection's options and how consumers work. */
-export interface RabbitMqOptions extends ConnectionOptions {
-  /**
-   * Messages a consumer handles at once; 1 by default, which keeps the order of a queue. More is
-   * faster, but messages of one key may then be handled out of order.
-   */
-  readonly concurrency?: number;
-}
+/** The library's own options of `.native(...)`: TLS, timeouts, heartbeats of the connection. */
+export type BrokerRabbitmqNative = ConnectionOptions;
 
-/** Options a RabbitMQ setup collects, by setup method. */
-export interface RabbitMqSetupOptions extends BrokerSetupOptions {
-  readonly rabbitmq?: RabbitMqOptions;
-}
+/**
+ * The setup of `BrokerRabbitmq`: `.configure(...)`, `.native(...)` with the options of the
+ * connection (the `url` of the options wins), `.attach()`.
+ */
+export class BrokerRabbitmqSetup extends BrokerSetup<
+  BrokerRabbitmq,
+  BrokerRabbitmqOptions,
+  BrokerRabbitmqOptions,
+  BrokerRabbitmqNative
+> {}
 
-/** The setup of `RabbitMqBroker`: `.rabbitmq(...)`, `.broker(...)`, `.attach()`. */
-export class RabbitMqSetup extends BrokerSetup<RabbitMqBroker, RabbitMqSetupOptions> {
-  /** The connection's options (url, timeouts, tls) and the concurrency of consumers. */
-  rabbitmq(options: RabbitMqOptions): this {
-    return this.set('rabbitmq', options);
-  }
-}
+const log = logger.named('leyyo.broker.rabbitmq');
 
 interface Connected {
   readonly client: RabbitMqClient;
@@ -63,8 +57,8 @@ function headerText(value: unknown): string | undefined {
 
 /**
  * A broker on RabbitMQ through rabbitmq-client, which reconnects on its own:
- * `RabbitMqBroker.create('main').rabbitmq({ url: 'amqp://localhost' }).attach()`. Without a url in
- * code it reads `RABBITMQ_URL` when it connects.
+ * `BrokerRabbitmq.create().configure(BROKER_RABBITMQ_CONFIG).attach()` reads `BROKER_RABBITMQ_*`,
+ * `.configure({ url: 'amqp://localhost' })` takes the options.
  *
  * A topic is a durable fanout exchange; a consumer group is a quorum queue bound to the exchanges of
  * its topics, so every group gets every message and the instances of a group share them. A
@@ -72,23 +66,31 @@ function headerText(value: unknown): string | undefined {
  * queue of its own, so dead letters are kept until someone reads them. A queue receives the
  * messages published after it was bound: `fromBeginning` has nothing to replay.
  */
-export class RabbitMqBroker extends Broker<RabbitMqClient> {
-  private readonly _options: RabbitMqOptions;
+export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOptions> {
+  private readonly _library: BrokerRabbitmqNative;
   private _connected: Connected | undefined;
 
   /** The setup of a RabbitMQ broker. */
-  static create(name?: string): RabbitMqSetup {
-    return new RabbitMqSetup(name, (o, n) => new RabbitMqBroker(n, o));
+  static create(name?: string): BrokerRabbitmqSetup {
+    return new BrokerRabbitmqSetup(
+      name,
+      (settings, n, library) => new BrokerRabbitmq(n, settings, library),
+      BrokerRabbitmqConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<RabbitMqSetupOptions>) {
-    super('rabbitmq', name, options.broker);
-    this._options = options.rabbitmq ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerRabbitmqOptions, BrokerRabbitmqOptions>,
+    library: BrokerRabbitmqNative | undefined,
+  ) {
+    super('rabbitmq', name, settings, library);
+    this._library = library ?? {};
   }
 
   /**
    * The connection.
-   * @throws {DeveloperError} `leyyo.broker.rabbitmq.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): RabbitMqClient {
     return this._ready().client;
@@ -100,32 +102,25 @@ export class RabbitMqBroker extends Broker<RabbitMqClient> {
   }
 
   /**
-   * Opens the connection and waits until it is up.
-   * @throws {DeveloperError} `leyyo.broker.rabbitmq.missing-url` when neither the code nor
-   * `RABBITMQ_URL` gives an address.
+   * Opens the connection and waits until it is up, with the address of the options (the `url` of
+   * `.native(...)` cannot override it).
+   * @throws {ConfigLoadError} when the config of the broker is missing or wrong.
    */
   async connect(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }
-    // `concurrency` is for consumers, not an option of the connection.
-    const connection: ConnectionOptions = { ...this._options };
-    Reflect.deleteProperty(connection, 'concurrency');
-    const url = connection.url ?? config.get(RabbitMqConfig).url;
-    if (url === undefined || url === '') {
-      throw new DeveloperError(
-        'leyyo.broker.rabbitmq.missing-url',
-        'Give the RabbitMQ address in .rabbitmq({ url }) or RABBITMQ_URL',
-        { broker: this.name },
-      );
+    const { url } = this.resolved();
+    if (this._library.url !== undefined) {
+      log.warn('url of .native(...) is overridden by the options', { broker: this.name });
     }
     const client = new Connection({
       connectionName: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
-      ...connection,
+      ...this._library,
       url,
     });
     try {
-      await client.onConnect(connection.connectionTimeout ?? 10_000);
+      await client.onConnect(this._library.connectionTimeout ?? 10_000);
     } catch (e) {
       await client.close();
       throw e;
@@ -173,7 +168,7 @@ export class RabbitMqBroker extends Broker<RabbitMqClient> {
 
   protected consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { client } = this._ready();
-    const concurrency = this._options.concurrency ?? 1;
+    const concurrency = this.resolved().concurrency ?? 1;
     const queue = options.group;
     const consumer = client.createConsumer(
       {
@@ -231,7 +226,7 @@ export class RabbitMqBroker extends Broker<RabbitMqClient> {
   private _ready(): Connected {
     if (this._connected === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.rabbitmq.not-connected',
+        'leyyo.broker.not-open',
         'The RabbitMQ connection exists once the broker is connected',
         { broker: this.name },
       );

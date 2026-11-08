@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { config, DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -25,38 +25,25 @@ import {
   type JetStreamManager,
   type JsMsg,
 } from '@nats-io/jetstream';
-import { NatsConfig } from './config/nats.config.ts';
+import { BrokerNatsConfig, type BrokerNatsOptions } from './config/nats.config.ts';
 import { natsCall } from './nats-call.ctx.ts';
 
 /** The connection of the nats.js client. */
 export type NatsClient = NatsConnection;
 
-/** The options of `.nats(...)`: the connection's options and how consumers work. */
-export interface NatsOptions extends NodeConnectionOptions {
-  /**
-   * Messages a consumer pulls at once; 1 by default, which keeps the order of a stream. They are
-   * handled one after the other.
-   */
-  readonly concurrency?: number;
-  /**
-   * How long the server waits for a message to be acknowledged before it sends it again; 60000 ms
-   * by default. A handler that runs longer keeps its message with progress signals.
-   */
-  readonly ackWaitMs?: number;
-}
+/** The library's own options of `.native(...)`: TLS, credentials files, timeouts, reconnects. */
+export type BrokerNatsNative = NodeConnectionOptions;
 
-/** Options a NATS setup collects, by setup method. */
-export interface NatsSetupOptions extends BrokerSetupOptions {
-  readonly nats?: NatsOptions;
-}
-
-/** The setup of `NatsBroker`: `.nats(...)`, `.broker(...)`, `.attach()`. */
-export class NatsSetup extends BrokerSetup<NatsBroker, NatsSetupOptions> {
-  /** The connection's options (servers, auth, tls) and how consumers work. */
-  nats(options: NatsOptions): this {
-    return this.set('nats', options);
-  }
-}
+/**
+ * The setup of `BrokerNats`: `.configure(...)`, `.native(...)` with the options of the connection
+ * (the servers and the credentials of the options win), `.attach()`.
+ */
+export class BrokerNatsSetup extends BrokerSetup<
+  BrokerNats,
+  BrokerNatsOptions,
+  BrokerNatsOptions,
+  BrokerNatsNative
+> {}
 
 interface Connected {
   readonly client: NatsClient;
@@ -78,26 +65,34 @@ const log = logger.named('leyyo.broker.nats');
 
 /**
  * A broker on NATS JetStream through the official nats.js client:
- * `NatsBroker.create('main').nats({ servers: ['localhost:4222'] }).attach()`. Without servers in
- * code it reads `NATS_SERVERS` when it connects.
+ * `BrokerNats.create().configure(BROKER_NATS_CONFIG).attach()` reads `BROKER_NATS_*`,
+ * `.configure({ servers: ['localhost:4222'] })` takes the options.
  *
  * A topic is the subject of a stream of its own (the topic with `_` for its dots, kept on disk); a
  * consumer group is a durable pull consumer of that stream, so every group gets every message and
  * the instances of a group share them. A broadcast group gets a consumer of its own that the server
  * removes when its instance is gone. `<topic>.dlq` is a stream too, so dead letters are kept.
  */
-export class NatsBroker extends Broker<NatsClient> {
-  private readonly _options: NatsOptions;
+export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
+  private readonly _library: BrokerNatsNative;
   private _connected: Connected | undefined;
 
   /** The setup of a NATS broker. */
-  static create(name?: string): NatsSetup {
-    return new NatsSetup(name, (o, n) => new NatsBroker(n, o));
+  static create(name?: string): BrokerNatsSetup {
+    return new BrokerNatsSetup(
+      name,
+      (settings, n, library) => new BrokerNats(n, settings, library),
+      BrokerNatsConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<NatsSetupOptions>) {
-    super('nats', name, options.broker);
-    this._options = options.nats ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerNatsOptions, BrokerNatsOptions>,
+    library: BrokerNatsNative | undefined,
+  ) {
+    super('nats', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** The stream of a topic: its name with `_` for the dots, which stream names cannot have. */
@@ -107,7 +102,7 @@ export class NatsBroker extends Broker<NatsClient> {
 
   /**
    * The connection.
-   * @throws {DeveloperError} `leyyo.broker.nats.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): NatsClient {
     return this._ready().client;
@@ -119,30 +114,34 @@ export class NatsBroker extends Broker<NatsClient> {
   }
 
   /**
-   * Connects and opens JetStream.
-   * @throws {DeveloperError} `leyyo.broker.nats.missing-servers` when neither the code nor
-   * `NATS_SERVERS` gives servers.
+   * Connects and opens JetStream. The servers and the credentials of the options win over those of
+   * `.native(...)`.
+   * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
+   * {DeveloperError} `leyyo.broker.nats.missing-servers` for an empty list of servers.
    */
   async connect(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }
-    // `concurrency` and `ackWaitMs` are for consumers, not options of the connection.
-    const options: NodeConnectionOptions = { ...this._options };
-    Reflect.deleteProperty(options, 'concurrency');
-    Reflect.deleteProperty(options, 'ackWaitMs');
-    const servers = options.servers ?? config.get(NatsConfig).servers;
-    if (servers === undefined || servers.length === 0) {
-      throw new DeveloperError(
-        'leyyo.broker.nats.missing-servers',
-        'Give the NATS servers in .nats({ servers }) or NATS_SERVERS',
-        { broker: this.name },
-      );
+    const { servers, user, password, token } = this.resolved();
+    if (servers.length === 0) {
+      throw new DeveloperError('leyyo.broker.nats.missing-servers', 'Give at least one server', {
+        broker: this.name,
+      });
+    }
+    const own = { servers, user, pass: password, token };
+    for (const key of ['servers', 'user', 'pass', 'token'] as const) {
+      if (own[key] !== undefined && this._library[key] !== undefined) {
+        log.warn(`${key} of .native(...) is overridden by the options`, { broker: this.name });
+      }
     }
     const client = await connectNats({
       name: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
-      ...options,
-      servers,
+      ...this._library,
+      servers: [...servers],
+      ...(user === undefined ? {} : { user }),
+      ...(password === undefined ? {} : { pass: password }),
+      ...(token === undefined ? {} : { token }),
     });
     try {
       this._connected = { client, js: jetstream(client), jsm: await jetstreamManager(client) };
@@ -179,7 +178,7 @@ export class NatsBroker extends Broker<NatsClient> {
     for (const topic of topics) {
       // Adding a stream with the same settings again changes nothing.
       await jsm.streams.add({
-        name: NatsBroker.streamOf(topic),
+        name: BrokerNats.streamOf(topic),
         subjects: [topic],
         storage: 'file',
       });
@@ -198,8 +197,8 @@ export class NatsBroker extends Broker<NatsClient> {
   /** Creates (or finds) the consumer of a group on the stream of a topic and starts its loop. */
   private async _consumeStream(topic: string, options: WireConsumerOptions): Promise<StreamLoop> {
     const { js, jsm } = this._ready();
-    const stream = NatsBroker.streamOf(topic);
-    const ackWaitMs = this._options.ackWaitMs ?? 60_000;
+    const stream = BrokerNats.streamOf(topic);
+    const ackWaitMs = this.resolved().ackWaitMs ?? 60_000;
     const settings: Partial<ConsumerConfig> = {
       ack_policy: AckPolicy.Explicit,
       deliver_policy: options.fromBeginning ? DeliverPolicy.All : DeliverPolicy.New,
@@ -212,7 +211,7 @@ export class NatsBroker extends Broker<NatsClient> {
     };
     const name = await this._ensureConsumer(stream, settings);
     const consumer = await js.consumers.get(stream, name);
-    const messages = await consumer.consume({ max_messages: this._options.concurrency ?? 1 });
+    const messages = await consumer.consume({ max_messages: this.resolved().concurrency ?? 1 });
     const done = (async () => {
       for await (const message of messages) {
         await this._handleOne(topic, message, options, ackWaitMs);
@@ -301,7 +300,7 @@ export class NatsBroker extends Broker<NatsClient> {
   private _ready(): Connected {
     if (this._connected === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.nats.not-connected',
+        'leyyo.broker.not-open',
         'The NATS connection exists once the broker is connected',
         { broker: this.name },
       );

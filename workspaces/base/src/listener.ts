@@ -11,12 +11,12 @@ import {
   type CompileOptions,
   type HandlerPlan,
 } from '@leyyo/core';
-import type { BrokerMessage, Subscription } from './broker.ts';
+import type { BrokerMessage, Subscription } from './base.ts';
 import { brokers } from './pool.ts';
 
 /** Options of `@Listener`; they hold for every event of the class. */
 export interface ListenerOptions {
-  /** The broker it listens on; `default` when left out. */
+  /** The broker it listens on; `main` when left out. */
   readonly broker?: string;
   /**
    * The purpose of its consumer group, `<service>.<purpose>`; the class name in kebab-case without

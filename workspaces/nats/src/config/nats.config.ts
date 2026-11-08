@@ -1,11 +1,57 @@
-import { Config, Field } from '@leyyo/core';
+import { Config, Field, Secret } from '@leyyo/core';
+import type { BrokerOptions } from '@leyyo/broker';
+
+/** The FQN of `BrokerNatsConfig`, its token in `.configure(...)`. */
+export const BROKER_NATS_CONFIG = 'leyyo.broker.nats.BrokerNatsConfig';
 
 /**
- * Settings of the NATS connection (`NATS_*`). The servers may also be given in code through
- * `.nats({ servers })`; a second connection reads its own section (`forkConfig`).
+ * The options of a NATS broker. TLS, credentials files and the timeouts of the connection go to
+ * `.native(...)`.
  */
-@Config('leyyo.broker.nats.NatsConfig', { prefix: 'NATS' })
-export class NatsConfig {
-  /** `host:port` of the servers, separated by `;` (`NATS_SERVERS`). */
-  @Field('List<text> | undefined') servers: string[] | undefined;
+export interface BrokerNatsOptions extends BrokerOptions {
+  /** `host:port` of the servers. */
+  readonly servers: readonly string[];
+  /** The user, with `password`. */
+  readonly user?: string | undefined;
+  /** The password of `user`. */
+  readonly password?: string | undefined;
+  /** A token, instead of a user and a password. */
+  readonly token?: string | undefined;
+  /**
+   * Messages a consumer pulls at once; 1 when missing, which keeps the order of a stream. They are
+   * handled one after the other.
+   */
+  readonly concurrency?: number | undefined;
+  /**
+   * How long the server waits for a message to be acknowledged before it sends it again; 60000 ms
+   * when missing. A handler that runs longer keeps its message with progress signals.
+   */
+  readonly ackWaitMs?: number | undefined;
+}
+
+/**
+ * The config of a NATS broker, `BROKER_NATS_*`, read only when a broker uses it
+ * (`.configure(BROKER_NATS_CONFIG)`). nats.js reads no environment variable of its own, so there are
+ * no aliases.
+ */
+@Config(BROKER_NATS_CONFIG, { prefix: 'BROKER_NATS', onDemand: true })
+export class BrokerNatsConfig implements BrokerNatsOptions {
+  /** `BROKER_NATS_SERVERS`: `host:port` of the servers, separated by `;`. */
+  @Field('List<text>') servers!: string[];
+  /** `BROKER_NATS_USER`: the user, with `BROKER_NATS_PASSWORD`. */
+  @Field('text | undefined') user: string | undefined;
+  /** `BROKER_NATS_PASSWORD`: the password of the user. */
+  @Field('text | undefined') @Secret() password: string | undefined;
+  /** `BROKER_NATS_TOKEN`: a token, instead of a user and a password. */
+  @Field('text | undefined') @Secret() token: string | undefined;
+  /** `BROKER_NATS_CONCURRENCY`: messages a consumer pulls at once; 1 when missing. */
+  @Field('integer | undefined') concurrency: number | undefined;
+  /** `BROKER_NATS_ACK_WAIT_MS`: how long the server waits for an acknowledgement; 60000 when missing. */
+  @Field('integer | undefined') ackWaitMs: number | undefined;
+  /** `BROKER_NATS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `BROKER_NATS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `BROKER_NATS_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
+  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
 }

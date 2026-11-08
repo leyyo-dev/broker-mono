@@ -6,24 +6,49 @@ import {
   logger,
   messaging,
   propagation,
+  sourceSettings,
   systemInfo,
   ValidationError,
+  type SourceSettings,
 } from '@leyyo/core';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerMetrics, type ConsumeResult } from './metrics.ts';
 
-/** Leyyo options of a broker (`.broker(...)`), the same for every driver. */
+/** The options every broker driver's options extend: how consumers retry. */
 export interface BrokerOptions {
   /** How many times a failed message is tried again before it goes to the dead letters; 3 by default. */
-  readonly retries?: number;
+  readonly retries?: number | undefined;
   /**
    * The wait before the first new try, in milliseconds; 1000 by default. It doubles with every try
    * (1 s, 2 s, 4 s...) up to `retryMaxDelayMs`.
    */
-  readonly retryDelayMs?: number;
+  readonly retryDelayMs?: number | undefined;
   /** The longest wait between two tries, in milliseconds; 30000 by default. */
-  readonly retryMaxDelayMs?: number;
+  readonly retryMaxDelayMs?: number | undefined;
 }
+
+/** The name of a broker created without one. */
+export const BROKER_DEFAULT_NAME = 'main';
+
+/**
+ * Where a broker takes its settings from, given by its setup: the options themselves, or the config
+ * section to read them from at bootstrap (`SourceSettings` of `@leyyo/core`).
+ */
+export type BrokerSettings<O extends object, C extends object> = SourceSettings<O, C>;
+
+/**
+ * What only the packages of leyyo use of a broker (`nam.1.6`), e.g. a package that shares an
+ * attached connection.
+ * @internal
+ */
+export interface BrokerBaseLeyyo<O> {
+  /** The options of the broker, read from its config on the first call (after the load). */
+  options(): O;
+  /** What `.native(...)` gave the driver; `undefined` without it. */
+  readonly library: unknown;
+}
+
+const RETRY_OPTIONS = ['retries', 'retryDelayMs', 'retryMaxDelayMs'] as const;
 
 /** A message to publish. */
 export interface PublishInput<D = unknown> {
@@ -139,47 +164,91 @@ const wait = (ms: number): Promise<void> =>
  * the base checks topics and groups, writes the headers, runs every message in a context of its
  * own, retries failed messages and moves them to `<topic>.dlq` at the end.
  */
-export abstract class Broker<N = unknown> {
+export abstract class BrokerBase<
+  N = unknown,
+  O extends BrokerOptions = BrokerOptions,
+  C extends object = O,
+> {
   /** The name of the broker, unique among the brokers of the process. */
   readonly name: string;
   /** The driver, e.g. `kafka`. */
   readonly tech: string;
-  private readonly _brokerOptions: BrokerOptions;
+  private readonly _sourceSettings: BrokerSettings<O, C>;
+  private readonly _libraryGiven: unknown;
+  private _resolved: O | undefined;
+  private _leyyo: BrokerBaseLeyyo<O> | undefined;
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
 
   /**
-   * Takes the driver, the name and the Leyyo options.
+   * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
+   * given in code are checked here; a config when it is read.
    * @throws {DeveloperError} `leyyo.broker.invalid-name`, `leyyo.broker.invalid-options`.
    */
-  protected constructor(tech: string, name: string | undefined, options: BrokerOptions = {}) {
-    const given = name ?? 'default';
+  protected constructor(
+    tech: string,
+    name: string | undefined,
+    settings: BrokerSettings<O, C>,
+    library?: unknown,
+  ) {
+    const given = name ?? BROKER_DEFAULT_NAME;
     if (!NAME.test(given)) {
       throw new DeveloperError('leyyo.broker.invalid-name', 'A broker name is kebab-case', {
         name: given,
       });
     }
-    for (const [option, value] of Object.entries(options)) {
-      if (!Number.isSafeInteger(value) || (value as number) < 0) {
-        throw new DeveloperError(
-          'leyyo.broker.invalid-options',
-          `${option} is a non-negative integer`,
-          { option, value },
-        );
-      }
-    }
     this.tech = tech;
     this.name = given;
-    this._brokerOptions = options;
+    this._sourceSettings = settings;
+    this._libraryGiven = library;
+    if ('options' in settings) {
+      this._checkOptions(settings.options);
+    }
   }
 
-  /** The client of the driver's library, for what Leyyo does not offer. */
+  /**
+   * The view of the broker for the packages of leyyo.
+   * @internal
+   */
+  get $leyyo(): BrokerBaseLeyyo<O> {
+    this._leyyo ??= { options: () => this.resolved(), library: this._libraryGiven };
+    return this._leyyo;
+  }
+
+  /**
+   * The options, resolved once: those given in code, or the values of the config, read after the
+   * config is loaded. Drivers read them when they connect.
+   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.broker.wrong-config`,
+   * `leyyo.broker.invalid-options`.
+   */
+  protected resolved(): O {
+    if (this._resolved === undefined) {
+      const read = sourceSettings.read(this._sourceSettings, { area: 'broker', name: this.name });
+      const options = 'options' in read ? read.options : this.toOptions(read.config);
+      this._checkOptions(options);
+      this._resolved = options;
+    }
+    return this._resolved;
+  }
+
+  /**
+   * The options of a config: the config itself by default, since the config class implements the
+   * options interface (`C` = `O`). A driver whose config differs (`dsr.3.5`) turns it here.
+   */
+  protected toOptions(values: C): O {
+    return values as unknown as O;
+  }
+
+  /**
+   * The client of the driver's library, for what Leyyo does not offer.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before the connection is open.
+   */
   abstract get native(): N;
 
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;
 
-  /** Opens the connection; the lifecycle calls it at bootstrap. */
+  /** Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. */
   abstract connect(): Promise<void>;
 
   /** Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. */
@@ -246,10 +315,11 @@ export abstract class Broker<N = unknown> {
       options.purpose,
       ...(options.isBroadcast === true ? [this._instance()] : []),
     ].join('.');
+    const own = this.resolved();
     const retry: RetryPolicy = {
-      retries: options.retries ?? this._brokerOptions.retries ?? 3,
-      delayMs: options.retryDelayMs ?? this._brokerOptions.retryDelayMs ?? 1000,
-      maxDelayMs: options.retryMaxDelayMs ?? this._brokerOptions.retryMaxDelayMs ?? 30_000,
+      retries: options.retries ?? own.retries ?? 3,
+      delayMs: options.retryDelayMs ?? own.retryDelayMs ?? 1000,
+      maxDelayMs: options.retryMaxDelayMs ?? own.retryMaxDelayMs ?? 30_000,
     };
     const consumer = await this._run('subscribe', async () => {
       await this._ensure([
@@ -412,6 +482,19 @@ export abstract class Broker<N = unknown> {
       },
     ]);
     return 'dead-letter';
+  }
+
+  private _checkOptions(options: O): void {
+    for (const option of RETRY_OPTIONS) {
+      const value = options[option];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new DeveloperError(
+          'leyyo.broker.invalid-options',
+          `${option} is a non-negative integer`,
+          { broker: this.name, option, value },
+        );
+      }
+    }
   }
 
   private _checkTopic(topic: string, isDlqAllowed: boolean): void {

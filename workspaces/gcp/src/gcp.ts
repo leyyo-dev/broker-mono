@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { DeveloperError, logger } from '@leyyo/core';
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -16,34 +16,24 @@ import {
   type Subscription,
   type Topic,
 } from '@google-cloud/pubsub';
+import { BrokerGcpConfig, type BrokerGcpOptions } from './config/gcp.config.ts';
 
 /** The client of the Google Cloud library. */
 export type GooglePubSubClient = PubSub;
 
-/** The options of `.gcp(...)`: the client's options (project, credentials) and how consumers work. */
-export interface GooglePubSubOptions extends ClientConfig {
-  /** Messages a consumer handles at once; 1 by default, one after the other. */
-  readonly concurrency?: number;
-  /**
-   * Ordered delivery: a message's key is its ordering key (the topic without a key), so messages of
-   * one key keep their order, as the broker promises; true by default. `false` gives more
-   * throughput, no order.
-   */
-  readonly ordering?: boolean;
-}
+/** The library's own options of `.native(...)`: credentials, key files, gRPC settings. */
+export type BrokerGcpNative = ClientConfig;
 
-/** Options a Google Cloud setup collects, by setup method. */
-export interface GooglePubSubSetupOptions extends BrokerSetupOptions {
-  readonly gcp?: GooglePubSubOptions;
-}
-
-/** The setup of `GooglePubSubBroker`: `.gcp(...)`, `.broker(...)`, `.attach()`. */
-export class GooglePubSubSetup extends BrokerSetup<GooglePubSubBroker, GooglePubSubSetupOptions> {
-  /** The client's options (project, credentials, endpoint) and how consumers work. */
-  gcp(options: GooglePubSubOptions): this {
-    return this.set('gcp', options);
-  }
-}
+/**
+ * The setup of `BrokerGcp`: `.configure(...)`, `.native(...)` with the options of the client (the
+ * `projectId` and the emulator of the options win), `.attach()`.
+ */
+export class BrokerGcpSetup extends BrokerSetup<
+  BrokerGcp,
+  BrokerGcpOptions,
+  BrokerGcpOptions,
+  BrokerGcpNative
+> {}
 
 const DLQ = '.dlq';
 const KEY_HEADER = 'message-key';
@@ -64,28 +54,36 @@ const isAlreadyThere = (e: unknown): boolean =>
 /**
  * A broker on Google Cloud Pub/Sub: a topic is a Pub/Sub topic of the same name, a consumer group a
  * subscription per topic (`<group>--<topic>`), so every group gets every message and the instances
- * of a group share them: `GooglePubSubBroker.create('main').gcp({ projectId: 'acme' }).attach()`.
- * Without options the library finds the project and the credentials itself; `PUBSUB_EMULATOR_HOST`
- * points it at the emulator.
+ * of a group share them: `BrokerGcp.create().configure(BROKER_GCP_CONFIG).attach()` reads `BROKER_GCP_*`,
+ * `.configure({ projectId: 'acme' })` takes the options. Without a project the library finds it in
+ * the credentials; `emulatorHost` points it at the emulator.
  *
  * Delivery is ordered by default: a message's key is its ordering key. A broadcast group gets
  * subscriptions that are removed when it stops (or a day after its instance is gone). `<topic>.dlq`
  * also gets a subscription, so dead letters are kept (7 days). A subscription gets the messages
  * published after it was created: `fromBeginning` has nothing to replay.
  */
-export class GooglePubSubBroker extends Broker<GooglePubSubClient> {
-  private readonly _options: GooglePubSubOptions;
+export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> {
+  private readonly _library: BrokerGcpNative;
   private _client: PubSub | undefined;
   private readonly _topics = new Map<string, Topic>();
 
   /** The setup of a Google Cloud Pub/Sub broker. */
-  static create(name?: string): GooglePubSubSetup {
-    return new GooglePubSubSetup(name, (o, n) => new GooglePubSubBroker(n, o));
+  static create(name?: string): BrokerGcpSetup {
+    return new BrokerGcpSetup(
+      name,
+      (settings, n, library) => new BrokerGcp(n, settings, library),
+      BrokerGcpConfig,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<GooglePubSubSetupOptions>) {
-    super('gcp-pubsub', name, options.broker);
-    this._options = options.gcp ?? {};
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerGcpOptions, BrokerGcpOptions>,
+    library: BrokerGcpNative | undefined,
+  ) {
+    super('gcp-pubsub', name, settings, library);
+    this._library = library ?? {};
   }
 
   /** The subscription of a group on a topic: `<group>--<topic>`; a long one ends with a hash. */
@@ -100,7 +98,7 @@ export class GooglePubSubBroker extends Broker<GooglePubSubClient> {
 
   /**
    * The client.
-   * @throws {DeveloperError} `leyyo.broker.gcp.not-connected` before `connect`.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): GooglePubSubClient {
     return this._ready();
@@ -111,16 +109,27 @@ export class GooglePubSubBroker extends Broker<GooglePubSubClient> {
     return this._client !== undefined;
   }
 
-  /** Opens the client and checks that Pub/Sub answers. */
+  /**
+   * Opens the client and checks that Pub/Sub answers. The project and the emulator of the options
+   * win over those of `.native(...)`.
+   * @throws {ConfigLoadError} when the config of the broker is wrong.
+   */
   async connect(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    // `concurrency` and `ordering` are for the broker, not options of the client.
-    const config: ClientConfig = { ...this._options };
-    Reflect.deleteProperty(config, 'concurrency');
-    Reflect.deleteProperty(config, 'ordering');
-    const client = new PubSub(config);
+    const { projectId, emulatorHost } = this.resolved();
+    if (projectId !== undefined && this._library.projectId !== undefined) {
+      log.warn('projectId of .native(...) is overridden by the options', { broker: this.name });
+    }
+    if (emulatorHost !== undefined && this._library.apiEndpoint !== undefined) {
+      log.warn('apiEndpoint of .native(...) is overridden by the options', { broker: this.name });
+    }
+    const client = new PubSub({
+      ...this._library,
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(emulatorHost === undefined ? {} : { apiEndpoint: emulatorHost, emulatorMode: true }),
+    });
     try {
       await client.getTopics({ pageSize: 1, autoPaginate: false });
     } catch (e) {
@@ -177,13 +186,13 @@ export class GooglePubSubBroker extends Broker<GooglePubSubClient> {
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const client = this._ready();
-    const names = options.topics.map((t) => GooglePubSubBroker.subscriptionOf(options.group, t));
+    const names = options.topics.map((t) => BrokerGcp.subscriptionOf(options.group, t));
     for (const [index, topic] of options.topics.entries()) {
       await this._subscribe(names[index] ?? '', topic, options.isBroadcast);
     }
     const subscriptions = names.map((name) =>
       client.subscription(name, {
-        flowControl: { maxMessages: this._options.concurrency ?? 1, allowExcessMessages: false },
+        flowControl: { maxMessages: this.resolved().concurrency ?? 1, allowExcessMessages: false },
       }),
     );
     const chains = subscriptions.map((s, index) =>
@@ -267,13 +276,13 @@ export class GooglePubSubBroker extends Broker<GooglePubSubClient> {
   }
 
   private _isOrdered(): boolean {
-    return this._options.ordering ?? true;
+    return this.resolved().ordering ?? true;
   }
 
   private _ready(): PubSub {
     if (this._client === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.gcp.not-connected',
+        'leyyo.broker.not-open',
         'The Pub/Sub client exists once the broker is connected',
         { broker: this.name },
       );

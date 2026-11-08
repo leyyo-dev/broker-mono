@@ -1,11 +1,35 @@
-import { Config, Field } from '@leyyo/core';
+import { Config, Field, Secret } from '@leyyo/core';
+import type { BrokerOptions } from '@leyyo/broker';
+
+/** The FQN of `BrokerRabbitmqConfig`, its token in `.configure(...)`. */
+export const BROKER_RABBITMQ_CONFIG = 'leyyo.broker.rabbitmq.BrokerRabbitmqConfig';
+
+/** The options of a RabbitMQ broker. TLS and the timeouts of the connection go to `.native(...)`. */
+export interface BrokerRabbitmqOptions extends BrokerOptions {
+  /** The AMQP address, e.g. `amqp://user:password@localhost:5672`. */
+  readonly url: string;
+  /**
+   * Messages a consumer handles at once; 1 when missing, which keeps the order of a queue. More is
+   * faster, but messages of one key may then be handled out of order.
+   */
+  readonly concurrency?: number | undefined;
+}
 
 /**
- * Settings of the RabbitMQ connection (`RABBITMQ_*`). The address may also be given in code through
- * `.rabbitmq({ url })`; a second connection reads its own section (`forkConfig`).
+ * The config of a RabbitMQ broker, `BROKER_RABBITMQ_*`, read only when a broker uses it
+ * (`.configure(BROKER_RABBITMQ_CONFIG)`). rabbitmq-client reads no environment variable of its own,
+ * and the address is a secret (it holds a password), so there are no aliases.
  */
-@Config('leyyo.broker.rabbitmq.RabbitMqConfig', { prefix: 'RABBITMQ' })
-export class RabbitMqConfig {
-  /** The AMQP address, e.g. `amqp://user:password@localhost:5672` (`RABBITMQ_URL`). */
-  @Field('text | undefined') url: string | undefined;
+@Config(BROKER_RABBITMQ_CONFIG, { prefix: 'BROKER_RABBITMQ', onDemand: true })
+export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
+  /** `BROKER_RABBITMQ_URL`: `amqp://user:password@localhost:5672`. */
+  @Field('text') @Secret() url!: string;
+  /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
+  @Field('integer | undefined') concurrency: number | undefined;
+  /** `BROKER_RABBITMQ_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `BROKER_RABBITMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
+  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
 }

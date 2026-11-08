@@ -1,7 +1,8 @@
 import {
-  Broker,
+  BrokerBase,
   BrokerSetup,
-  type BrokerSetupOptions,
+  type BrokerOptions,
+  type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -14,26 +15,37 @@ interface Group {
   isStopped: boolean;
 }
 
-/** What `MemoryBroker` keeps: the messages of each topic. */
+/** What `BrokerMemory` keeps: the messages of each topic. */
 export type MemoryTopics = Map<string, WireMessage[]>;
+
+/** The options of a memory broker: only how consumers retry. */
+export type BrokerMemoryOptions = BrokerOptions;
 
 /**
  * A broker in the process's memory, for tests of code that publishes or consumes:
- * `MemoryBroker.create().attach()`. Each group gets every message once, in order; a message whose
- * handling fails comes again to the same group.
+ * `BrokerMemory.create().configure({}).attach()`. Each group gets every message once, in order; a
+ * message whose handling fails comes again to the same group. It has no config:
+ * `.configure(...)` takes only options.
  */
-export class MemoryBroker extends Broker<MemoryTopics> {
+export class BrokerMemory extends BrokerBase<MemoryTopics> {
   private readonly _topics: MemoryTopics = new Map();
   private readonly _groups = new Map<string, Group>();
   private _isConnected = false;
 
   /** The setup of a memory broker. */
-  static create(name?: string): BrokerSetup<MemoryBroker> {
-    return new BrokerSetup<MemoryBroker>(name, (o, n) => new MemoryBroker(n, o));
+  static create(name?: string): BrokerSetup<BrokerMemory, BrokerMemoryOptions> {
+    return new BrokerSetup<BrokerMemory, BrokerMemoryOptions>(
+      name,
+      (settings, n) => new BrokerMemory(n, settings),
+      undefined,
+    );
   }
 
-  protected constructor(name: string | undefined, options: Readonly<BrokerSetupOptions> = {}) {
-    super('memory', name, options.broker);
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerMemoryOptions, BrokerMemoryOptions>,
+  ) {
+    super('memory', name, settings);
   }
 
   /** The messages of each topic. */

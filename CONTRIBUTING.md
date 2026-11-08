@@ -22,9 +22,12 @@ The code rules of leyyo/common-mono's `CONTRIBUTING.md` apply here as they are: 
 every export, `.ts` extensions in relative imports, `import type`, full strictness, no `any`,
 standard TC39 decorators, `@leyyo/core` imported first.
 
-- Brokers are not providers (`prv.6.1`): a driver extends `Broker` and its setup `BrokerSetup`;
-  `.attach()` adds the broker to the pool (`brokers.get(name)`), and `BrokerHost` opens and closes
-  them with the lifecycle.
+- Brokers are data sources (the leyyo `dsr` rule), not providers (`prv.6.1`): a driver
+  `Broker{Driver}` extends `BrokerBase` and its setup `BrokerSetup` (`.configure(...)`,
+  `.native(...)`, `.attach()`); its config `Broker{Driver}Config` (`BROKER_{DRIVER}_*`) is
+  on demand. `.attach()` adds the broker to the pool (`brokers.get(name)`, `main` by default), and
+  `BrokerHost` opens and closes them with the lifecycle.
+- No package reads environment variables itself; a broker reads its config section at bootstrap.
 - The correlation id travels in `correlation-id` (`correlation.toEvent` / `fromEvent` of
   `@leyyo/core`), the context fields marked `propagate` in the W3C `baggage` header
   (`propagation`); the broker writes both and sets them again in the listener's context.
@@ -38,7 +41,16 @@ standard TC39 decorators, `@leyyo/core` imported first.
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
 - Every driver runs the shared suite of `@leyyo/broker/testing` (`brokerSuite`) against a real
-  cluster when `KAFKA_BROKERS` is set; it uses topics and groups of its own and deletes them, and is skipped otherwise.
+  server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
+  them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.
+  | Variable                         | Local container                                               |
+  | -------------------------------- | ------------------------------------------------------------- |
+  | `BROKER_KAFKA_BROKERS`           | `my-kafka-test` (`localhost:9095`)                            |
+  | `BROKER_RABBITMQ_URL`            | `my-rabbitmq`                                                 |
+  | `BROKER_NATS_SERVERS`            | `my-nats` (`127.0.0.1:14222`)                                 |
+  | `BROKER_AWS_ENDPOINT`            | `my-localstack`, with `BROKER_AWS_REGION`                     |
+  | `BROKER_GCP_EMULATOR_HOST`       | `my-pubsub-emulator`                                          |
+  | `BROKER_AZURE_CONNECTION_STRING` | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
 
 ## Before committing
 

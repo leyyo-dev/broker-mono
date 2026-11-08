@@ -1,13 +1,13 @@
 import { describe } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
-import { AwsSnsBroker, sns, sqs } from '@leyyo/broker-aws';
+import { BrokerAws, sns, sqs } from '@leyyo/broker-aws';
 
-// Runs against LocalStack (or another AWS endpoint) when AWS_ENDPOINT_URL is set, e.g.
+// Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.
 // `http://localhost:4566`; skipped otherwise. Every run uses topics and queues of its own and
 // deletes them at the end.
-const endpoint = process.env['AWS_ENDPOINT_URL'];
+const endpoint = process.env['BROKER_AWS_ENDPOINT'];
 const config = {
-  region: process.env['AWS_REGION'] ?? 'us-east-1',
+  region: process.env['BROKER_AWS_REGION'] ?? 'us-east-1',
   ...(endpoint === undefined ? {} : { endpoint }),
   credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
 };
@@ -18,7 +18,13 @@ describe.skipIf(endpoint === undefined)(
     brokerSuite(
       2,
       async (prefix) => {
-        const broker = AwsSnsBroker.create(prefix).aws(config).attach();
+        const broker = BrokerAws.create(prefix)
+          .configure({ region: config.region, endpoint: endpoint ?? '' })
+          .native({
+            sns: { credentials: config.credentials },
+            sqs: { credentials: config.credentials },
+          })
+          .attach();
         await broker.connect();
         return {
           broker,
@@ -27,7 +33,7 @@ describe.skipIf(endpoint === undefined)(
             const snsClient = new sns.SNSClient(config);
             const sqsClient = new sqs.SQSClient(config);
             const queues = [...groups, ...topics.filter((t) => t.endsWith('.dlq'))];
-            for (const name of new Set(queues.map((q) => AwsSnsBroker.queueNameOf(q)))) {
+            for (const name of new Set(queues.map((q) => BrokerAws.queueNameOf(q)))) {
               const found = await sqsClient
                 .send(new sqs.GetQueueUrlCommand({ QueueName: name }))
                 .catch(() => undefined);
@@ -36,7 +42,7 @@ describe.skipIf(endpoint === undefined)(
               }
             }
             const { Topics = [] } = await snsClient.send(new sns.ListTopicsCommand({}));
-            const ours = new Set(topics.map((t) => AwsSnsBroker.topicNameOf(t)));
+            const ours = new Set(topics.map((t) => BrokerAws.topicNameOf(t)));
             for (const { TopicArn } of Topics) {
               if (ours.has(TopicArn?.split(':').pop() ?? '')) {
                 await snsClient.send(new sns.DeleteTopicCommand({ TopicArn }));

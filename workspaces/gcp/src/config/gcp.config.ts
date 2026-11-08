@@ -1,0 +1,47 @@
+import { Alias, Config, Field } from '@leyyo/core';
+import type { BrokerOptions } from '@leyyo/broker';
+
+/** The FQN of `BrokerGcpConfig`, its token in `.configure(...)`. */
+export const BROKER_GCP_CONFIG = 'leyyo.broker.gcp.BrokerGcpConfig';
+
+/**
+ * The options of a Google Cloud Pub/Sub broker. Credentials come from Application Default
+ * Credentials or from `.native({ credentials })`.
+ */
+export interface BrokerGcpOptions extends BrokerOptions {
+  /** The Google Cloud project; from the credentials when missing. */
+  readonly projectId?: string | undefined;
+  /** `host:port` of the Pub/Sub emulator, for local runs. */
+  readonly emulatorHost?: string | undefined;
+  /** Messages a consumer handles at once; 1 when missing, one after the other. */
+  readonly concurrency?: number | undefined;
+  /**
+   * Ordered delivery: a message's key is its ordering key (the topic without a key), so messages of
+   * one key keep their order, as the broker promises; true when missing. `false` gives more
+   * throughput, no order.
+   */
+  readonly ordering?: boolean | undefined;
+}
+
+/**
+ * The config of a Google Cloud Pub/Sub broker, `BROKER_GCP_*`, read only when a broker uses it
+ * (`.configure(BROKER_GCP_CONFIG)`). The client's own variables are aliases:
+ * `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST`.
+ */
+@Config(BROKER_GCP_CONFIG, { prefix: 'BROKER_GCP', onDemand: true })
+export class BrokerGcpConfig implements BrokerGcpOptions {
+  /** `BROKER_GCP_PROJECT_ID`, or `GOOGLE_CLOUD_PROJECT`. */
+  @Field('text | undefined') @Alias('GOOGLE_CLOUD_PROJECT') projectId: string | undefined;
+  /** `BROKER_GCP_EMULATOR_HOST`, or `PUBSUB_EMULATOR_HOST`. */
+  @Field('text | undefined') @Alias('PUBSUB_EMULATOR_HOST') emulatorHost: string | undefined;
+  /** `BROKER_GCP_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
+  @Field('integer | undefined') concurrency: number | undefined;
+  /** `BROKER_GCP_ORDERING`: messages of one key keep their order; true when missing. */
+  @Field('boolean | undefined') ordering: boolean | undefined;
+  /** `BROKER_GCP_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `BROKER_GCP_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `BROKER_GCP_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
+  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+}

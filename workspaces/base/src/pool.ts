@@ -1,5 +1,5 @@
 import { DeveloperError, stereotypes } from '@leyyo/core';
-import type { Broker } from './broker.ts';
+import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -17,24 +17,24 @@ if (!stereotypes.has('broker')) {
 /** The brokers of the process, by name. */
 export interface BrokerPool {
   /**
-   * The broker of the name (`default` when none is given).
+   * The broker of the name (`main` when none is given).
    * @throws {DeveloperError} `leyyo.broker.not-found` when there is none.
    */
-  get(name?: string): Broker;
+  get(name?: string): BrokerBase;
   /** The broker of the name, or `undefined`. */
-  find(name?: string): Broker | undefined;
+  find(name?: string): BrokerBase | undefined;
   /** Every broker, in the order they were attached. */
-  list(): Broker[];
+  list(): BrokerBase[];
   /** Only for tests: forgets every broker and setup without closing them. */
   $testReset(): void;
 }
 
 /** The pool with the methods the package uses itself; not exported from the package. */
 export class BrokerPoolImpl implements BrokerPool {
-  private readonly _brokers = new Map<string, Broker>();
+  private readonly _brokers = new Map<string, BrokerBase>();
   private readonly _pending = new Set<object>();
 
-  get(name = 'default'): Broker {
+  get(name = BROKER_DEFAULT_NAME): BrokerBase {
     const found = this._brokers.get(name);
     if (found === undefined) {
       throw new DeveloperError('leyyo.broker.not-found', 'No broker of this name', {
@@ -44,11 +44,11 @@ export class BrokerPoolImpl implements BrokerPool {
     return found;
   }
 
-  find(name = 'default'): Broker | undefined {
+  find(name = BROKER_DEFAULT_NAME): BrokerBase | undefined {
     return this._brokers.get(name);
   }
 
-  list(): Broker[] {
+  list(): BrokerBase[] {
     return [...this._brokers.values()];
   }
 
@@ -62,11 +62,16 @@ export class BrokerPoolImpl implements BrokerPool {
     this._pending.add(setup);
   }
 
+  /** Forgets a setup that was built outside the pool (`BrokerSetup.$leyyo.build()`). */
+  untrack(setup: object): void {
+    this._pending.delete(setup);
+  }
+
   /**
    * Adds an attached broker.
    * @throws {DeveloperError} `leyyo.broker.duplicate-name`.
    */
-  add(setup: object, broker: Broker): void {
+  add(setup: object, broker: BrokerBase): void {
     this._pending.delete(setup);
     if (this._brokers.has(broker.name)) {
       throw new DeveloperError(

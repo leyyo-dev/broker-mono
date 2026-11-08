@@ -1,11 +1,43 @@
 import { Config, Field } from '@leyyo/core';
+import type { BrokerOptions } from '@leyyo/broker';
+
+/** The FQN of `BrokerKafkaConfig`, its token in `.configure(...)`. */
+export const BROKER_KAFKA_CONFIG = 'leyyo.broker.kafka.BrokerKafkaConfig';
 
 /**
- * Settings of the Kafka connection (`KAFKA_*`). The brokers may also be given in code through
- * `.kafka({ brokers })`; a second connection reads its own section (`forkConfig`).
+ * The options of a Kafka broker. SASL, TLS objects and the timeouts of the client go to
+ * `.native(...)`.
  */
-@Config('leyyo.broker.kafka.KafkaConfig', { prefix: 'KAFKA' })
-export class KafkaConfig {
-  /** `host:port` of the brokers, separated by `;` (`KAFKA_BROKERS`). */
-  @Field('List<text> | undefined') brokers: string[] | undefined;
+export interface BrokerKafkaOptions extends BrokerOptions {
+  /** `host:port` of the brokers. */
+  readonly brokers: readonly string[];
+  /** The client id; the service name when missing. */
+  readonly clientId?: string | undefined;
+  /** TLS with the system's certificates; off when missing. */
+  readonly ssl?: boolean | undefined;
+  /** Partitions of a topic the broker creates; 3 when missing. */
+  readonly partitions?: number | undefined;
+}
+
+/**
+ * The config of a Kafka broker, `BROKER_KAFKA_*`, read only when a broker uses it
+ * (`.configure(BROKER_KAFKA_CONFIG)`). The Confluent client reads no environment variable of its
+ * own, so there are no aliases.
+ */
+@Config(BROKER_KAFKA_CONFIG, { prefix: 'BROKER_KAFKA', onDemand: true })
+export class BrokerKafkaConfig implements BrokerKafkaOptions {
+  /** `BROKER_KAFKA_BROKERS`: `host:port` of the brokers, separated by `;`. */
+  @Field('List<text>') brokers!: string[];
+  /** `BROKER_KAFKA_CLIENT_ID`: the client id; the service name when missing. */
+  @Field('text | undefined') clientId: string | undefined;
+  /** `BROKER_KAFKA_SSL`: TLS with the system's certificates. */
+  @Field('boolean | undefined') ssl: boolean | undefined;
+  /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
+  @Field('integer | undefined') partitions: number | undefined;
+  /** `BROKER_KAFKA_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
+  @Field('integer | undefined') retries: number | undefined;
+  /** `BROKER_KAFKA_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
+  @Field('integer | undefined') retryDelayMs: number | undefined;
+  /** `BROKER_KAFKA_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
+  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
 }

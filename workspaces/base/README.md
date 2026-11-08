@@ -28,9 +28,9 @@ creates a named broker; this package gives every broker the same API.
 
 ```ts
 import { brokers } from '@leyyo/broker';
-import { KafkaBroker } from '@leyyo/broker-kafka';
+import { BROKER_KAFKA_CONFIG, BrokerKafka } from '@leyyo/broker-kafka';
 
-KafkaBroker.create('main').attach(); // KAFKA_BROKERS, read when it connects at bootstrap
+BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach(); // BROKER_KAFKA_*, read at bootstrap
 
 const main = brokers.get('main');
 await main.publish('orders.order-created', { key: order.id, data: order, dataVersion: 2 });
@@ -55,7 +55,33 @@ await main.subscribe({
 - Every message runs in an `event` context with the `messaging` fields of `@leyyo/core`: `system`
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
   `attempt`. A driver adds only what it alone has (`kafkaCall` of `@leyyo/broker-kafka`).
-- `@leyyo/broker/testing` has `MemoryBroker` and `brokerSuite`, the tests every driver passes.
+- `@leyyo/broker/testing` has `BrokerMemory` (`BrokerMemory.create().configure({}).attach()`) and
+  `brokerSuite`, the tests every driver passes.
+
+## Drivers
+
+Every driver is `Broker{Driver}` (`BrokerKafka`, `BrokerRabbitmq`, `BrokerNats`, `BrokerAws`,
+`BrokerGcp`, `BrokerAzure`) and extends `BrokerBase`; its setup takes one `.configure(...)`, an
+optional `.native(...)` and `.attach()`:
+
+```ts
+BrokerKafka.create()
+  .configure({ brokers: ['localhost:9092'], retries: 5 })
+  .attach(); // options
+BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach(); // BROKER_KAFKA_*
+BrokerKafka.create('events').configure(BrokerKafkaConfig).attach(); // BROKER_KAFKA_EVENTS_*
+BrokerKafka.create()
+  .configure(() => BrokerKafkaConfig)
+  .native({ sasl })
+  .attach();
+```
+
+- The name is `main` without one; another name reads its own keys, `BROKER_{DRIVER}_{NAME}_*`.
+- A config is read at bootstrap, after the config is loaded, and only when a broker uses it.
+- `retries`, `retryDelayMs` and `retryMaxDelayMs` are options of every driver
+  (`BROKER_{DRIVER}_RETRIES`, ...).
+- `.native(...)` takes the library's own options (TLS objects, credentials, timeouts); the options
+  win over them where both set a value.
 
 ## Listeners and producers
 
@@ -82,7 +108,7 @@ export class OrderListener {
   }
 }
 
-@Producer() // broker: `default`, or `@Producer({ broker: 'main' })`
+@Producer() // broker: `main`, or `@Producer({ broker: 'events' })`
 export class OrderProducer {
   @Publish('orders.order-created', { dataVersion: 2 })
   @Input(OrderCreatedDto)
@@ -117,3 +143,46 @@ non-critical health check, `broker-<name>` (`Broker.ping`: whether the connectio
 
 `result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed).
 The duration covers the retries. Without `@leyyo/app-infra` nothing is measured.
+
+<!-- lists:start -->
+
+## Environment variables
+
+None: the package reads no environment variable.
+
+## Errors
+
+The error classes the package defines.
+
+| Error                    | Extends                   | Message                                   |
+| ------------------------ | ------------------------- | ----------------------------------------- |
+| `BrokerUnavailableError` | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}}) |
+
+## Developer error codes
+
+The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
+
+| Code                                | Message                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------- |
+| `leyyo.broker.attached`             | This broker setup is already attached; create a new one                           |
+| `leyyo.broker.duplicate-name`       | A broker of this name is already attached                                         |
+| `leyyo.broker.duplicate-topic`      | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
+| `leyyo.broker.invalid-data-version` | A data version is a positive integer                                              |
+| `leyyo.broker.invalid-name`         | A broker name is kebab-case                                                       |
+| `leyyo.broker.invalid-options`      | ${option} is a non-negative integer                                               |
+| `leyyo.broker.invalid-purpose`      | A purpose is kebab-case                                                           |
+| `leyyo.broker.invalid-topic`        | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq |
+| `leyyo.broker.missing-options`      | A broker setup needs .configure(...) before .attach()                             |
+| `leyyo.broker.no-publish`           | @Producer ${cls.name} has no @Publish methods                                     |
+| `leyyo.broker.no-topics`            | @OnEvent takes at least one topic                                                 |
+| `leyyo.broker.not-a-producer`       | A @Publish method runs only in a @Producer class                                  |
+| `leyyo.broker.not-attached`         | A broker setup was created but never attached                                     |
+| `leyyo.broker.not-found`            | No broker of this name                                                            |
+| `leyyo.broker.repeated-option`      | .${method}() can be called once on a broker setup                                 |
+| `leyyo.broker.reserved-header`      | The broker writes this header                                                     |
+
+## Literals
+
+The package defines no literals.
+
+<!-- lists:end -->

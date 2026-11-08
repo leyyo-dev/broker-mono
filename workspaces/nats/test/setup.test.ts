@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { asl, config, DeveloperError, stereotypes } from '@leyyo/core';
+import { asl, config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { NatsBroker, natsCall } from '@leyyo/broker-nats';
+import { BROKER_NATS_CONFIG, BrokerNats, natsCall } from '@leyyo/broker-nats';
 
 afterEach(() => {
   brokers.$testReset();
@@ -10,31 +10,31 @@ afterEach(() => {
 
 describe('[3.1] setup without a server', () => {
   it('[3.1.1] the connection does not exist before connecting', () => {
-    const broker = NatsBroker.create('early').attach();
+    const broker = BrokerNats.create('early')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
     expect(broker.isConnected).toBe(false);
-    expect(() => broker.native).toThrow(DeveloperError);
+    expect(() => broker.native).toThrow(
+      expect.objectContaining({ code: 'leyyo.broker.not-open' }) as DeveloperError,
+    );
   });
 
-  it('[3.1.2] connecting without servers is a developer error', async () => {
+  it('[3.1.2] connecting without the servers of the config fails on the config', async () => {
     config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
-    const error = await NatsBroker.create('none')
-      .attach()
-      .connect()
-      .then(
-        () => undefined,
-        (e: unknown) => e,
-      );
-    expect((error as DeveloperError).code).toBe('leyyo.broker.nats.missing-servers');
+    const broker = BrokerNats.create('none').configure(BROKER_NATS_CONFIG).attach();
+    await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });
 
   it('[3.1.3] a stream is named after its topic, without dots', () => {
-    expect(NatsBroker.streamOf('orders.order-created.dlq')).toBe('orders_order-created_dlq');
+    expect(BrokerNats.streamOf('orders.order-created.dlq')).toBe('orders_order-created_dlq');
   });
 });
 
 describe('[3.2] stereotype', () => {
   it('[3.2.1] an attached NATS broker is a `broker:nats`', () => {
-    const broker = NatsBroker.create('typed').attach();
+    const broker = BrokerNats.create('typed')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
     expect(stereotypes.of(broker)?.kind).toBe('broker');
     expect(stereotypes.of(broker)?.sub).toBe('nats');
   });
@@ -55,6 +55,32 @@ describe('[3.3] call fields', () => {
         natsCall.setAll({ stream: 's', sequence: 1 });
       }).toThrow(DeveloperError);
       return Promise.resolve();
+    });
+  });
+});
+
+describe('[3.4] config', () => {
+  it('[3.4.1] the main broker reads BROKER_NATS_*, another name its own keys', () => {
+    process.env['BROKER_NATS_SERVERS'] = 'a:1;b:2';
+    process.env['BROKER_NATS_EVENTS_SERVERS'] = 'c:3';
+    process.env['BROKER_NATS_EVENTS_ACK_WAIT_MS'] = '5000';
+    try {
+      const main = BrokerNats.create().configure(BROKER_NATS_CONFIG).attach();
+      const events = BrokerNats.create('events').configure(BROKER_NATS_CONFIG).attach();
+      config.load({ sources: [envSource()] });
+      expect(main.$leyyo.options().servers).toEqual(['a:1', 'b:2']);
+      expect(events.$leyyo.options()).toMatchObject({ servers: ['c:3'], ackWaitMs: 5000 });
+    } finally {
+      delete process.env['BROKER_NATS_SERVERS'];
+      delete process.env['BROKER_NATS_EVENTS_SERVERS'];
+      delete process.env['BROKER_NATS_EVENTS_ACK_WAIT_MS'];
+    }
+  });
+
+  it('[3.4.2] an empty list of servers is a developer error', async () => {
+    const broker = BrokerNats.create('empty').configure({ servers: [] }).attach();
+    await expect(broker.connect()).rejects.toMatchObject({
+      code: 'leyyo.broker.nats.missing-servers',
     });
   });
 });

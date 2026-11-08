@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
-import { KafkaBroker, kafkaCall } from '@leyyo/broker-kafka';
+import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 
-// Runs against a real cluster when KAFKA_BROKERS is set (e.g. `localhost:9094` of the local docker
+// Runs against a real cluster when BROKER_KAFKA_BROKERS is set (e.g. `localhost:9094` of the local docker
 // Kafka); skipped otherwise. Every run uses topics of its own and deletes them at the end.
-const brokers = process.env['KAFKA_BROKERS'];
+const brokers = process.env['BROKER_KAFKA_BROKERS'];
 
 describe.skipIf(brokers === undefined)(
   '[2] kafka',
@@ -12,8 +12,8 @@ describe.skipIf(brokers === undefined)(
     brokerSuite(
       2,
       async (prefix) => {
-        const broker = KafkaBroker.create(prefix)
-          .kafka({ brokers: (brokers ?? '').split(';'), partitions: 1 })
+        const broker = BrokerKafka.create(prefix)
+          .configure({ brokers: (brokers ?? '').split(';'), partitions: 1 })
           .attach();
         await broker.connect();
         const kafka = broker.native;
@@ -41,8 +41,8 @@ describe.skipIf(brokers === undefined)(
       it('[2.4.1] a received message has its partition and offset in the context', async () => {
         const prefix = `f${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
-        const broker = KafkaBroker.create(prefix)
-          .kafka({ brokers: (brokers ?? '').split(';'), partitions: 1 })
+        const broker = BrokerKafka.create(prefix)
+          .configure({ brokers: (brokers ?? '').split(';'), partitions: 1 })
           .attach();
         await broker.connect();
         const seen: { partition: number | undefined; offset: string | undefined }[] = [];

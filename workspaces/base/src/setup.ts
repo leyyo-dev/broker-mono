@@ -1,73 +1,150 @@
-import { attachGuard, DeveloperError } from '@leyyo/core';
-import type { Broker, BrokerOptions } from './broker.ts';
+import {
+  attachGuard,
+  DeveloperError,
+  sourceSettings,
+  type ConfigClass,
+  type ConfigRef,
+} from '@leyyo/core';
+import { BROKER_DEFAULT_NAME, type BrokerBase, type BrokerSettings } from './base.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
 
 // The pool with the methods the package uses itself.
 const brokerPool = brokers as BrokerPoolImpl;
 
-/** Options a broker setup collects, by setup method. */
-export interface BrokerSetupOptions {
-  readonly broker?: BrokerOptions;
-}
-
-/** Creates the broker from the collected options; a driver passes a closure over its constructor. */
-export type BrokerFactory<C extends Broker, O extends BrokerSetupOptions> = (
-  options: Readonly<Partial<O>>,
-  name: string | undefined,
-) => C;
+/** Creates a broker from where its settings come from, its name and `.native(...)`. */
+export type BrokerFactory<D extends BrokerBase, O extends object, C extends object, L> = (
+  settings: BrokerSettings<O, C>,
+  name: string,
+  native: L | undefined,
+) => D;
 
 /**
- * The setup of a broker: `.broker(...)`, the driver's own method, `.attach()`. Each
- * method is called at most once; a setup is attached once, and one never attached stops the start.
+ * What only the packages of leyyo use of a setup (`nam.1.6`).
+ * @internal
  */
-export class BrokerSetup<C extends Broker, O extends BrokerSetupOptions = BrokerSetupOptions> {
-  private readonly _name: string | undefined;
-  private readonly _create: BrokerFactory<C, O>;
-  private readonly _options: Partial<O> = {};
-  private _isUsed = false;
+export interface BrokerSetupLeyyo<D extends BrokerBase> {
+  /**
+   * Creates the broker without adding it to the pool, for a package that owns it: no
+   * `attachGuard`, no name in `brokers`; the package opens and closes it.
+   * @throws {DeveloperError} `leyyo.broker.missing-options`, `leyyo.broker.no-config`,
+   * `leyyo.broker.attached`.
+   */
+  build(): D;
+}
 
-  /** Takes the name given to `create` and how the broker is made. */
-  constructor(name: string | undefined, create: BrokerFactory<C, O>) {
-    this._name = name;
+/**
+ * The setup of a broker: `.configure(...)` (required), `.native(...)` (optional), `.attach()`.
+ * Each method is called at most once; a setup is attached once, and one never attached stops the
+ * start. `L` is the type of the library's own options.
+ */
+export class BrokerSetup<D extends BrokerBase, O extends object, C extends object = O, L = never> {
+  private readonly _name: string;
+  private readonly _create: BrokerFactory<D, O, C, L>;
+  private readonly _own: ConfigClass<C> | undefined;
+  private _given: { readonly value: O | ConfigRef<C> } | undefined;
+  private _native: { readonly value: L } | undefined;
+  private _isUsed = false;
+  private _leyyo: BrokerSetupLeyyo<D> | undefined;
+
+  /**
+   * Takes the name given to `create`, how the broker is made and the driver's own config class
+   * (none for a driver without one).
+   */
+  constructor(
+    name: string | undefined,
+    create: BrokerFactory<D, O, C, L>,
+    own: ConfigClass<C> | undefined,
+  ) {
+    this._name = name ?? BROKER_DEFAULT_NAME;
     this._create = create;
+    this._own = own;
     brokerPool.track(this);
   }
 
-  /** The Leyyo options every broker takes. */
-  broker(options: BrokerOptions): this {
-    return this.set('broker', options);
+  /**
+   * The settings of the broker: its options (`{ brokers, retries }`), or its config, read at
+   * bootstrap from the environment and the config files: the FQN token (`BROKER_KAFKA_CONFIG`), the
+   * config class, or an arrow returning it. A broker named other than `main` reads
+   * `<PREFIX>_<NAME>_*` (`BROKER_KAFKA_EVENTS_BROKERS`).
+   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   */
+  configure(value: O | ConfigRef<C>): this {
+    this._assertOpen();
+    this._assertOnce(this._given, 'configure');
+    this._given = { value };
+    return this;
+  }
+
+  /**
+   * The library's own options, which no environment variable carries (TLS objects, credentials,
+   * timeouts of the client). Leyyo's own settings win over them; the driver says which.
+   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   */
+  native(options: L): this {
+    this._assertOpen();
+    this._assertOnce(this._native, 'native');
+    this._native = { value: options };
+    return this;
   }
 
   /**
    * Creates the broker and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
-   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.broker.attached`, `leyyo.broker.duplicate-name` and the checks
-   * of the broker.
+   * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.broker.missing-options` without
+   * `.configure(...)`, `leyyo.broker.no-config`, `leyyo.broker.attached`,
+   * `leyyo.broker.duplicate-name` and the checks of the broker.
    */
-  attach(): C {
+  attach(): D {
     this._assertOpen();
-    attachGuard.check({ kind: 'broker', name: this._name ?? 'default', owner: '@leyyo/broker' });
-    this._isUsed = true;
-    const broker = this._create(this._options, this._name);
+    attachGuard.check({ kind: 'broker', name: this._name, owner: '@leyyo/broker' });
+    const broker = this._build();
     brokerPool.add(this, broker);
     return broker;
   }
 
   /**
-   * Stores the options of one setup method.
-   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   * The view of the setup for the packages of leyyo.
+   * @internal
    */
-  protected set<K extends keyof O>(key: K, value: O[K]): this {
-    this._assertOpen();
-    if (Object.hasOwn(this._options, key)) {
+  get $leyyo(): BrokerSetupLeyyo<D> {
+    this._leyyo ??= {
+      build: () => {
+        this._assertOpen();
+        const broker = this._build();
+        brokerPool.untrack(this);
+        return broker;
+      },
+    };
+    return this._leyyo;
+  }
+
+  /** Creates the broker from what the setup was given. */
+  private _build(): D {
+    if (this._given === undefined) {
       throw new DeveloperError(
-        'leyyo.broker.repeated-option',
-        `.${String(key)}() can be called once on a broker setup`,
-        { method: String(key) },
+        'leyyo.broker.missing-options',
+        'A broker setup needs .configure(...) before .attach()',
+        { name: this._name, method: 'configure' },
       );
     }
-    this._options[key] = value;
-    return this;
+    this._isUsed = true;
+    const settings = sourceSettings.of(
+      this._given.value,
+      this._own,
+      { area: 'broker', name: this._name },
+      BROKER_DEFAULT_NAME,
+    );
+    return this._create(settings, this._name, this._native?.value);
+  }
+
+  private _assertOnce(value: unknown, method: string): void {
+    if (value !== undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.repeated-option',
+        `.${method}() can be called once on a broker setup`,
+        { method },
+      );
+    }
   }
 
   private _assertOpen(): void {

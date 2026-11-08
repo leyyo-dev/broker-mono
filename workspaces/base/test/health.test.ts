@@ -3,7 +3,7 @@ import { config } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import { BrokerHost, brokers } from '@leyyo/broker';
-import { MemoryBroker } from '@leyyo/broker/testing';
+import { BrokerMemory } from '@leyyo/broker/testing';
 
 afterEach(() => {
   brokers.$testReset();
@@ -14,7 +14,7 @@ afterEach(() => {
 describe('[7.1] health checks', () => {
   it('[7.1.1] every broker gets a non-critical check once @leyyo/app-infra is loaded', async () => {
     config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
-    const main = MemoryBroker.create('main').attach();
+    const main = BrokerMemory.create('main').configure({}).attach();
     const host = new BrokerHost();
     await host.connect();
     expect((await health.check()).components['broker-main']).toMatchObject({

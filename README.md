@@ -48,7 +48,7 @@ fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
 | -------------------------- | ---------------------------------------------------------------------- |
 | `npm run check`            | typecheck, lint, format check, knip and the tests                      |
 | `npm run build`            | builds every workspace into its `dist/`                                |
-| `npm test`                 | runs the tests; the Kafka suite runs only when `KAFKA_BROKERS` is set  |
+| `npm test`                 | runs the tests; a driver's suite runs only when its server key is set  |
 | `npm run fix`              | formats and fixes lint problems                                        |
 | `leyyo commit "<message>"` | commits everything, raising the version of every workspace when needed |
 | `leyyo publish`            | pushes, tests, builds and publishes every workspace the registry lacks |

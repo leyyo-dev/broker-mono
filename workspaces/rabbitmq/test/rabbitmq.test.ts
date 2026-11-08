@@ -1,11 +1,11 @@
 import { describe } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
-import { RabbitMqBroker } from '@leyyo/broker-rabbitmq';
+import { BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
 import { Connection } from 'rabbitmq-client';
 
-// Runs against a real server when RABBITMQ_URL is set (e.g. `amqp://guest:guest@localhost:5672`);
+// Runs against a real server when BROKER_RABBITMQ_URL is set (e.g. `amqp://guest:guest@localhost:5672`);
 // skipped otherwise. Every run uses exchanges and queues of its own and deletes them at the end.
-const url = process.env['RABBITMQ_URL'];
+const url = process.env['BROKER_RABBITMQ_URL'];
 
 describe.skipIf(url === undefined)(
   '[2] rabbitmq',
@@ -13,8 +13,8 @@ describe.skipIf(url === undefined)(
     brokerSuite(
       2,
       async (prefix) => {
-        const broker = RabbitMqBroker.create(prefix)
-          .rabbitmq({ url: url ?? '' })
+        const broker = BrokerRabbitmq.create(prefix)
+          .configure({ url: url ?? '' })
           .attach();
         await broker.connect();
         return {
