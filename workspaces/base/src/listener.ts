@@ -68,7 +68,10 @@ const onEventDef = builtin('leyyo.broker.OnEvent', () =>
     context: 'event',
     validate: (topics) => {
       if (topics.length === 0) {
-        throw new DeveloperError('leyyo.broker.no-topics', '@OnEvent takes at least one topic');
+        throw new DeveloperError('leyyo.broker.no-topics', '@OnEvent takes at least one topic', {
+          hint: 'An @OnEvent method is subscribed to the topics it names; without one it would never run.',
+          fix: "Name the topics it handles: @OnEvent('orders.order-created'), or @OnEvent('orders.order-created', 'orders.order-updated').",
+        });
       }
     },
   }),
@@ -157,7 +160,12 @@ class ListenerPoolImpl implements ListenerPool {
           throw new DeveloperError(
             'leyyo.broker.duplicate-topic',
             `${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}`,
-            { topic, targets: [other.member, member] },
+            {
+              topic,
+              targets: [other.member, member],
+              hint: 'A listener class has one consumer, so each of its topics goes to exactly one method.',
+              fix: `Keep ${topic} in one @OnEvent of ${cls.name}, or move one method to another @Listener class (it gets a consumer group of its own).`,
+            },
           );
         }
         plans.set(topic, plan);

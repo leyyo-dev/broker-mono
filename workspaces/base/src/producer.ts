@@ -65,7 +65,11 @@ const publishDef = builtin('leyyo.broker.Publish', () =>
         throw new DeveloperError(
           'leyyo.broker.invalid-data-version',
           'A data version is a positive integer',
-          { dataVersion },
+          {
+            dataVersion,
+            hint: 'The data version tells consumers which shape the payload has; it starts at 1 and grows with each breaking change.',
+            fix: "Give a whole number of 1 or more: @Publish('orders.order-created', { dataVersion: 2 }), or leave it out for 1.",
+          },
         );
       }
     },
@@ -114,7 +118,11 @@ export function published(...call: unknown[]): Promise<void> {
   throw new DeveloperError(
     'leyyo.broker.not-a-producer',
     'A @Publish method runs only in a @Producer class',
-    { args: call.length },
+    {
+      args: call.length,
+      hint: '@Producer replaces the body of every @Publish method; without it the placeholder body runs.',
+      fix: "Add @Producer() (or @Producer({ broker: 'events' })) to the class that has the @Publish methods.",
+    },
   );
 }
 
@@ -128,7 +136,11 @@ function install(cls: AnyClass, options: ProducerOptions): void {
     throw new DeveloperError(
       'leyyo.broker.no-publish',
       `@Producer ${cls.name} has no @Publish methods`,
-      { target: cls.name },
+      {
+        target: cls.name,
+        hint: 'A @Producer class publishes only through its @Publish methods; one without them publishes nothing.',
+        fix: `Add a method to ${cls.name}: @Publish('orders.order-created') created(data: OrderCreatedDto, options?: ProduceOptions) { return published(data, options); }, or remove @Producer.`,
+      },
     );
   }
   const inputDef = registry.find('leyyo.core.Input');

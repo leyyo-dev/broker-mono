@@ -162,7 +162,11 @@ export class BrokerAzure extends BrokerBase<
         throw new DeveloperError(
           'leyyo.broker.azure.missing-connection',
           'Give the Service Bus connection string, or a namespace with its credential',
-          { broker: this.name },
+          {
+            broker: this.name,
+            hint: 'The Service Bus client needs a connection string, or a namespace and a token credential, to reach the namespace.',
+            fix: `Set BROKER_AZURE_CONNECTION_STRING (BROKER_AZURE_<NAME>_CONNECTION_STRING for "${this.name}"), or .configure({ namespace: 'acme.servicebus.windows.net', credential: new DefaultAzureCredential() }).`,
+          },
         );
       }
       client = {
@@ -432,7 +436,11 @@ export class BrokerAzure extends BrokerBase<
       throw new DeveloperError(
         'leyyo.broker.not-open',
         'The Service Bus clients exist once the broker is connected',
-        { broker: this.name },
+        {
+          broker: this.name,
+          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
+          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+        },
       );
     }
     return this._client;

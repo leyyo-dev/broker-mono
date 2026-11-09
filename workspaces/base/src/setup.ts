@@ -154,7 +154,12 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       throw new DeveloperError(
         'leyyo.broker.missing-options',
         'A broker setup needs .configure(...) before .attach()',
-        { name: this._name, method: 'configure' },
+        {
+          name: this._name,
+          method: 'configure',
+          hint: 'A broker takes its options from code or its config section from .configure(...); without it there is nothing to connect with.',
+          fix: `Call .configure(...) on the "${this._name}" setup: give its options, e.g. .configure({ brokers: ['localhost:9092'] }), or its config, e.g. .configure(BROKER_KAFKA_CONFIG).`,
+        },
       );
     }
     this._isUsed = true;
@@ -176,7 +181,12 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       throw new DeveloperError(
         'leyyo.broker.repeated-option',
         `.${method}() can be called once on a broker setup`,
-        { method },
+        {
+          name: this._name,
+          method,
+          hint: 'Each setup method but .hook(...) sets one thing once; a second call would silently replace the first.',
+          fix: `Keep one .${method}(...) call on the "${this._name}" setup and merge what the calls gave into it.`,
+        },
       );
     }
   }
@@ -186,6 +196,11 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       throw new DeveloperError(
         'leyyo.broker.attached',
         'This broker setup is already attached; create a new one',
+        {
+          name: this._name,
+          hint: 'A setup builds its broker once, when it is attached; later calls on it would not reach the broker.',
+          fix: 'Call .configure(...), .native(...) and .hook(...) before .attach(), or leave .attach() out; for another broker create a new setup with its own name.',
+        },
       );
     }
   }

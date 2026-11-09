@@ -99,6 +99,8 @@ class BrokerHookTransportImpl implements HookTransport {
         broker: broker.name,
         option: 'timeoutMs',
         value: timeoutMs,
+        hint: 'timeoutMs is how long a request waits for its answer, in whole milliseconds; it must be above zero.',
+        fix: 'Give a whole number above 0, e.g. brokerHookTransport(broker, { timeoutMs: 10000 }), or leave it out for 10 s.',
       });
     }
     this._broker = broker;

@@ -245,6 +245,8 @@ export abstract class BrokerBase<
     if (!NAME.test(given)) {
       throw new DeveloperError('leyyo.broker.invalid-name', 'A broker name is kebab-case', {
         name: given,
+        hint: 'A broker name is a lookup key, a config prefix part and a metric label; kebab-case keeps it one form everywhere.',
+        fix: `Give the setup a kebab-case name: ${this.constructor.name}.create('orders-events'), or ${this.constructor.name}.create() for main.`,
       });
     }
     this.tech = tech;
@@ -455,17 +457,26 @@ export abstract class BrokerBase<
     });
     if (!NAME.test(options.purpose)) {
       throw new DeveloperError('leyyo.broker.invalid-purpose', 'A purpose is kebab-case', {
+        broker: this.name,
         purpose: options.purpose,
+        hint: 'The purpose is the second part of the consumer group <service>.<purpose>; group names are kebab-case segments.',
+        fix: "Give a kebab-case purpose: broker.subscribe({ topics, purpose: 'invoice-generator', handler }), or @Listener({ purpose: 'invoice-generator' }).",
       });
     }
     if (service !== undefined && !NAME.test(service)) {
       throw new DeveloperError('leyyo.broker.invalid-group', 'A group service is kebab-case', {
+        broker: this.name,
         service,
+        hint: 'The service is the first part of the consumer group <service>.<purpose>; group names are kebab-case segments.',
+        fix: "Pass a kebab-case service name, e.g. brokerHookTransport(broker, { group: 'billing-service' }), or leave it out for the service's own name.",
       });
     }
     if (instance !== undefined && !NAME.test(instance)) {
       throw new DeveloperError('leyyo.broker.invalid-instance', 'A group instance is kebab-case', {
+        broker: this.name,
         instance,
+        hint: 'A broadcast group is <service>.<purpose>.<instance>, one per pod; group names are kebab-case segments.',
+        fix: "Pass a kebab-case instance, e.g. brokerHookTransport(broker, { instance: 'orders-7d9f-x2k' }), or leave it out to use the pod's HOSTNAME.",
       });
     }
     const owner = service ?? systemInfo.serviceName ?? 'service';
@@ -516,7 +527,10 @@ export abstract class BrokerBase<
     for (const name of Object.keys(own)) {
       if (RESERVED_HEADERS.includes(name.toLowerCase())) {
         throw new DeveloperError('leyyo.broker.reserved-header', 'The broker writes this header', {
+          broker: this.name,
           header: name,
+          hint: `The broker writes ${RESERVED_HEADERS.join(', ')} itself; a header of the caller would break correlation, versions or dead letters.`,
+          fix: `Remove the ${name} header from headers; give the version as dataVersion and the key as key: publish(topic, { key, data, dataVersion: 2 }).`,
         });
       }
     }
@@ -633,7 +647,13 @@ export abstract class BrokerBase<
         throw new DeveloperError(
           'leyyo.broker.invalid-options',
           `${option} is a non-negative integer`,
-          { broker: this.name, option, value },
+          {
+            broker: this.name,
+            option,
+            value,
+            hint: 'Retries are counted and their waits are given in whole milliseconds, so they cannot be negative or fractional.',
+            fix: `Give ${option} as a whole number of 0 or more, e.g. .configure({ retries: 3, retryDelayMs: 1000, retryMaxDelayMs: 30000 }), or leave it out for the default.`,
+          },
         );
       }
     }
@@ -646,7 +666,14 @@ export abstract class BrokerBase<
       throw new DeveloperError(
         'leyyo.broker.invalid-topic',
         'A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq',
-        { topic },
+        {
+          broker: this.name,
+          topic,
+          hint: 'Topics are <domain>.<event-name> in kebab-case; <topic>.dlq topics are made and written only by the broker.',
+          fix: isDlq
+            ? 'Publish to the topic itself (orders.order-created); the broker moves failed messages to orders.order-created.dlq. Subscribe to a .dlq topic to handle them.'
+            : "Name the topic <domain>.<event-name> in kebab-case: 'orders.order-created', 'payments.refund-requested'.",
+        },
       );
     }
     if (!isLeyyoAllowed && topic.startsWith(LEYYO_TOPIC)) {
@@ -654,7 +681,10 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-topic',
         "Topics starting with leyyo. are Leyyo's",
         {
+          broker: this.name,
           topic,
+          hint: 'Topics starting with leyyo. carry the hooks of Leyyo itself; an application topic there could mix with them.',
+          fix: "Name the topic after your own domain: 'orders.order-created' instead of 'leyyo.orders.order-created'.",
         },
       );
     }

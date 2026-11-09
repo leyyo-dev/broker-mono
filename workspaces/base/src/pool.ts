@@ -57,6 +57,9 @@ export class BrokerPoolImpl implements BrokerPool {
     if (found === undefined) {
       throw new DeveloperError('leyyo.broker.not-found', 'No broker of this name', {
         name,
+        attached: [...this._brokers.keys()],
+        hint: 'The pool holds only attached brokers, by name (main without one); they are attached at bootstrap at the latest.',
+        fix: `Create the setup under this name, e.g. BrokerKafka.named('${name}').configure(...), or ask for a name that is attached (@Listener({ broker }), @Producer({ broker })); read it after bootstrap.`,
       });
     }
     return found;
@@ -100,7 +103,11 @@ export class BrokerPoolImpl implements BrokerPool {
       throw new DeveloperError(
         'leyyo.broker.duplicate-name',
         'A broker of this name is already attached',
-        { name: broker.name },
+        {
+          name: broker.name,
+          hint: 'Brokers are told apart by their names; a second one with the same name could not be found again.',
+          fix: `Create the "${broker.name}" setup once, or give the second one another name: ${broker.constructor.name}.create('other-name').`,
+        },
       );
     }
     this._brokers.set(broker.name, broker);

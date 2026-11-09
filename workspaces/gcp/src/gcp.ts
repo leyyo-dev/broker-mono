@@ -284,7 +284,11 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       throw new DeveloperError(
         'leyyo.broker.not-open',
         'The Pub/Sub client exists once the broker is connected',
-        { broker: this.name },
+        {
+          broker: this.name,
+          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
+          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+        },
       );
     }
     return this._client;

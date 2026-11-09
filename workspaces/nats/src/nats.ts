@@ -127,6 +127,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     if (servers.length === 0) {
       throw new DeveloperError('leyyo.broker.nats.missing-servers', 'Give at least one server', {
         broker: this.name,
+        hint: 'The NATS client needs at least one server address to connect to.',
+        fix: `Set BROKER_NATS_SERVERS=h1:4222;h2:4222 (BROKER_NATS_<NAME>_SERVERS for "${this.name}"), or .configure({ servers: ['localhost:4222'] }).`,
       });
     }
     const own = { servers, user, pass: password, token };
@@ -302,7 +304,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       throw new DeveloperError(
         'leyyo.broker.not-open',
         'The NATS connection exists once the broker is connected',
-        { broker: this.name },
+        {
+          broker: this.name,
+          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
+          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+        },
       );
     }
     return this._connected;

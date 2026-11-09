@@ -103,6 +103,8 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     if (brokers.length === 0) {
       throw new DeveloperError('leyyo.broker.kafka.missing-brokers', 'Give at least one broker', {
         broker: this.name,
+        hint: 'The Kafka client needs at least one bootstrap broker address to find the cluster.',
+        fix: `Set BROKER_KAFKA_BROKERS=h1:9092;h2:9092 (BROKER_KAFKA_<NAME>_BROKERS for "${this.name}"), or .configure({ brokers: ['localhost:9092'] }).`,
       });
     }
     const own = { brokers, clientId, ssl };
@@ -202,7 +204,11 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       throw new DeveloperError(
         'leyyo.broker.not-open',
         'The Kafka client exists once the broker is connected',
-        { broker: this.name },
+        {
+          broker: this.name,
+          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
+          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+        },
       );
     }
     return this._connected;
