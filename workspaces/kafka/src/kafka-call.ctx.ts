@@ -15,7 +15,11 @@ export interface KafkaCallFields {
 export const kafkaCall: AslRuleSet<KafkaCallFields> = defineAslRules<KafkaCallFields>(
   'leyyo.broker.KafkaCall',
   {
-    partition: { type: 'integer', kinds: ['event'] },
-    offset: { type: 'text', kinds: ['event'] },
+    partition: {
+      type: 'integer',
+      kinds: ['event'],
+      attribute: 'messaging.destination.partition.id',
+    },
+    offset: { type: 'text', kinds: ['event'], attribute: 'messaging.kafka.offset' },
   },
 );
