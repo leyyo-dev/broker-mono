@@ -211,6 +211,21 @@ each call adding a hook. The precedence is in section 1.1 of `docs/hooks.md` of 
 
 <!-- lists:start -->
 
+### Endpoints
+
+Besides its connections a broker reports its endpoints (leyyo/common-mono's `docs/hooks.md`,
+section 7), through the same hooks and the hub's area `sources`:
+
+- `broker.endpoint-declared`: a consumer, at `subscribe`, one record per topic with its logical
+  group (`<service>.<purpose>`), `mode` (`shared` or `broadcast`), `purpose` and the `reason` of
+  the subscribe options; again every 7 days.
+- `broker.endpoint-observed`: a consumer at its first message, a producer at its first publish to
+  a topic, once per process; again every 7 days when used since. A message costs one boolean
+  write.
+- `broker.endpoint-assigned`: the Kafka partitions of the pod after every rebalance
+  (`{ partitions: [0, 3] }`), when they changed.
+- Leyyo's own `leyyo.*` topics are never reported.
+
 ### Domain topics of the hub
 
 `brokerHubTopics(broker)` is where the hub of `@leyyo/core` hears the domain topics that services
