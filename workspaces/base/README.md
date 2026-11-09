@@ -238,9 +238,10 @@ import { brokerHubTopics } from '@leyyo/broker';
 hub.useTopics(brokerHubTopics('main')); // once, in the application
 ```
 
-Every list of topics the hub needs is one consumer of the pod, a broadcast group
-`<service>.hub-topics.<instance>`; the hub subscribes again with the whole list when its needs
-change.
+The topics of each mode are one consumer of the pod: `broadcast` needs (every pod, clearing a
+cache) read in `<service>.hub-topics.<instance>`, `shared` needs (one pod, work on stored records)
+in `<service>.hub-topics`, where a failure is tried again and moved to the dead letters at last.
+The hub subscribes again with the whole list of a mode when its needs change.
 
 ## Environment variables
 

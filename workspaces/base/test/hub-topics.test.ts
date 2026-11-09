@@ -36,4 +36,33 @@ describe('[12.1] domain topics of the hub', () => {
     expect(hub.topics).toEqual([]);
     await broker.close();
   });
+
+  it('[12.1.2] a shared need is one consumer of the service; its failure comes again', async () => {
+    const broker = BrokerMemory.create('shared-topics')
+      .configure({ retries: 1, retryDelayMs: 1 })
+      .attach();
+    await broker.connect();
+    hub.$testReset();
+    hub.useTopics(brokerHubTopics(broker));
+    let tries = 0;
+    hub.need(
+      'entity',
+      'com.acme.brand.portion-changed',
+      () => {
+        tries += 1;
+        if (tries === 1) {
+          throw new Error('database down');
+        }
+      },
+      { mode: 'shared' },
+    );
+    await hub.start();
+    await broker.publish('com.acme.brand.portion-changed', { data: { id: 'b1' } });
+    for (let i = 0; i < 50 && tries < 2; i++) {
+      await wait(10);
+    }
+    expect(tries).toBe(2);
+    await hub.stop();
+    await broker.close();
+  });
 });
