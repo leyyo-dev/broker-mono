@@ -211,6 +211,22 @@ each call adding a hook. The precedence is in section 1.1 of `docs/hooks.md` of 
 
 <!-- lists:start -->
 
+### Domain topics of the hub
+
+`brokerHubTopics(broker)` is where the hub of `@leyyo/core` hears the domain topics that services
+publish to each other (`{entity}.pair-changed`, `{catalog}.i18n-catalog-changed`):
+
+```ts
+import { hub } from '@leyyo/core';
+import { brokerHubTopics } from '@leyyo/broker';
+
+hub.useTopics(brokerHubTopics('main')); // once, in the application
+```
+
+Every list of topics the hub needs is one consumer of the pod, a broadcast group
+`<service>.hub-topics.<instance>`; the hub subscribes again with the whole list when its needs
+change.
+
 ## Environment variables
 
 None: the package reads no environment variable.

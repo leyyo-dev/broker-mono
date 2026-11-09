@@ -27,6 +27,7 @@ export {
   type BrokerHookReplierOptions,
   type BrokerHookTransportOptions,
 } from './hook-transport.ts';
+export { brokerHubTopics } from './hub-topics.ts';
 export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
 export {
