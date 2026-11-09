@@ -245,7 +245,6 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.no-publish`           | @Producer ${cls.name} has no @Publish methods                                     |
 | `leyyo.broker.no-topics`            | @OnEvent takes at least one topic                                                 |
 | `leyyo.broker.not-a-producer`       | A @Publish method runs only in a @Producer class                                  |
-| `leyyo.broker.not-attached`         | A broker setup was created but never attached                                     |
 | `leyyo.broker.not-found`            | No broker of this name                                                            |
 | `leyyo.broker.repeated-option`      | .${method}() can be called once on a broker setup                                 |
 | `leyyo.broker.reserved-header`      | The broker writes this header                                                     |

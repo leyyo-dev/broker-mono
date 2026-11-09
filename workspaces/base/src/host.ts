@@ -19,8 +19,7 @@ const checked = new Set<string>();
 export class BrokerHost {
   /**
    * Opens every attached broker, then subscribes the listeners.
-   * @throws {DeveloperError} `leyyo.broker.not-attached` when a setup was never attached, and the
-   * checks of `listeners.mount`.
+   * @throws {DeveloperError} the checks of `listeners.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
