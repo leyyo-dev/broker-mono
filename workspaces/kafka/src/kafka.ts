@@ -170,6 +170,13 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const consumer = this._ready().kafka.consumer({
       kafkaJS: { groupId: options.group, fromBeginning: options.fromBeginning },
+      // After every rebalance the partitions of this instance go to the hooks (endpoint-assigned);
+      // returning nothing keeps the library's own assignment.
+      rebalance_cb: () => {
+        setTimeout(() => {
+          this._tellAssigned(consumer, options);
+        }, 0);
+      },
     });
     await consumer.connect();
     await consumer.subscribe({ topics: [...options.topics] });
@@ -197,6 +204,30 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         await consumer.disconnect();
       },
     };
+  }
+
+  /** Tells the partitions of every topic of a consumer, after a rebalance. */
+  private _tellAssigned(
+    consumer: { assignment(): { topic: string; partitions?: number[]; partition?: number }[] },
+    options: WireConsumerOptions,
+  ): void {
+    if (options.onAssigned === undefined) {
+      return;
+    }
+    let assignment: { topic: string; partitions?: number[]; partition?: number }[];
+    try {
+      assignment = consumer.assignment();
+    } catch {
+      // A consumer that is disconnecting has no assignment to tell.
+      return;
+    }
+    for (const topic of options.topics) {
+      const partitions = assignment
+        .filter((a) => a.topic === topic)
+        .flatMap((a) => a.partitions ?? (a.partition === undefined ? [] : [a.partition]))
+        .sort((a, b) => a - b);
+      options.onAssigned(topic, { partitions });
+    }
   }
 
   private _ready(): Connected {

@@ -22,7 +22,7 @@ describe('[12.1] domain topics of the hub', () => {
     await broker.connect();
     hub.useTopics(brokerHubTopics('topics'));
     const heard: string[] = [];
-    hub.need('com.acme.brand.pair-changed', (data, key) => {
+    hub.need('entity', 'com.acme.brand.pair-changed', (data, key) => {
       heard.push(`${String(key)}:${JSON.stringify(data)}`);
     });
     await hub.start();

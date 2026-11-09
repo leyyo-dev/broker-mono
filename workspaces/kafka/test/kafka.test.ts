@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 
@@ -73,6 +74,43 @@ describe.skipIf(brokers === undefined)(
           }
           await admin.disconnect();
           await broker.close();
+        }
+      }, 90_000);
+    });
+
+    describe('[2.5] endpoints', () => {
+      it('[2.5.1] the partitions of the instance go up after the rebalance', async () => {
+        const prefix = `a${String(process.pid)}x${String(Date.now())}`;
+        const topic = `${prefix}.order-placed`;
+        const assigned: unknown[] = [];
+        brokersPool.hook({ endpointAssigned: (e) => void assigned.push(e.details) });
+        const broker = BrokerKafka.create(prefix)
+          .configure({ brokers: (brokers ?? '').split(';'), partitions: 2 })
+          .attach();
+        await broker.connect();
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: `${prefix}-assign`,
+          handler: () => Promise.resolve(),
+        });
+        try {
+          const end = Date.now() + 60_000;
+          while (assigned.length === 0 && Date.now() < end) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          expect(assigned.at(-1)).toEqual({ partitions: [0, 1] });
+        } finally {
+          await sub.stop();
+          const admin = broker.native.admin();
+          await admin.connect();
+          await admin.deleteTopics({ topics: [topic, `${topic}.dlq`] });
+          const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+          if (known.has(sub.group)) {
+            await admin.deleteGroups([sub.group]);
+          }
+          await admin.disconnect();
+          await broker.close();
+          brokersPool.$testReset();
         }
       }, 90_000);
     });

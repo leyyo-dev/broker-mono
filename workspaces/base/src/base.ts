@@ -7,6 +7,8 @@ import {
   messaging,
   propagation,
   sourceHookTool,
+  messagingHookTool,
+  type MessagingEndpointInput,
   sourceSettings,
   systemInfo,
   ValidationError,
@@ -101,6 +103,8 @@ export interface SubscribeOptions<D = unknown> {
   readonly topics: string | readonly string[];
   /** The purpose of the consumer; the group is `<service>.<purpose>`. */
   readonly purpose: string;
+  /** Why the consumer is there, in a few words; it goes to the central application with it. */
+  readonly reason?: string;
   /** Runs for each message in a context of its own, with the message's correlation id. */
   readonly handler: (message: BrokerMessage<D>) => Promise<void>;
   /** Every instance receives every message (e.g. clearing a local cache): one group per instance. */
@@ -146,6 +150,11 @@ export interface WireConsumerOptions {
   readonly isBroadcast: boolean;
   /** Handles one message; a rejection means it was not handled and must come again. */
   readonly onMessage: (topic: string, message: WireMessage) => Promise<void>;
+  /**
+   * Tells what the driver assigned to this instance for a topic, when it changed: the Kafka
+   * partitions (`{ partitions: [0, 3] }`). A driver without assignments never calls it.
+   */
+  readonly onAssigned?: (topic: string, details: Readonly<Record<string, unknown>>) => void;
 }
 
 /** A consumer of the driver. */
@@ -228,6 +237,7 @@ export abstract class BrokerBase<
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
   private _brokerOpenedAt: number | undefined;
+  private readonly _brokerWriters = new Map<string, () => void>();
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
 
   /**
@@ -443,6 +453,26 @@ export abstract class BrokerBase<
       await this.send(topic, messages);
     });
     brokerMetrics.published(this.name, topic, messages.length);
+    if (!isLeyyo) {
+      this._writerOf(topic)();
+    }
+  }
+
+  /** The marker of the producer side of a topic, made on its first publish. */
+  private _writerOf(topic: string): () => void {
+    let marker = this._brokerWriters.get(topic);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(brokerHooks, {
+        area: 'broker',
+        tech: this.tech,
+        source: this.name,
+        role: 'writer',
+        target: topic,
+        own: this._brokerOwnHooks,
+      });
+      this._brokerWriters.set(topic, marker);
+    }
+    return marker;
   }
 
   private async _brokerSubscribe<D>(
@@ -491,6 +521,29 @@ export abstract class BrokerBase<
       delayMs: options.retryDelayMs ?? own.retryDelayMs ?? 1000,
       maxDelayMs: options.retryMaxDelayMs ?? own.retryMaxDelayMs ?? 30_000,
     };
+    // The endpoints of the consumer, reported to the hooks (`docs/hooks.md`, section 7); Leyyo's
+    // own topics are not, or every report would make another.
+    const readers = new Map<string, () => void>();
+    const endpoints = new Map<string, MessagingEndpointInput>();
+    if (!isLeyyo) {
+      for (const topic of topics) {
+        const endpoint = {
+          area: 'broker',
+          tech: this.tech,
+          source: this.name,
+          role: 'reader',
+          target: topic,
+          group: [owner, options.purpose].join('.'),
+          mode: options.isBroadcast === true ? 'broadcast' : 'shared',
+          purpose: options.purpose,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+          own: this._brokerOwnHooks,
+        } as const;
+        messagingHookTool.declared(brokerHooks, endpoint);
+        readers.set(topic, messagingHookTool.observer(brokerHooks, endpoint));
+        endpoints.set(topic, endpoint);
+      }
+    }
     const consumer = await this._run('subscribe', async () => {
       await this._ensure([
         ...topics,
@@ -501,7 +554,16 @@ export abstract class BrokerBase<
         topics,
         fromBeginning: options.fromBeginning === true,
         isBroadcast: options.isBroadcast === true,
-        onMessage: (topic, wire) => this._handle(topic, group, wire, options.handler, retry),
+        onMessage: (topic, wire) => {
+          readers.get(topic)?.();
+          return this._handle(topic, group, wire, options.handler, retry);
+        },
+        onAssigned: (topic, details) => {
+          const endpoint = endpoints.get(topic);
+          if (endpoint !== undefined) {
+            messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
+          }
+        },
       });
     });
     this._brokerConsumers.add(consumer);

@@ -569,3 +569,42 @@ describe('[10.3] leyyo. topics', () => {
     ).toBe('leyyo.broker.invalid-group');
   });
 });
+
+describe('[10.4] endpoints', () => {
+  it('[10.4.1] a consumer is declared at subscribe and observed at its first message; a producer at its first publish', async () => {
+    const declared: object[] = [];
+    const observed: object[] = [];
+    const hook: BrokerHook = {
+      endpointDeclared: (e) => void declared.push(e),
+      endpointObserved: (e) => void observed.push(e),
+    };
+    brokers.hook(hook);
+    const broker = await openMemory('endpoints');
+    const subscription = await broker.subscribe({
+      topics: 'orders.order-created',
+      purpose: 'invoice-generator',
+      reason: 'bills every order',
+      handler: () => Promise.resolve(),
+    });
+    await broker.publish('orders.order-created', { data: { id: 1 } });
+    await broker.publish('orders.order-created', { data: { id: 2 } });
+    await broker.drain();
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({
+        area: 'broker',
+        tech: 'memory',
+        source: 'endpoints',
+        role: 'reader',
+        target: 'orders.order-created',
+        group: expect.stringMatching(/\.invoice-generator$/) as unknown,
+        mode: 'shared',
+        reason: 'bills every order',
+        kind: 'declared',
+      }),
+    ]);
+    expect(observed.map((e) => (e as { role: string }).role).sort()).toEqual(['reader', 'writer']);
+    await subscription.stop();
+    await broker.close();
+  });
+});
