@@ -8,7 +8,6 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
-  type MessagingCounter,
   messagingPolicyTool,
   type MessagingEndpointInput,
   type MessagingPolicy,
@@ -168,11 +167,6 @@ export interface WireConsumerOptions {
 /** A consumer of the driver. */
 export interface WireConsumer {
   stop(): Promise<void>;
-  /**
-   * The messages of a topic waiting for this pod's part of the group, where the driver can tell
-   * it (Kafka); asked every 5 minutes for the endpoint stats.
-   */
-  lag?(topic: string): Promise<number | undefined>;
 }
 
 /** Headers the broker writes itself. */
@@ -250,10 +244,7 @@ export abstract class BrokerBase<
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
   private _brokerOpenedAt: number | undefined;
-  private readonly _brokerWriters = new Map<
-    string,
-    { readonly mark: () => void; readonly counter: MessagingCounter }
-  >();
+  private readonly _brokerWriters = new Map<string, () => void>();
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
 
   /**
@@ -485,42 +476,24 @@ export abstract class BrokerBase<
       return;
     }
     const messages = inputs.map((i) => this._wire(i));
-    const writer = isLeyyo
-      ? undefined
-      : this._writerOf(topic, messagingPolicyTool.policyOf(target));
-    try {
-      await this._run('publish', async () => {
-        await this._ensure([topic]);
-        await this.send(topic, messages);
-      });
-    } catch (e) {
-      writer?.counter.failed();
-      throw e;
-    }
+    await this._run('publish', async () => {
+      await this._ensure([topic]);
+      await this.send(topic, messages);
+    });
     brokerMetrics.published(this.name, topic, messages.length);
-    if (writer !== undefined) {
-      writer.mark();
-      messages.forEach(() => {
-        writer.counter.done();
-      });
+    if (!isLeyyo) {
+      this._writerOf(topic, messagingPolicyTool.policyOf(target))();
     }
   }
 
-  /** The marker and the counter of the producer side of a topic, made on its first publish. */
-  private _writerOf(
-    topic: string,
-    policy: MessagingPolicy | undefined,
-  ): { readonly mark: () => void; readonly counter: MessagingCounter } {
-    let writer = this._brokerWriters.get(topic);
-    if (writer === undefined) {
-      const endpoint = this._writerEndpoint(topic, policy);
-      writer = {
-        mark: messagingHookTool.observer(brokerHooks, endpoint),
-        counter: messagingHookTool.counter(brokerHooks, endpoint),
-      };
-      this._brokerWriters.set(topic, writer);
+  /** The marker of the producer side of a topic, made on its first publish. */
+  private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
+    let marker = this._brokerWriters.get(topic);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
+      this._brokerWriters.set(topic, marker);
     }
-    return writer;
+    return marker;
   }
 
   /** The endpoint of the producer side of a topic. */
@@ -598,9 +571,6 @@ export abstract class BrokerBase<
     // The endpoints of the consumer, reported to the hooks (`docs/hooks.md`, section 7); Leyyo's
     // own topics are not, or every report would make another.
     const readers = new Map<string, () => void>();
-    const counters = new Map<string, MessagingCounter>();
-    // The consumer, once it runs; the lag of the stats asks it.
-    const running: { consumer?: WireConsumer } = {};
     const endpoints = new Map<string, MessagingEndpointInput>();
     if (!isLeyyo) {
       for (const topic of topics) {
@@ -620,14 +590,6 @@ export abstract class BrokerBase<
         } as const;
         messagingHookTool.declared(brokerHooks, endpoint);
         readers.set(topic, messagingHookTool.observer(brokerHooks, endpoint));
-        counters.set(
-          topic,
-          messagingHookTool.counter(brokerHooks, endpoint, () =>
-            running.consumer?.lag === undefined
-              ? Promise.resolve(undefined)
-              : running.consumer.lag(topic),
-          ),
-        );
         endpoints.set(topic, endpoint);
       }
     }
@@ -643,7 +605,7 @@ export abstract class BrokerBase<
         isBroadcast: options.isBroadcast === true,
         onMessage: (topic, wire) => {
           readers.get(topic)?.();
-          return this._handle(topic, group, wire, options.handler, retry, counters.get(topic));
+          return this._handle(topic, group, wire, options.handler, retry);
         },
         onAssigned: (topic, details) => {
           const endpoint = endpoints.get(topic);
@@ -653,7 +615,6 @@ export abstract class BrokerBase<
         },
       });
     });
-    running.consumer = consumer;
     this._brokerConsumers.add(consumer);
     return {
       group,
@@ -705,16 +666,10 @@ export abstract class BrokerBase<
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
-    counter: MessagingCounter | undefined,
   ): Promise<void> {
     const startedAt = performance.now();
-    const result = await this._consume(topic, group, wire, handler, retry, counter);
+    const result = await this._consume(topic, group, wire, handler, retry);
     brokerMetrics.consumed(this.name, topic, result, (performance.now() - startedAt) / 1000);
-    if (result === 'ok' || result === 'retried') {
-      counter?.done();
-    } else if (result === 'dead-letter') {
-      counter?.deadLettered();
-    }
   }
 
   /** Runs the handler with retries, then sends the message to the dead letters; answers how it ended. */
@@ -724,7 +679,6 @@ export abstract class BrokerBase<
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
-    counter: MessagingCounter | undefined,
   ): Promise<ConsumeResult> {
     const { retries } = retry;
     const correlationId = correlation.fromEvent(wire.headers);
@@ -766,7 +720,6 @@ export abstract class BrokerBase<
         return attempt === 1 ? 'ok' : 'retried';
       } catch (e) {
         lastError = e;
-        counter?.failed();
         // Data that breaks its type does not get better by trying again.
         if (e instanceof ValidationError) {
           break;

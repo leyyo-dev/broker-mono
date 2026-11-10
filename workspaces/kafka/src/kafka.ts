@@ -18,9 +18,6 @@ export type KafkaClient = KafkaJS.Kafka;
 /** The library's own options of `.native(...)`: SASL, TLS objects, timeouts, retries of the client. */
 export type BrokerKafkaNative = Partial<KafkaJS.KafkaConfig>;
 
-/** How long the lag of the endpoint stats waits for the committed offsets. */
-const LAG_TIMEOUT_MS = 5000;
-
 /**
  * The setup of `BrokerKafka`: `.configure(...)`, `.native(...)` with the options of the client
  * (the `brokers`, `clientId` and `ssl` of the options win), `.attach()`.
@@ -206,57 +203,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       stop: async () => {
         await consumer.disconnect();
       },
-      lag: (topic) => this._lagOf(consumer, topic),
     };
-  }
-
-  /**
-   * The messages of a topic waiting for a consumer: over the partitions of this pod, the high
-   * watermark less the committed offset (the low one when the group has not committed yet).
-   */
-  private async _lagOf(
-    consumer: {
-      assignment(): { topic: string; partitions?: number[]; partition?: number }[];
-      committed(
-        partitions: { topic: string; partition: number }[],
-        timeout?: number,
-      ): Promise<{ partition: number; offset: string }[]>;
-    },
-    topic: string,
-  ): Promise<number | undefined> {
-    const partitions = this._partitionsOf(consumer.assignment(), topic);
-    if (partitions.length === 0) {
-      return undefined;
-    }
-    const [offsets, committed] = await Promise.all([
-      this._ready().admin.fetchTopicOffsets(topic),
-      consumer.committed(
-        partitions.map((partition) => ({ topic, partition })),
-        LAG_TIMEOUT_MS,
-      ),
-    ]);
-    const done = new Map(committed.map((c) => [c.partition, Number(c.offset)]));
-    let lag = 0;
-    for (const partition of partitions) {
-      const offset = offsets.find((o) => o.partition === partition);
-      if (offset !== undefined) {
-        const at = done.get(partition);
-        const from = at === undefined || at < 0 ? Number(offset.low) : at;
-        lag += Math.max(0, Number(offset.high) - from);
-      }
-    }
-    return lag;
-  }
-
-  /** The partitions of a topic in an assignment, in order. */
-  private _partitionsOf(
-    assignment: { topic: string; partitions?: number[]; partition?: number }[],
-    topic: string,
-  ): number[] {
-    return assignment
-      .filter((a) => a.topic === topic)
-      .flatMap((a) => a.partitions ?? (a.partition === undefined ? [] : [a.partition]))
-      .sort((a, b) => a - b);
   }
 
   /** Tells the partitions of every topic of a consumer, after a rebalance. */
@@ -275,7 +222,11 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       return;
     }
     for (const topic of options.topics) {
-      options.onAssigned(topic, { partitions: this._partitionsOf(assignment, topic) });
+      const partitions = assignment
+        .filter((a) => a.topic === topic)
+        .flatMap((a) => a.partitions ?? (a.partition === undefined ? [] : [a.partition]))
+        .sort((a, b) => a - b);
+      options.onAssigned(topic, { partitions });
     }
   }
 

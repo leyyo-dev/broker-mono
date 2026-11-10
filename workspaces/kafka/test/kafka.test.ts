@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { messagingHookTool } from '@leyyo/core';
 import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
@@ -112,63 +111,6 @@ describe.skipIf(brokers === undefined)(
           await admin.disconnect();
           await broker.close();
           brokersPool.$testReset();
-        }
-      }, 90_000);
-
-      it('[2.5.2] the stats tell the lag of a reader that is stuck', async () => {
-        const prefix = `a${String(process.pid)}x${String(Date.now())}`;
-        const topic = `${prefix}.order-placed`;
-        const lags: number[] = [];
-        brokersPool.hook({
-          endpointStats: (e) => {
-            if (e.role === 'reader' && e.stats.lag !== undefined) {
-              lags.push(e.stats.lag);
-            }
-          },
-        });
-        const broker = BrokerKafka.create(prefix)
-          .configure({ brokers: (brokers ?? '').split(';'), partitions: 1 })
-          .attach();
-        await broker.connect();
-        let release: () => void = () => undefined;
-        const held = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const state = { reached: false };
-        const sub = await broker.subscribe({
-          topics: topic,
-          purpose: `${prefix}-lag`,
-          fromBeginning: true,
-          handler: () => {
-            state.reached = true;
-            return held;
-          },
-        });
-        try {
-          for (let index = 0; index < 5; index++) {
-            await broker.publish(topic, { data: { index } });
-          }
-          const end = Date.now() + 60_000;
-          while (!state.reached && Date.now() < end) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-          await messagingHookTool.$testStats();
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          expect(lags.at(-1)).toBeGreaterThanOrEqual(4);
-        } finally {
-          release();
-          await sub.stop();
-          const admin = broker.native.admin();
-          await admin.connect();
-          await admin.deleteTopics({ topics: [topic, `${topic}.dlq`] });
-          const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
-          if (known.has(sub.group)) {
-            await admin.deleteGroups([sub.group]);
-          }
-          await admin.disconnect();
-          await broker.close();
-          brokersPool.$testReset();
-          messagingHookTool.$testReset();
         }
       }, 90_000);
     });

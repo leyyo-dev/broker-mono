@@ -226,9 +226,6 @@ section 7), through the same hooks and the hub's area `sources`:
   (`{ partitions: [0, 3] }`), when they changed.
 - Leyyo's own `leyyo.*` topics are never reported.
 - A producer is declared at bootstrap for every `@Publish` method, or by `broker.declare(topic)`.
-- `broker.endpoint-stats`: every 5 minutes, per topic of a consumer and of a producer, what
-  happened since the last stats (`done`, `failed`, `deadLettered`, `lastAt`) and, on Kafka, the
-  `lag` of the pod's partitions; nothing when nothing happened and nothing lags.
 
 ### Topic policies
 

@@ -650,47 +650,4 @@ describe('[10.4] endpoints', () => {
     await broker.close();
     messagingHookTool.$testReset();
   });
-
-  it('[10.4.3] the stats count what was handled, failed, dead-lettered and written', async () => {
-    const stats: object[] = [];
-    brokers.hook({ endpointStats: (e) => void stats.push(e) });
-    const broker = await openMemory('stats');
-    let tries = 0;
-    const subscription = await broker.subscribe({
-      topics: 'orders.order-created',
-      purpose: 'billing',
-      retries: 1,
-      retryDelayMs: 1,
-      handler: (message) => {
-        const { id } = message.data as { id: number };
-        if (id === 2 && tries++ === 0) {
-          return Promise.reject(new ConflictError());
-        }
-        return id === 3 ? Promise.reject(new ConflictError()) : Promise.resolve();
-      },
-    });
-    for (const id of [1, 2, 3]) {
-      await broker.publish('orders.order-created', { data: { id } });
-    }
-    await broker.drain();
-    await messagingHookTool.$testStats();
-    await settle();
-    expect(stats).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          role: 'reader',
-          kind: 'stats',
-          stats: expect.objectContaining({ done: 2, failed: 3, deadLettered: 1 }) as unknown,
-        }),
-        expect.objectContaining({
-          role: 'writer',
-          target: 'orders.order-created',
-          stats: expect.objectContaining({ done: 3, failed: 0 }) as unknown,
-        }),
-      ]),
-    );
-    await subscription.stop();
-    await broker.close();
-    messagingHookTool.$testReset();
-  });
 });
