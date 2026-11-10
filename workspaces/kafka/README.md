@@ -53,6 +53,9 @@ BrokerKafka.create('events')
   topic creation can stay off.
 - A received message also has `kafkaCall.partition` and `kafkaCall.offset` (text, 64-bit) in its
   context, next to the `messaging` fields of `@leyyo/core`.
+- The endpoint reports of a consumer carry its partitions after every rebalance
+  (`endpoint-assigned`) and its lag in the stats every 5 minutes (`endpoint-stats`): over the pod's
+  partitions, the high watermark less the group's committed offset.
 
 <!-- lists:start -->
 
