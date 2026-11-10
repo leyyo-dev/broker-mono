@@ -8,6 +8,8 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
+  messagingCommandTool,
+  type MessagingReaderCommand,
   messagingPolicyTool,
   type MessagingEndpointInput,
   type MessagingPolicy,
@@ -76,6 +78,18 @@ export interface BrokerBaseLeyyo<O> {
     service?: string,
     instance?: string,
   ): Promise<Subscription>;
+  /** Pauses the readers the command of the hub names (`docs/hooks.md` 7.4 of leyyo/common-mono). */
+  pauseReaders(command: MessagingReaderCommand): Promise<void>;
+  /** Resumes the readers the command names that no other pause holds. */
+  resumeReaders(command: MessagingReaderCommand): Promise<void>;
+}
+
+/** A consumer the hub may pause: its endpoints and how it starts again. */
+interface BrokerReader {
+  readonly endpoints: readonly MessagingEndpointInput[];
+  readonly start: () => Promise<WireConsumer>;
+  consumer: WireConsumer | undefined;
+  isPaused: boolean;
 }
 
 const RETRY_OPTIONS = ['retries', 'retryDelayMs', 'retryMaxDelayMs'] as const;
@@ -243,6 +257,7 @@ export abstract class BrokerBase<
   private _leyyo: BrokerBaseLeyyo<O> | undefined;
   private readonly _brokerTopics = new Set<string>();
   private readonly _brokerConsumers = new Set<WireConsumer>();
+  private readonly _brokerReaders = new Set<BrokerReader>();
   private _brokerOpenedAt: number | undefined;
   private readonly _brokerWriters = new Map<string, () => void>();
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
@@ -289,6 +304,8 @@ export abstract class BrokerBase<
       publish: (topic, input) => this._brokerPublish(topic, [input], true),
       subscribe: (options, service, instance) =>
         this._brokerSubscribe(options, true, service, instance),
+      pauseReaders: (command) => this._pauseReaders(command),
+      resumeReaders: (command) => this._resumeReaders(command),
     };
     return this._leyyo;
   }
@@ -349,6 +366,7 @@ export abstract class BrokerBase<
   async close(): Promise<void> {
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
+    this._brokerReaders.clear();
     await Promise.allSettled(consumers.map((c) => c.stop()));
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
@@ -593,36 +611,141 @@ export abstract class BrokerBase<
         endpoints.set(topic, endpoint);
       }
     }
-    const consumer = await this._run('subscribe', async () => {
-      await this._ensure([
-        ...topics,
-        ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
-      ]);
-      return this.consume({
-        group,
-        topics,
-        fromBeginning: options.fromBeginning === true,
-        isBroadcast: options.isBroadcast === true,
-        onMessage: (topic, wire) => {
-          readers.get(topic)?.();
-          return this._handle(topic, group, wire, options.handler, retry);
-        },
-        onAssigned: (topic, details) => {
-          const endpoint = endpoints.get(topic);
-          if (endpoint !== undefined) {
-            messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
-          }
-        },
+    const start = (): Promise<WireConsumer> =>
+      this._run('subscribe', async () => {
+        await this._ensure([
+          ...topics,
+          ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
+        ]);
+        return this.consume({
+          group,
+          topics,
+          fromBeginning: options.fromBeginning === true,
+          isBroadcast: options.isBroadcast === true,
+          onMessage: (topic, wire) => {
+            readers.get(topic)?.();
+            return this._handle(topic, group, wire, options.handler, retry);
+          },
+          onAssigned: (topic, details) => {
+            const endpoint = endpoints.get(topic);
+            if (endpoint !== undefined) {
+              messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
+            }
+          },
+        });
       });
-    });
-    this._brokerConsumers.add(consumer);
+    if (isLeyyo) {
+      const consumer = await start();
+      this._brokerConsumers.add(consumer);
+      return {
+        group,
+        stop: async () => {
+          this._brokerConsumers.delete(consumer);
+          await consumer.stop();
+        },
+      };
+    }
+    // A reader of the application: the hub may pause it, and it starts paused when a pause holds.
+    const reader: BrokerReader = {
+      endpoints: [...endpoints.values()],
+      start,
+      consumer: undefined,
+      isPaused: false,
+    };
+    const held = this._pauseOf(reader);
+    if (held === undefined) {
+      reader.consumer = await start();
+      this._brokerConsumers.add(reader.consumer);
+    } else {
+      reader.isPaused = true;
+      this._tellPaused(reader, held, true);
+    }
+    this._brokerReaders.add(reader);
     return {
       group,
       stop: async () => {
-        this._brokerConsumers.delete(consumer);
-        await consumer.stop();
+        this._brokerReaders.delete(reader);
+        const consumer = reader.consumer;
+        reader.consumer = undefined;
+        if (consumer !== undefined) {
+          this._brokerConsumers.delete(consumer);
+          await consumer.stop();
+        }
       },
     };
+  }
+
+  /** The pause of the hub that holds one of the reader's endpoints, when one does. */
+  private _pauseOf(reader: BrokerReader): MessagingReaderCommand | undefined {
+    for (const endpoint of reader.endpoints) {
+      const held = messagingCommandTool.pauseOf('broker', endpoint);
+      if (held !== undefined) {
+        return held;
+      }
+    }
+    return undefined;
+  }
+
+  /** Stops the consumers the command names; a consumer of several topics pauses as a whole. */
+  private async _pauseReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const reader of [...this._brokerReaders]) {
+      if (
+        reader.isPaused ||
+        !reader.endpoints.some((e) => messagingCommandTool.matches(command, e))
+      ) {
+        continue;
+      }
+      reader.isPaused = true;
+      const consumer = reader.consumer;
+      reader.consumer = undefined;
+      if (consumer !== undefined) {
+        this._brokerConsumers.delete(consumer);
+        await consumer.stop();
+      }
+      this._tellPaused(reader, command, true);
+    }
+  }
+
+  /** Starts again the paused consumers the command names, when no other pause holds them. */
+  private async _resumeReaders(command: MessagingReaderCommand): Promise<void> {
+    for (const reader of [...this._brokerReaders]) {
+      if (
+        !reader.isPaused ||
+        !reader.endpoints.some((e) => messagingCommandTool.matches(command, e)) ||
+        this._pauseOf(reader) !== undefined
+      ) {
+        continue;
+      }
+      reader.isPaused = false;
+      const consumer = await reader.start();
+      // Stopped meanwhile: the subscription or the broker was closed while it started.
+      if (!this._brokerReaders.has(reader)) {
+        await consumer.stop();
+        continue;
+      }
+      reader.consumer = consumer;
+      this._brokerConsumers.add(consumer);
+      this._tellPaused(reader, command, false);
+    }
+  }
+
+  /** Reports the new state of every endpoint of a reader. */
+  private _tellPaused(
+    reader: BrokerReader,
+    command: MessagingReaderCommand,
+    isPaused: boolean,
+  ): void {
+    const change = {
+      ...(command.reason === undefined ? {} : { reason: command.reason }),
+      ...(command.by === undefined ? {} : { by: command.by }),
+    };
+    for (const endpoint of reader.endpoints) {
+      if (isPaused) {
+        messagingHookTool.paused(brokerHooks, endpoint, change);
+      } else {
+        messagingHookTool.resumed(brokerHooks, endpoint, change);
+      }
+    }
   }
 
   private async _ensure(topics: readonly string[]): Promise<void> {

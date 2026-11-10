@@ -650,4 +650,41 @@ describe('[10.4] endpoints', () => {
     await broker.close();
     messagingHookTool.$testReset();
   });
+
+  it('[10.4.4] a command of the hub pauses a reader and a resume starts it again', async () => {
+    const changes: string[] = [];
+    brokers.hook({
+      endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),
+      endpointResumed: (e) => void changes.push(`resumed ${e.target}`),
+    });
+    const broker = await openMemory('pausing');
+    const got: number[] = [];
+    const subscription = await broker.subscribe({
+      topics: ['orders.order-created', 'orders.order-paid'],
+      purpose: 'billing',
+      handler: (message) => {
+        got.push((message.data as { id: number }).id);
+        return Promise.resolve();
+      },
+    });
+    await broker.$leyyo.pauseReaders({ target: 'orders.order-paid', reason: 'downstream is down' });
+    await broker.$leyyo.pauseReaders({ target: 'orders.order-paid' });
+    await broker.publish('orders.order-created', { data: { id: 1 } });
+    await broker.drain();
+    await broker.$leyyo.resumeReaders({ source: 'another-broker' });
+    await broker.$leyyo.resumeReaders({ source: 'pausing' });
+    await broker.publish('orders.order-created', { data: { id: 2 } });
+    await broker.drain();
+    await settle();
+    expect(got).not.toContain(1);
+    expect(got).toContain(2);
+    expect(changes).toEqual([
+      'paused orders.order-created downstream is down',
+      'paused orders.order-paid downstream is down',
+      'resumed orders.order-created',
+      'resumed orders.order-paid',
+    ]);
+    await subscription.stop();
+    await broker.close();
+  });
 });

@@ -4,6 +4,7 @@ import {
   type HookTransport,
   type HookAddOptions,
   testResets,
+  messagingCommandTool,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
@@ -127,6 +128,17 @@ export class BrokerPoolImpl implements BrokerPool {
 
 /** The brokers of the process: `brokers.get('main')`. */
 export const brokers: BrokerPool = new BrokerPoolImpl();
+
+// The readers of every broker take the pause and resume of the hub, when MESSAGING_COMMANDS
+// names `broker` (leyyo/common-mono `docs/hooks.md`, section 7.4).
+messagingCommandTool.register('broker', {
+  pause: async (command) => {
+    await Promise.all(brokers.list().map((b) => b.$leyyo.pauseReaders(command)));
+  },
+  resume: async (command) => {
+    await Promise.all(brokers.list().map((b) => b.$leyyo.resumeReaders(command)));
+  },
+});
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.broker.brokers', () => {

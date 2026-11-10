@@ -227,6 +227,16 @@ section 7), through the same hooks and the hub's area `sources`:
 - Leyyo's own `leyyo.*` topics are never reported.
 - A producer is declared at bootstrap for every `@Publish` method, or by `broker.declare(topic)`.
 
+### Pausing readers
+
+With `MESSAGING_COMMANDS=broker` the readers take the pause and resume of the hub
+(`broker.pause-reader`, `broker.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4).
+A command names readers by `service`, `pod`, `source`, `target` and `group`; a consumer of several
+topics pauses as a whole, by stopping it, and starts again on a resume. A pod takes the pauses that
+hold when it starts, and a reader subscribed later starts paused when one holds. The new state goes
+up as `broker.endpoint-paused` and `broker.endpoint-resumed`, with the command's `reason` and
+`by`. Leyyo's own `leyyo.*` consumers are never paused.
+
 ### Topic policies
 
 A topic may be given by its policy (`MessagingPolicy` of `@leyyo/core`, section 7.2 of
