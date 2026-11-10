@@ -8,7 +8,10 @@ import {
   propagation,
   sourceHookTool,
   messagingHookTool,
+  messagingPolicyTool,
   type MessagingEndpointInput,
+  type MessagingPolicy,
+  type MessagingTarget,
   sourceSettings,
   systemInfo,
   ValidationError,
@@ -100,7 +103,11 @@ export interface BrokerMessage<D = unknown> {
 
 /** A consumer: the topics, what it is for, and what it does with each message. */
 export interface SubscribeOptions<D = unknown> {
-  readonly topics: string | readonly string[];
+  /**
+   * The topics, by name or by their policy (`MessagingPolicy` of `@leyyo/core`); a service outside
+   * a policy's readers is refused.
+   */
+  readonly topics: MessagingTarget | readonly MessagingTarget[];
   /** The purpose of the consumer; the group is `<service>.<purpose>`. */
   readonly purpose: string;
   /** Why the consumer is there, in a few words; it goes to the central application with it. */
@@ -373,17 +380,34 @@ export abstract class BrokerBase<
   }
 
   /**
-   * Publishes one message; the topic is created once when it is missing.
+   * Publishes one message; the topic is created once when it is missing. The topic may be given
+   * by its policy; a service outside its writers is warned about once, the message still goes.
    * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.reserved-header`.
    * @throws {BrokerUnavailableError} When the broker does not take it.
    */
-  async publish<D>(topic: string, input: PublishInput<D>): Promise<void> {
+  async publish<D>(topic: MessagingTarget, input: PublishInput<D>): Promise<void> {
     await this.publishMany(topic, [input]);
   }
 
   /** Publishes messages of one topic together. */
-  async publishMany<D>(topic: string, inputs: readonly PublishInput<D>[]): Promise<void> {
+  async publishMany<D>(topic: MessagingTarget, inputs: readonly PublishInput<D>[]): Promise<void> {
     await this._brokerPublish(topic, inputs, false);
+  }
+
+  /**
+   * Declares that the service writes the topic, before its first message: the central
+   * application learns of the producer at start (`@Publish` does it at bootstrap).
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, and `leyyo.core.messaging.not-allowed`
+   * when the service is not among the writers of the topic's policy.
+   */
+  declare(topic: MessagingTarget): void {
+    const name = messagingPolicyTool.nameOf(topic);
+    this._checkTopic(name, false, false);
+    messagingPolicyTool.checkDeclared('broker', topic, 'writer');
+    messagingHookTool.declared(
+      brokerHooks,
+      this._writerEndpoint(name, messagingPolicyTool.policyOf(topic)),
+    );
   }
 
   /**
@@ -439,11 +463,15 @@ export abstract class BrokerBase<
   }
 
   private async _brokerPublish<D>(
-    topic: string,
+    target: MessagingTarget,
     inputs: readonly PublishInput<D>[],
     isLeyyo: boolean,
   ): Promise<void> {
+    const topic = messagingPolicyTool.nameOf(target);
     this._checkTopic(topic, false, isLeyyo);
+    if (!isLeyyo) {
+      messagingPolicyTool.warnUsed('broker', target, 'writer');
+    }
     if (inputs.length === 0) {
       return;
     }
@@ -454,25 +482,34 @@ export abstract class BrokerBase<
     });
     brokerMetrics.published(this.name, topic, messages.length);
     if (!isLeyyo) {
-      this._writerOf(topic)();
+      this._writerOf(topic, messagingPolicyTool.policyOf(target))();
     }
   }
 
   /** The marker of the producer side of a topic, made on its first publish. */
-  private _writerOf(topic: string): () => void {
+  private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
     let marker = this._brokerWriters.get(topic);
     if (marker === undefined) {
-      marker = messagingHookTool.observer(brokerHooks, {
-        area: 'broker',
-        tech: this.tech,
-        source: this.name,
-        role: 'writer',
-        target: topic,
-        own: this._brokerOwnHooks,
-      });
+      marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
       this._brokerWriters.set(topic, marker);
     }
     return marker;
+  }
+
+  /** The endpoint of the producer side of a topic. */
+  private _writerEndpoint(
+    topic: string,
+    policy: MessagingPolicy | undefined,
+  ): MessagingEndpointInput {
+    return {
+      area: 'broker',
+      tech: this.tech,
+      source: this.name,
+      role: 'writer',
+      target: topic,
+      ...(policy === undefined ? {} : { policy }),
+      own: this._brokerOwnHooks,
+    };
   }
 
   private async _brokerSubscribe<D>(
@@ -481,9 +518,19 @@ export abstract class BrokerBase<
     service: string | undefined,
     instance: string | undefined,
   ): Promise<Subscription> {
-    const topics = typeof options.topics === 'string' ? [options.topics] : [...options.topics];
-    topics.forEach((t) => {
-      this._checkTopic(t, true, isLeyyo);
+    const targets: readonly MessagingTarget[] = Array.isArray(options.topics)
+      ? (options.topics as readonly MessagingTarget[])
+      : [options.topics as MessagingTarget];
+    const policies = new Map<string, MessagingPolicy>();
+    const topics = targets.map((t) => {
+      const name = messagingPolicyTool.nameOf(t);
+      this._checkTopic(name, true, isLeyyo);
+      const policy = messagingPolicyTool.policyOf(t);
+      if (policy !== undefined && !isLeyyo) {
+        messagingPolicyTool.checkDeclared('broker', policy, 'reader');
+        policies.set(name, policy);
+      }
+      return name;
     });
     if (!NAME.test(options.purpose)) {
       throw new DeveloperError('leyyo.broker.invalid-purpose', 'A purpose is kebab-case', {
@@ -527,6 +574,7 @@ export abstract class BrokerBase<
     const endpoints = new Map<string, MessagingEndpointInput>();
     if (!isLeyyo) {
       for (const topic of topics) {
+        const policy = policies.get(topic);
         const endpoint = {
           area: 'broker',
           tech: this.tech,
@@ -537,6 +585,7 @@ export abstract class BrokerBase<
           mode: options.isBroadcast === true ? 'broadcast' : 'shared',
           purpose: options.purpose,
           ...(options.reason === undefined ? {} : { reason: options.reason }),
+          ...(policy === undefined ? {} : { policy }),
           own: this._brokerOwnHooks,
         } as const;
         messagingHookTool.declared(brokerHooks, endpoint);

@@ -2,6 +2,7 @@ import { Injectable, OnBootstrap, OnShutdown, packageGuard } from '@leyyo/core';
 import { listeners } from './listener.ts';
 import { brokerMetrics } from './metrics.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
+import { producers } from './producer.ts';
 
 // The pool with the methods the package uses itself.
 const brokerPool = brokers as BrokerPoolImpl;
@@ -18,7 +19,7 @@ const checked = new Set<string>();
 @Injectable()
 export class BrokerHost {
   /**
-   * Opens every attached broker, then subscribes the listeners.
+   * Opens every attached broker, declares the producers, then subscribes the listeners.
    * @throws {DeveloperError} the checks of `listeners.mount`.
    */
   @OnBootstrap()
@@ -26,6 +27,7 @@ export class BrokerHost {
     brokerPool.verify();
     await Promise.all(brokerPool.list().map((c) => c.connect()));
     await this._attachInfra();
+    producers.declare();
     await listeners.mount();
   }
 

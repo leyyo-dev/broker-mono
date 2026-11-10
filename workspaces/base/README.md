@@ -225,6 +225,28 @@ section 7), through the same hooks and the hub's area `sources`:
 - `broker.endpoint-assigned`: the Kafka partitions of the pod after every rebalance
   (`{ partitions: [0, 3] }`), when they changed.
 - Leyyo's own `leyyo.*` topics are never reported.
+- A producer is declared at bootstrap for every `@Publish` method, or by `broker.declare(topic)`.
+
+### Topic policies
+
+A topic may be given by its policy (`MessagingPolicy` of `@leyyo/core`, section 7.2 of
+`docs/hooks.md`) wherever it is given by its name: `subscribe`, `publish`, `declare`, `@OnEvent`,
+`@Publish`. The owner keeps it in its types package:
+
+```ts
+export const OrderCreated = {
+  target: 'orders.order-created',
+  owner: 'order-service',
+  access: { readers: ['billing-service', 'mail-service'] },
+  category: 'order',
+} as const satisfies MessagingPolicy;
+
+@OnEvent(OrderCreated)
+```
+
+- A consumer, or a declared producer, outside the policy fails with the developer error
+  `leyyo.core.messaging.not-allowed`; a message published outside it still goes, with one warning.
+- The endpoint records carry the policy, and `isOutsidePolicy` when the service is outside it.
 
 ### Domain topics of the hub
 

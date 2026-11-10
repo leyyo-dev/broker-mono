@@ -4,12 +4,14 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  messagingPolicyTool,
   registry,
   stereotypes,
   token,
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  type MessagingTarget,
   testResets,
 } from '@leyyo/core';
 import type { BrokerMessage, Subscription } from './base.ts';
@@ -63,7 +65,7 @@ const listenerDef = builtin('leyyo.broker.Listener', () =>
 );
 
 const onEventDef = builtin('leyyo.broker.OnEvent', () =>
-  defineEndpoint<readonly string[]>({
+  defineEndpoint<readonly MessagingTarget[]>({
     fqn: 'leyyo.broker.OnEvent',
     context: 'event',
     validate: (topics) => {
@@ -96,8 +98,10 @@ export const Listener = listenerDef.factory((options?: ListenerOptions) =>
 /**
  * A method of a `@Listener` that handles the messages of a topic (or several). The data goes
  * through `@Input` first; data that does not pass it goes to the dead letters without retries.
+ * A topic may be given by its policy (`MessagingPolicy` of `@leyyo/core`):
+ * `@OnEvent(OrderCreated)`; a service outside its readers is refused at bootstrap.
  */
-export const OnEvent = onEventDef.factory((topic: string, ...more: string[]) =>
+export const OnEvent = onEventDef.factory((topic: MessagingTarget, ...more: MessagingTarget[]) =>
   onEventDef.decorate([topic, ...more]),
 );
 
@@ -151,10 +155,12 @@ class ListenerPoolImpl implements ListenerPool {
     const [host] = registry.decoratorsOf(cls, { def: listenerDef });
     const options = (host?.options as ListenerOptions | undefined) ?? {};
     const plans = new Map<string, HandlerPlan>();
+    const targets: MessagingTarget[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onEventDef })) {
       const member = entry.member ?? '';
       const plan = compileHandler(cls, member, { ...compile, joinScope: true });
-      for (const topic of entry.options as readonly string[]) {
+      for (const target of entry.options as readonly MessagingTarget[]) {
+        const topic = messagingPolicyTool.nameOf(target);
         const other = plans.get(topic);
         if (other !== undefined) {
           throw new DeveloperError(
@@ -169,10 +175,11 @@ class ListenerPoolImpl implements ListenerPool {
           );
         }
         plans.set(topic, plan);
+        targets.push(target);
       }
     }
     return brokers.get(options.broker).subscribe({
-      topics: [...plans.keys()],
+      topics: targets,
       purpose: options.purpose ?? this._purposeOf(cls),
       handler: (message) => this._handle(plans, message),
       ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),

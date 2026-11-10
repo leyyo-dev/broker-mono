@@ -10,7 +10,10 @@ import {
   Secret,
   sourceHookTool,
   sourceHooks,
+  messagingHookTool,
+  systemInfo,
   type HookTransport,
+  type MessagingPolicy,
   type SourceClosed,
   type SourceOpened,
 } from '@leyyo/core';
@@ -606,5 +609,45 @@ describe('[10.4] endpoints', () => {
     expect(observed.map((e) => (e as { role: string }).role).sort()).toEqual(['reader', 'writer']);
     await subscription.stop();
     await broker.close();
+  });
+
+  it('[10.4.2] a topic given by its policy: readers outside it are refused, the endpoints carry it', async () => {
+    const declared: object[] = [];
+    brokers.hook({ endpointDeclared: (e) => void declared.push(e) });
+    const self = systemInfo.serviceName ?? 'unknown';
+    const closed: MessagingPolicy = {
+      target: 'orders.order-created',
+      owner: 'order-service',
+      access: { readers: ['billing-service'], writers: [] },
+    };
+    const mine: MessagingPolicy = { target: 'orders.order-paid', owner: self, category: 'order' };
+    const broker = await openMemory('policies');
+    expect(
+      await codeOf(() =>
+        broker.subscribe({ topics: closed, purpose: 'billing', handler: () => Promise.resolve() }),
+      ),
+    ).toBe('leyyo.core.messaging.not-allowed');
+    expect(
+      await codeOf(() => {
+        broker.declare(closed);
+        return Promise.resolve();
+      }),
+    ).toBe('leyyo.core.messaging.not-allowed');
+    broker.declare(mine);
+    const subscription = await broker.subscribe({
+      topics: [mine],
+      purpose: 'billing',
+      handler: () => Promise.resolve(),
+    });
+    await broker.publish(closed, { data: { id: 1 } });
+    await broker.drain();
+    await settle();
+    expect(declared).toEqual([
+      expect.objectContaining({ role: 'writer', target: 'orders.order-paid', policy: mine }),
+      expect.objectContaining({ role: 'reader', target: 'orders.order-paid', policy: mine }),
+    ]);
+    await subscription.stop();
+    await broker.close();
+    messagingHookTool.$testReset();
   });
 });

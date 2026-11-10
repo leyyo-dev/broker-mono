@@ -51,7 +51,9 @@ export {
   Producer,
   Publish,
   published,
+  producers,
   type ProduceOptions,
   type ProducerOptions,
+  type ProducerPool,
   type PublishSpec,
 } from './producer.ts';

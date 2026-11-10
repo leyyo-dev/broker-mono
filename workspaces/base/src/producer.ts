@@ -8,6 +8,7 @@ import {
   stereotypes,
   type AnyClass,
   type IoOptions,
+  type MessagingTarget,
   type UniversalDecorator,
 } from '@leyyo/core';
 import { brokers } from './pool.ts';
@@ -20,7 +21,8 @@ export interface ProducerOptions {
 
 /** Options of `@Publish`. */
 export interface PublishSpec {
-  readonly topic: string;
+  /** The topic, by name or by its policy. */
+  readonly topic: MessagingTarget;
   /** The version of the payload's shape; 1 by default. */
   readonly dataVersion?: number;
 }
@@ -103,11 +105,39 @@ export const Producer = producerDef.factory(
 /**
  * A method of a `@Producer` that publishes its first argument to the topic; the second argument
  * takes the key and the headers (`ProduceOptions`). Its body is replaced;
- * write `return published(data, options)`.
+ * write `return published(data, options)`. The topic may be given by its policy
+ * (`@Publish(OrderCreated)`); the producer is declared at bootstrap, and a service outside the
+ * policy's writers is refused then.
  */
-export const Publish = publishDef.factory((topic: string, options: { dataVersion?: number } = {}) =>
-  publishDef.decorate({ ...options, topic }),
+export const Publish = publishDef.factory(
+  (topic: MessagingTarget, options: { dataVersion?: number } = {}) =>
+    publishDef.decorate({ ...options, topic }),
 );
+
+/** The producers of the process. */
+export interface ProducerPool {
+  /**
+   * Declares the topic of every `@Publish` method to its broker, so the central application
+   * learns of the producers at start. `BrokerHost` calls it at bootstrap, after the brokers open.
+   * @throws {DeveloperError} `leyyo.broker.not-found`, `leyyo.core.messaging.not-allowed`.
+   */
+  declare(): void;
+}
+
+class ProducerPoolImpl implements ProducerPool {
+  declare(): void {
+    for (const cls of registry.classesBy(producerDef)) {
+      const [host] = registry.decoratorsOf(cls, { def: producerDef });
+      const broker = brokers.get((host?.options as ProducerOptions | undefined)?.broker);
+      for (const entry of registry.decoratorsOf(cls, { def: publishDef })) {
+        broker.declare((entry.options as PublishSpec).topic);
+      }
+    }
+  }
+}
+
+/** The producers of the process. */
+export const producers: ProducerPool = new ProducerPoolImpl();
 
 /**
  * The body of a `@Publish` method, replaced by `@Producer`; it takes the method's arguments, so
