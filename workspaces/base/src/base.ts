@@ -1,6 +1,7 @@
 import {
   asl,
   BaseError,
+  connections,
   correlation,
   DeveloperError,
   logger,
@@ -928,17 +929,25 @@ export abstract class BrokerBase<
     return systemInfo.hostname.toLowerCase().replace(/[^a-z0-9-]/g, '-');
   }
 
+  /**
+   * Runs a call of the broker: an optional broker known to be down fails at once, and the result
+   * of the call tells its state (`connections` of `@leyyo/core`).
+   */
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
-    if (!this.isConnected) {
-      throw new BrokerUnavailableError({ broker: this.name, op });
-    }
+    const connection = connections.find('broker', this.name);
+    connection?.assertUp();
     try {
-      return await call();
-    } catch (e) {
-      if (e instanceof BaseError) {
-        throw e;
+      if (!this.isConnected) {
+        throw new BrokerUnavailableError({ broker: this.name, op });
       }
-      throw BrokerUnavailableError.from(e, { broker: this.name, op });
+      const result = await call();
+      connection?.report();
+      return result;
+    } catch (e) {
+      const error =
+        e instanceof BaseError ? e : BrokerUnavailableError.from(e, { broker: this.name, op });
+      connection?.report(error);
+      throw error;
     }
   }
 }

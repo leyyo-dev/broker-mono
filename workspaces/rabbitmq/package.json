@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-rabbitmq",
-  "version": "4.1.46",
+  "version": "4.1.47",
   "description": "The RabbitMQ driver of the Leyyo broker, through rabbitmq-client",
   "keywords": [
     "leyyo",
@@ -56,11 +56,11 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^4.1.0",
-    "@leyyo/core": "^4.1.147"
+    "@leyyo/core": "^4.1.188"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
-    "@leyyo/core": "^4.1.147"
+    "@leyyo/core": "^4.1.188"
   },
   "dependencies": {
     "rabbitmq-client": "^5.1.0"

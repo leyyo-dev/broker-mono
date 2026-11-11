@@ -1,11 +1,44 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { config } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { config, connections } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
-import { BrokerHost, brokers } from '@leyyo/broker';
-import { BrokerMemory } from '@leyyo/broker/testing';
+import {
+  BrokerHost,
+  BrokerSetup,
+  BrokerUnavailableError,
+  brokers,
+  Listener,
+  listeners,
+  OnEvent,
+  Producer,
+  Publish,
+  published,
+} from '@leyyo/broker';
+import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
 
-afterEach(() => {
+/** A memory broker whose open fails while `failOpen` is set. */
+class FlakyBroker extends BrokerMemory {
+  failOpen: Error | undefined;
+
+  /** The setup of a flaky broker. */
+  static flaky(name: string): BrokerSetup<FlakyBroker, BrokerMemoryOptions> {
+    return new BrokerSetup<FlakyBroker, BrokerMemoryOptions>(
+      name,
+      (settings, n) => new FlakyBroker(n, settings),
+      undefined,
+    );
+  }
+
+  protected override open(): Promise<void> {
+    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await listeners.stop();
+  connections.$testReset();
+  listeners.$testReset();
   brokers.$testReset();
   health.$testReset();
   config.$testReset();
@@ -22,6 +55,57 @@ describe('[7.1] health checks', () => {
       critical: false,
     });
     await main.close();
+    await host.close();
+  });
+
+  it('[7.1.2] a required broker that cannot open stops the start', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const main = FlakyBroker.flaky('main').configure({}).attach();
+    main.failOpen = new BrokerUnavailableError({ broker: 'main', op: 'connect' });
+    await expect(new BrokerHost().connect()).rejects.toBeInstanceOf(BrokerUnavailableError);
+  });
+
+  // Last: its listener and producer stay in the registry, bound to the broker `events`.
+  it('[7.1.3] an optional broker that cannot open lets the start go on, fails fast, comes back and subscribes its listeners', async () => {
+    vi.useFakeTimers();
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const got: unknown[] = [];
+    @Listener({ broker: 'events', purpose: 'audit' })
+    class AuditListener {
+      @OnEvent('audits.entry-written')
+      written(data: unknown): Promise<void> {
+        got.push(data);
+        return Promise.resolve();
+      }
+    }
+    @Producer({ broker: 'events' })
+    class AuditProducer {
+      @Publish('audits.entry-written')
+      written(data: unknown): Promise<void> {
+        return published(data);
+      }
+    }
+    const events = FlakyBroker.flaky('events').configure({}).optional().attach();
+    events.failOpen = new BrokerUnavailableError({ broker: 'events', op: 'connect' });
+    const host = new BrokerHost();
+    await host.connect();
+    expect(listeners.list()).toHaveLength(0);
+    expect((await health.check()).components['broker-events']).toMatchObject({
+      status: 'DOWN',
+      critical: false,
+      required: false,
+      usedBy: [AuditProducer.name, AuditListener.name],
+    });
+    await expect(events.publish('audits.entry-written', { data: 1 })).rejects.toBeInstanceOf(
+      BrokerUnavailableError,
+    );
+    events.failOpen = undefined;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connections.find('broker', 'events')?.isUp).toBe(true);
+    expect(listeners.list()).toHaveLength(1);
+    await events.publish('audits.entry-written', { data: 2 });
+    await events.drain();
+    expect(got).toEqual([2]);
     await host.close();
   });
 });

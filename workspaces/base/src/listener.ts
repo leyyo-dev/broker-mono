@@ -1,9 +1,11 @@
 import {
   builtin,
   compileHandler,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
+  logger,
   messagingPolicyTool,
   registry,
   stereotypes,
@@ -14,8 +16,18 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { BrokerMessage, Subscription } from './base.ts';
+import type { BrokerMessage, SubscribeOptions, Subscription } from './base.ts';
+import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokers } from './pool.ts';
+
+const log = logger.named('leyyo.broker.listeners');
+
+/** A listener of an optional broker that is down, subscribed once the broker is back. */
+interface WaitingListener {
+  readonly cls: AnyClass;
+  readonly broker: string;
+  readonly options: SubscribeOptions;
+}
 
 /** Options of `@Listener`; they hold for every event of the class. */
 export interface ListenerOptions {
@@ -114,31 +126,72 @@ export interface ListenerMountOptions extends CompileOptions {
 /** The listeners of the process: subscribed once, after the brokers are open. */
 export interface ListenerPool {
   /**
-   * Compiles the listener methods and subscribes each class with its topics. `BrokerHost` calls
-   * it at bootstrap.
+   * Compiles the listener methods and subscribes each class with its topics; the class becomes a
+   * user of its broker. A listener of an optional broker that is down waits for it
+   * (`mountWaiting`). `BrokerHost` calls it at bootstrap.
    * @throws {DeveloperError} `leyyo.broker.duplicate-topic`, `leyyo.broker.not-found`, the checks
    * of `subscribe` and of `compileHandler`.
    */
   mount(options?: ListenerMountOptions): Promise<void>;
+  /**
+   * Subscribes the listeners of an optional broker that was down when they were mounted;
+   * `BrokerHost` calls it once the broker is back. A listener whose broker is still down keeps
+   * waiting.
+   */
+  mountWaiting(broker: string): Promise<void>;
   /** Stops every subscription; `BrokerHost` calls it at shutdown, before the brokers close. */
   stop(): Promise<void>;
   /** The running subscriptions, one per listener class. */
   list(): Subscription[];
-  /** Only for tests: forgets the subscriptions without stopping them. */
+  /** Only for tests: forgets the subscriptions and the waiting listeners without stopping them. */
   $testReset(): void;
 }
 
 class ListenerPoolImpl implements ListenerPool {
   private readonly _subscriptions: Subscription[] = [];
+  private readonly _waiting: WaitingListener[] = [];
 
   async mount(options: ListenerMountOptions = {}): Promise<void> {
     const { listeners = registry.classesBy(listenerDef), ...compile } = options;
     for (const cls of listeners) {
-      this._subscriptions.push(await this._subscribe(cls, compile));
+      const entry = this._prepare(cls, compile);
+      // The class listens on the broker (`usedBy` of /infra/ready).
+      const connection = connections.find('broker', entry.broker);
+      connection?.use(cls.name);
+      if (connection !== undefined && !connection.isRequired && !connection.isUp) {
+        this._waiting.push(entry);
+        continue;
+      }
+      try {
+        this._subscriptions.push(await brokers.get(entry.broker).subscribe(entry.options));
+      } catch (e) {
+        if (!this._isDown(entry.broker, e)) {
+          throw e;
+        }
+        this._waiting.push(entry);
+      }
+    }
+  }
+
+  async mountWaiting(broker: string): Promise<void> {
+    for (const entry of this._waiting.filter((w) => w.broker === broker)) {
+      try {
+        const subscription = await brokers.get(broker).subscribe(entry.options);
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        this._subscriptions.push(subscription);
+      } catch (e) {
+        if (this._isDown(broker, e)) {
+          // Down again: the broker is tried again in the background and comes back here.
+          return;
+        }
+        this._waiting.splice(this._waiting.indexOf(entry), 1);
+        log.error('a listener could not subscribe', e, { broker, listener: entry.cls.name });
+      }
     }
   }
 
   async stop(): Promise<void> {
+    this._waiting.length = 0;
     const running = this._subscriptions.splice(0);
     await Promise.allSettled(running.map((s) => s.stop()));
   }
@@ -149,9 +202,19 @@ class ListenerPoolImpl implements ListenerPool {
 
   $testReset(): void {
     this._subscriptions.length = 0;
+    this._waiting.length = 0;
   }
 
-  private async _subscribe(cls: AnyClass, compile: CompileOptions): Promise<Subscription> {
+  /** Whether the error is of an optional broker that is down; its listeners wait for it then. */
+  private _isDown(broker: string, e: unknown): boolean {
+    const connection = connections.find('broker', broker);
+    return (
+      e instanceof BrokerUnavailableError && connection !== undefined && !connection.isRequired
+    );
+  }
+
+  /** Compiles the methods of a listener class into the options of its subscription. */
+  private _prepare(cls: AnyClass, compile: CompileOptions): WaitingListener {
     const [host] = registry.decoratorsOf(cls, { def: listenerDef });
     const options = (host?.options as ListenerOptions | undefined) ?? {};
     const plans = new Map<string, HandlerPlan>();
@@ -178,18 +241,22 @@ class ListenerPoolImpl implements ListenerPool {
         targets.push(target);
       }
     }
-    return brokers.get(options.broker).subscribe({
-      topics: targets,
-      purpose: options.purpose ?? this._purposeOf(cls),
-      handler: (message) => this._handle(plans, message),
-      ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
-      ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
-      ...(options.retries === undefined ? {} : { retries: options.retries }),
-      ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
-      ...(options.retryMaxDelayMs === undefined
-        ? {}
-        : { retryMaxDelayMs: options.retryMaxDelayMs }),
-    });
+    return {
+      cls,
+      broker: brokers.get(options.broker).name,
+      options: {
+        topics: targets,
+        purpose: options.purpose ?? this._purposeOf(cls),
+        handler: (message) => this._handle(plans, message),
+        ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
+        ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
+        ...(options.retries === undefined ? {} : { retries: options.retries }),
+        ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+        ...(options.retryMaxDelayMs === undefined
+          ? {}
+          : { retryMaxDelayMs: options.retryMaxDelayMs }),
+      },
+    };
   }
 
   /** Runs the method of the topic; an error result is thrown, so the broker tries again. */

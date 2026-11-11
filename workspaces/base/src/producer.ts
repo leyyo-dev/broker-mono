@@ -1,5 +1,6 @@
 import {
   builtin,
+  connections,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -129,6 +130,8 @@ class ProducerPoolImpl implements ProducerPool {
     for (const cls of registry.classesBy(producerDef)) {
       const [host] = registry.decoratorsOf(cls, { def: producerDef });
       const broker = brokers.get((host?.options as ProducerOptions | undefined)?.broker);
+      // The class publishes to the broker (`usedBy` of /infra/ready).
+      connections.find('broker', broker.name)?.use(cls.name);
       for (const entry of registry.decoratorsOf(cls, { def: publishDef })) {
         broker.declare((entry.options as PublishSpec).topic);
       }

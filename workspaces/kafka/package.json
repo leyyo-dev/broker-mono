@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-kafka",
-  "version": "4.1.46",
+  "version": "4.1.47",
   "description": "The Kafka driver of the Leyyo broker, through the official Confluent client",
   "keywords": [
     "leyyo",
@@ -55,11 +55,11 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^4.1.0",
-    "@leyyo/core": "^4.1.147"
+    "@leyyo/core": "^4.1.188"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
-    "@leyyo/core": "^4.1.147"
+    "@leyyo/core": "^4.1.188"
   },
   "dependencies": {
     "@confluentinc/kafka-javascript": "^1.11.0"

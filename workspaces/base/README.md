@@ -129,6 +129,21 @@ export class OrderProducer {
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
 
+## Optional connections
+
+Every broker is required: one that cannot open at bootstrap stops the start. A broker the
+application can run without says so where it is defined:
+
+```ts
+BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
+```
+
+When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
+in the background; its publishes fail at once with `BrokerUnavailableError` until it is back,
+logged once too. A call that fails with `BrokerUnavailableError` marks it down the same way. Its
+listeners do not stop the start: they subscribe once the broker is back. Its health check shows
+`required: false`, and `usedBy` lists its `@Listener` and `@Producer` classes.
+
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `BrokerHost` gives every broker a
