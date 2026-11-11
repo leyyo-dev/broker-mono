@@ -129,7 +129,7 @@ export class BrokerPoolImpl implements BrokerPool {
 /** The brokers of the process: `brokers.get('main')`. */
 export const brokers: BrokerPool = new BrokerPoolImpl();
 
-// The readers of every broker take the pause and resume of the hub, when MESSAGING_COMMANDS
+// The readers of every broker take the pause and resume of the hub, when HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`)
 // names `broker` (leyyo/common-mono `docs/hooks.md`, section 7.4).
 messagingCommandTool.register('broker', {
   pause: async (command) => {
