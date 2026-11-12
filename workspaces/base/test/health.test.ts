@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, connections } from '@leyyo/core';
+import { config, connections, tasks } from '@leyyo/core';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -107,5 +107,38 @@ describe('[7.1] health checks', () => {
     await events.drain();
     expect(got).toEqual([2]);
     await host.close();
+  });
+});
+
+describe('[7.2] tasks of leyyo run', () => {
+  // After [7.1.3]: its listener and producer stay in the registry, bound to the broker `events`.
+  it('[7.2.1] a task run opens the broker and declares the producers but subscribes no listener', async () => {
+    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    const got: unknown[] = [];
+    @Listener({ broker: 'events', purpose: 'report' })
+    class ReportListener {
+      @OnEvent('reports.report-made')
+      made(data: unknown): Promise<void> {
+        got.push(data);
+        return Promise.resolve();
+      }
+    }
+    expect(ReportListener.name).toBe('ReportListener');
+    const events = BrokerMemory.create('events').configure({}).attach();
+    const declare = vi.spyOn(events, 'declare');
+    tasks.$testRequest('broker.replay');
+    try {
+      const host = new BrokerHost();
+      await host.connect();
+      expect(events.isConnected).toBe(true);
+      expect(declare).toHaveBeenCalledWith('audits.entry-written');
+      expect(listeners.list()).toHaveLength(0);
+      await events.publish('reports.report-made', { data: 1 });
+      await events.drain();
+      expect(got).toEqual([]);
+      await host.close();
+    } finally {
+      tasks.$testReset();
+    }
   });
 });

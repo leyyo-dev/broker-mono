@@ -5,6 +5,7 @@ import {
   OnBootstrap,
   OnShutdown,
   packageGuard,
+  tasks,
 } from '@leyyo/core';
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
@@ -30,7 +31,9 @@ export class BrokerHost {
   /**
    * Opens every attached broker, declares the producers, then subscribes the listeners. A
    * required broker that fails stops the start; an optional one (`.optional()`) is tried again in
-   * the background, and its listeners subscribe once it is back.
+   * the background, and its listeners subscribe once it is back. In a task of `leyyo run` the
+   * listeners are not mounted (`tasks.isTask`): the brokers open and the producers are declared,
+   * so the task may publish, but nothing takes messages.
    * @throws {DeveloperError} the checks of `listeners.mount`.
    */
   @OnBootstrap()
@@ -49,7 +52,9 @@ export class BrokerHost {
     );
     await this._attachInfra();
     producers.declare();
-    await listeners.mount();
+    if (!tasks.isTask) {
+      await listeners.mount();
+    }
   }
 
   /** Stops the listeners, then closes every broker; one that fails to close keeps no other open. */
@@ -87,13 +92,15 @@ export class BrokerHost {
 
   /**
    * Tells whether a broker known to be down is back; once it is, the listeners that waited for it
-   * subscribe.
+   * subscribe (not in a task of `leyyo run`).
    */
   private async _probe(broker: BrokerBase): Promise<void> {
     await (broker.isConnected ? broker.ping() : broker.connect());
     // Up before the listeners subscribe, or their calls would fail at once again.
     connections.find('broker', broker.name)?.report();
-    await listeners.mountWaiting(broker.name);
+    if (!tasks.isTask) {
+      await listeners.mountWaiting(broker.name);
+    }
   }
 
   /** The state of a broker for its health check, once it was opened. */

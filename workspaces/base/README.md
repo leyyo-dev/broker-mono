@@ -121,7 +121,8 @@ export class OrderProducer {
 - Both are injectable; their stereotypes are `listener` and `producer`.
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
   `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs` and `retryMaxDelayMs`. They are subscribed at bootstrap,
-  after the brokers open, and stopped at shutdown.
+  after the brokers open, and stopped at shutdown. In a task of `leyyo run` (`tasks.isTask` of
+  `@leyyo/core`) the brokers open and the producers are declared, but no listener is subscribed.
 - A listener method runs through the handler pipeline of `@leyyo/core` in the event context of its
   message: middleware, `@Input`, duration limits. The message itself is only in the handler
   context (`ctx.get(EVENT_MESSAGE)`), never in the async local storage. Data that does not pass `@Input` goes to the dead letters
