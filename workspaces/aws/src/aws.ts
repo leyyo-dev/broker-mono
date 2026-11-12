@@ -234,10 +234,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { sns, sqs } = this._ready();
-    const bound = await this._bind(
-      BrokerAws.queueNameOf(options.group, this._isFifo()),
-      options.topics,
-    );
+    // A replay reads the queue that keeps the dead letters of the .dlq topic.
+    const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
+    const bound = await this._bind(BrokerAws.queueNameOf(queue, this._isFifo()), options.topics);
     const abort = new AbortController();
     const done = this._loop(bound.url, options, abort.signal);
     return {

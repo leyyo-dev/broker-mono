@@ -30,6 +30,8 @@ export type BrokerMemoryOptions = BrokerOptions;
 export class BrokerMemory extends BrokerBase<MemoryTopics> {
   private readonly _topics: MemoryTopics = new Map();
   private readonly _groups = new Map<string, Group>();
+  /** Where the readers of kept dead letters (`isKept`) are, by topic: what they took is gone. */
+  private readonly _kept = new Map<string, Map<string, number>>();
   private _isConnected = false;
 
   /** The setup of a memory broker. */
@@ -99,8 +101,10 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
 
   protected consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const existing = this._groups.get(options.group);
+    const keptKey = options.isKept === true ? options.topics.join(',') : undefined;
     const offset =
       existing?.offset ??
+      (keptKey === undefined ? undefined : this._kept.get(keptKey)) ??
       new Map(
         options.topics.map((t) => [
           t,
@@ -117,6 +121,10 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
           this._groups.delete(options.group);
         }
         await group.chain;
+        if (keptKey !== undefined) {
+          // Like a queue: the dead letters a replay took do not come to the next one.
+          this._kept.set(keptKey, group.offset);
+        }
       },
     });
   }

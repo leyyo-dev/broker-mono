@@ -215,6 +215,48 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await sub.stop();
       await deadSub.stop();
     });
+
+    it(`[${n}.2.3] replays the dead letters to their topic, without the dlq headers`, async () => {
+      const name = topic('replayed');
+      used.push(name);
+      let isBroken = true;
+      let failures = 0;
+      const handled: BrokerMessage[] = [];
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('replayed'),
+        fromBeginning: true,
+        retries: 0,
+        handler: (m) => {
+          if (isBroken) {
+            failures++;
+            return Promise.reject(new Error('broken'));
+          }
+          handled.push(m);
+          return Promise.resolve();
+        },
+      });
+      await broker.publish(name, { key: 'a', data: 1 });
+      await broker.publish(name, { key: 'b', data: 2 });
+      await until(() => failures === 2, waitMs);
+      isBroken = false;
+      // The moves to the dead letters may still be on their way: replay until both came back.
+      let moved = 0;
+      const until2 = Date.now() + waitMs;
+      while (moved < 2 && Date.now() < until2) {
+        moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 3000) })).moved;
+      }
+      expect(moved).toBe(2);
+      await until(() => handled.length === 2, waitMs);
+      expect(handled.map((m) => m.data).sort()).toEqual([1, 2]);
+      expect(handled.map((m) => m.key).sort()).toEqual(['a', 'b']);
+      for (const m of handled) {
+        expect(Object.keys(m.headers).filter((h) => h.startsWith('dlq-'))).toEqual([]);
+      }
+      // Nothing is left: a replay moves nothing more.
+      expect((await broker.replay(name, { idleMs: 500 })).moved).toBe(0);
+      await sub.stop();
+    });
   });
 
   describe(`[${n}.3] checks`, () => {

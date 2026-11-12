@@ -228,7 +228,9 @@ export class BrokerAzure extends BrokerBase<
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { admin } = this._ready();
-    const subscription = BrokerAzure.subscriptionOf(options.group);
+    // A replay reads the subscription that keeps the dead letters of the .dlq topic.
+    const subscription =
+      options.isKept === true ? DEAD_LETTERS : BrokerAzure.subscriptionOf(options.group);
     for (const topic of options.topics) {
       await this._subscribe(topic, subscription, options.isBroadcast);
     }

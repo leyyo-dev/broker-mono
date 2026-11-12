@@ -51,6 +51,15 @@ await main.subscribe({
   `dlq-error`, `dlq-attempts` and `dlq-topic` headers. The wait doubles with every try, from
   `retryDelayMs` (1000) up to `retryMaxDelayMs` (30000): 1 s, 2 s, 4 s... Data that does not pass
   its `@Input` is not tried again.
+- `broker.replay(topic, { limit, idleMs })` moves the dead letters of `<topic>.dlq` back to
+  `<topic>` (key, data and headers, without the `dlq-*` ones), so its consumers try them again; it
+  ends after `limit` messages or when none came for `idleMs` (5000), and answers `{ topic, moved }`.
+  Each one is sent before it leaves the dead letters: a stop between the two sends it twice, never
+  loses it. Run it once the cause is fixed, as a task of the application:
+  `leyyo run broker.replay orders.order-created [--broker <name>] [--limit <n>] [--idle-ms <ms>]`.
+  It reads what the driver keeps for the `.dlq` topic (the RabbitMQ and SQS queue, the Pub/Sub and
+  Service Bus subscription), or the log from the start with the group `<service>.dlq-replay`
+  (Kafka, NATS), so a second replay moves only what came since.
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
 - Every message runs in an `event` context with the `messaging` fields of `@leyyo/core`: `system`
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
@@ -299,35 +308,37 @@ None: the package reads no environment variable.
 
 The error classes the package defines.
 
-| Error                     | Extends                   | Message                                                       |
-| ------------------------- | ------------------------- | ------------------------------------------------------------- |
-| `BrokerUnavailableError`  | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                     |
-| `HookReplyInvalidError`   | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply    |
-| `HookRequestTimeoutError` | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms |
+| Error                     | Extends                   | Message                                                                       |
+| ------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
+| `BrokerReplayEndedError`  | `ConflictError`           | The replay of {{topic}} on broker {{broker}} has ended; the dead letter stays |
+| `BrokerUnavailableError`  | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                                     |
+| `HookReplyInvalidError`   | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                    |
+| `HookRequestTimeoutError` | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                 |
 
 ## Developer error codes
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                | Message                                                                           |
-| ----------------------------------- | --------------------------------------------------------------------------------- |
-| `leyyo.broker.attached`             | This broker setup is already attached; create a new one                           |
-| `leyyo.broker.duplicate-name`       | A broker of this name is already attached                                         |
-| `leyyo.broker.duplicate-topic`      | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
-| `leyyo.broker.invalid-data-version` | A data version is a positive integer                                              |
-| `leyyo.broker.invalid-group`        | A group service is kebab-case                                                     |
-| `leyyo.broker.invalid-instance`     | A group instance is kebab-case                                                    |
-| `leyyo.broker.invalid-name`         | A broker name is kebab-case                                                       |
-| `leyyo.broker.invalid-options`      | ${option} is a non-negative integer                                               |
-| `leyyo.broker.invalid-purpose`      | A purpose is kebab-case                                                           |
-| `leyyo.broker.invalid-topic`        | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq |
-| `leyyo.broker.missing-options`      | A broker setup needs .configure(...) before .attach()                             |
-| `leyyo.broker.no-publish`           | @Producer ${cls.name} has no @Publish methods                                     |
-| `leyyo.broker.no-topics`            | @OnEvent takes at least one topic                                                 |
-| `leyyo.broker.not-a-producer`       | A @Publish method runs only in a @Producer class                                  |
-| `leyyo.broker.not-found`            | No broker of this name                                                            |
-| `leyyo.broker.repeated-option`      | .${method}() can be called once on a broker setup                                 |
-| `leyyo.broker.reserved-header`      | The broker writes this header                                                     |
+| Code                                   | Message                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------- |
+| `leyyo.broker.attached`                | This broker setup is already attached; create a new one                           |
+| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                         |
+| `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
+| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                              |
+| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                     |
+| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                    |
+| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                       |
+| `leyyo.broker.invalid-options`         | ${option} is a non-negative integer                                               |
+| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                           |
+| `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq |
+| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                             |
+| `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                     |
+| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                 |
+| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                  |
+| `leyyo.broker.not-found`               | No broker of this name                                                            |
+| `leyyo.broker.repeated-option`         | .${method}() can be called once on a broker setup                                 |
+| `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                |
+| `leyyo.broker.reserved-header`         | The broker writes this header                                                     |
 
 ## Literals
 

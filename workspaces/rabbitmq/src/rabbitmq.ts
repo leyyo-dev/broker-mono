@@ -169,7 +169,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   protected consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { client } = this._ready();
     const concurrency = this.resolved().concurrency ?? 1;
-    const queue = options.group;
+    // A replay reads the queue that keeps the dead letters of the .dlq topic.
+    const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
     const consumer = client.createConsumer(
       {
         queue,

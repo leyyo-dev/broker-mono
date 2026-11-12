@@ -21,6 +21,7 @@ import {
   type HookSet,
   type SourceSettings,
 } from '@leyyo/core';
+import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import { brokerMetrics, type ConsumeResult } from './metrics.ts';
@@ -177,6 +178,28 @@ export interface WireConsumerOptions {
    * partitions (`{ partitions: [0, 3] }`). A driver without assignments never calls it.
    */
   readonly onAssigned?: (topic: string, details: Readonly<Record<string, unknown>>) => void;
+  /**
+   * Reads the dead letters the broker keeps for a `.dlq` topic (the queue, subscription or stream
+   * `createTopics` made for it), not a queue of the group: `replay` sets it. A driver whose
+   * groups read a log from its start (Kafka, NATS) reads with the group as usual.
+   */
+  readonly isKept?: boolean;
+}
+
+/** Options of `replay`. */
+export interface ReplayOptions {
+  /** At most this many dead letters are moved; every one by default. */
+  readonly limit?: number;
+  /** The replay ends when no dead letter came for this long; 5 seconds by default. */
+  readonly idleMs?: number;
+}
+
+/** What a replay did. */
+export interface ReplayResult {
+  /** The topic the dead letters went back to. */
+  readonly topic: string;
+  /** How many were moved. */
+  readonly moved: number;
 }
 
 /** A consumer of the driver. */
@@ -207,6 +230,10 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const DLQ = '.dlq';
+/** How long a replay waits for the next dead letter before it ends. */
+const REPLAY_IDLE_MS = 5000;
+/** How long a replay waits for its partitions (`assignsPartitions`) before it ends with none. */
+const REPLAY_ASSIGN_MS = 60_000;
 /** Topics of Leyyo itself (the hook transport); an application never names one. */
 const LEYYO_TOPIC = 'leyyo.';
 
@@ -438,6 +465,102 @@ export abstract class BrokerBase<
     return this._brokerSubscribe(options, false, undefined, undefined);
   }
 
+  /**
+   * Moves the dead letters of `<topic>.dlq` back to `<topic>`, with their key, data and headers
+   * but without the `dlq-*` headers, so the consumers of the topic try them again (a message that
+   * fails again goes back to the dead letters). Each one is sent before it leaves the dead letters:
+   * a stop between the two sends it twice, never loses it. Ends after `limit` messages or when
+   * none came for `idleMs`. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
+   * once the cause of the failures is fixed; never by a service while it serves.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic` for a `.dlq` topic or an invalid one,
+   * `leyyo.broker.invalid-options` for a limit or wait that is not a positive integer.
+   * @throws {BrokerUnavailableError} When the broker does not take them.
+   */
+  async replay(topic: string, options: ReplayOptions = {}): Promise<ReplayResult> {
+    this._checkTopic(topic, false, true);
+    const limit = options.limit ?? Number.POSITIVE_INFINITY;
+    const idleMs = options.idleMs ?? REPLAY_IDLE_MS;
+    for (const [option, value] of [
+      ['limit', options.limit],
+      ['idleMs', options.idleMs],
+    ] as const) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
+        throw new DeveloperError(
+          'leyyo.broker.invalid-options',
+          `${option} of a replay is a positive integer`,
+          {
+            broker: this.name,
+            option,
+            value,
+            hint: 'A replay moves at most limit dead letters and ends when none came for idleMs milliseconds.',
+            fix: `Give ${option} as a whole number of 1 or more, e.g. replay(topic, { limit: 100, idleMs: 5000 }), or leave it out.`,
+          },
+        );
+      }
+    }
+    const dlq = topic + DLQ;
+    const owner = systemInfo.serviceName ?? 'service';
+    let moved = 0;
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const idle = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(finish, idleMs);
+    };
+    const consumer = await this._run('replay', async () => {
+      await this._ensure([topic, dlq]);
+      return this.consume({
+        group: `${owner}.dlq-replay`,
+        topics: [dlq],
+        fromBeginning: true,
+        isBroadcast: false,
+        isKept: true,
+        // The wait for the next dead letter starts once the partitions are there.
+        onAssigned: () => {
+          idle();
+        },
+        onMessage: async (_topic, wire) => {
+          if (moved >= limit) {
+            // Not handled: it stays among the dead letters for the next replay.
+            throw new BrokerReplayEndedError({ broker: this.name, topic });
+          }
+          moved++;
+          idle();
+          const headers = Object.fromEntries(
+            Object.entries(wire.headers).filter(([name]) => !name.startsWith('dlq-')),
+          );
+          await this.send(topic, [
+            { ...(wire.key === undefined ? {} : { key: wire.key }), value: wire.value, headers },
+          ]);
+          if (moved >= limit) {
+            finish();
+          }
+        },
+      });
+    });
+    if (this.assignsPartitions) {
+      // A group joins before it reads: give the join its time, then wait idleMs from it.
+      timer = setTimeout(finish, Math.max(idleMs, REPLAY_ASSIGN_MS));
+    } else {
+      idle();
+    }
+    try {
+      await done;
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      await consumer.stop();
+    }
+    log.info('dead letters replayed', { broker: this.name, topic, moved });
+    return { topic, moved: Math.min(moved, limit) };
+  }
+
   /** Creates topics that are missing; for setup commands and tests. */
   async ensureTopics(topics: readonly string[]): Promise<void> {
     topics.forEach((t) => {
@@ -445,6 +568,12 @@ export abstract class BrokerBase<
     });
     await this._run('ensureTopics', () => this._ensure(topics));
   }
+
+  /**
+   * Whether a consumer reads only after the driver assigned it its share (Kafka's partitions,
+   * told by `onAssigned`); a replay then waits for that before it counts the idle time.
+   */
+  protected readonly assignsPartitions: boolean = false;
 
   /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
   protected abstract open(): Promise<void>;

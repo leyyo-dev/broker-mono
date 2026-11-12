@@ -186,7 +186,10 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const client = this._ready();
-    const names = options.topics.map((t) => BrokerGcp.subscriptionOf(options.group, t));
+    // A replay reads the subscription that keeps the dead letters of the .dlq topic.
+    const names = options.topics.map((t) =>
+      options.isKept === true ? t : BrokerGcp.subscriptionOf(options.group, t),
+    );
     for (const [index, topic] of options.topics.entries()) {
       await this._subscribe(names[index] ?? '', topic, options.isBroadcast);
     }

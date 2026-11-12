@@ -9,12 +9,15 @@ export {
   type BrokerOptions,
   type BrokerSettings,
   type PublishInput,
+  type ReplayOptions,
+  type ReplayResult,
   type SubscribeOptions,
   type Subscription,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
 } from './base.ts';
+export { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 export { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 export { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
@@ -28,6 +31,7 @@ export {
   type BrokerHookTransportOptions,
 } from './hook-transport.ts';
 export { brokerHubTopics } from './hub-topics.ts';
+export { brokerReplayTask, type BrokerReplayTask } from './replay-task.ts';
 export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
 export {

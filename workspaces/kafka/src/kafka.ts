@@ -167,6 +167,9 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     }
   }
 
+  /** A consumer reads once its partitions are assigned (`onAssigned`). */
+  protected override readonly assignsPartitions: boolean = true;
+
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const consumer = this._ready().kafka.consumer({
       kafkaJS: { groupId: options.group, fromBeginning: options.fromBeginning },
