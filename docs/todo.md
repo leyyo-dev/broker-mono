@@ -9,7 +9,3 @@
   not run against Service Bus or its emulator; run it with `BROKER_AZURE_CONNECTION_STRING`. Their
   replay (`isKept`: the SQS queue and the `dead-letters` subscription of `<topic>.dlq`, 2026-11-12)
   has not run on a server either.
-- [4][mid] **Hook transport on real servers** (2026-11-08): `brokerHookTransport` is tested only
-  with `BrokerMemory`. On Kafka a reply group joins with a delay, so the first request of a
-  channel may miss an answer that comes back very fast; check it against `my-kafka-test` and, if
-  it does, start the reply subscription earlier or with `fromBeginning`.

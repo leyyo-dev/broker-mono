@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import {
+  brokerHookReplier,
+  brokerHookTransport,
   BrokerUnavailableError,
   type BrokerBase,
   type BrokerMessage,
@@ -291,6 +293,24 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         BrokerUnavailableError,
       );
       await broker.connect();
+    });
+  });
+
+  describe(`[${n}.6] hook transport`, () => {
+    it(`[${n}.6.1] the first request of a channel gets its answer, also when it comes back at once`, async () => {
+      // A channel of this run only: leyyo.<prefix>.ping and its .reply.
+      const channel = `${prefix}.ping`;
+      used.push(`leyyo.${channel}`, `leyyo.${channel}.reply`);
+      await brokerHookReplier(broker, { group: purpose('replier') }).answer(channel, (q) =>
+        Promise.resolve({ pong: (q as { n: number }).n }),
+      );
+      const transport = brokerHookTransport(broker, {
+        group: purpose('asker'),
+        instance: 'pod-a',
+        timeoutMs: waitMs,
+      });
+      expect(await transport.request(channel, { n: 1 })).toEqual({ pong: 1 });
+      expect(await transport.request(channel, { n: 2 })).toEqual({ pong: 2 });
     });
   });
 }

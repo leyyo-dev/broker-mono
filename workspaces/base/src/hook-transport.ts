@@ -190,6 +190,11 @@ class BrokerHookTransportImpl implements HookTransport {
           purpose: `hook-reply-${dashed(channel)}`,
           // Every instance hears every answer and takes only those of its own requests.
           isBroadcast: true,
+          // The first answer may come back at once: read before the first request goes, and from
+          // the start of the topic, since a new Kafka group fixes its offset only after joining.
+          // Answers to other requests are dropped by their id.
+          waitsForAssignment: true,
+          fromBeginning: true,
           retries: 0,
           handler: (message: BrokerMessage) => {
             this._answer(message);
@@ -255,6 +260,8 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
         topics: topicOf(channel),
         purpose: purposeOf(channel),
         isBroadcast: options?.mode === 'broadcast',
+        // A request may come right after the replier starts: read before answer() returns.
+        waitsForAssignment: true,
         handler: (message: BrokerMessage) => this._reply(channel, message, handler),
       },
       this._group,

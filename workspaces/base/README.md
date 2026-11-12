@@ -61,6 +61,9 @@ await main.subscribe({
   Service Bus subscription), or the log from the start with the group `<service>.dlq-replay`
   (Kafka, NATS), so a second replay moves only what came since.
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
+- `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
+  share (the partitions of Kafka), at most 30 s (logged when it takes longer); a driver without
+  assignments reads at once anyway.
 - Every message runs in an `event` context with the `messaging` fields of `@leyyo/core`: `system`
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
   `attempt`. A driver adds only what it alone has (`kafkaCall` of `@leyyo/broker-kafka`).
@@ -204,7 +207,12 @@ leyyo.{channel}.reply`; the other side answers on that topic with the same `requ
     `BaseError` carrying the received name. An answer that is not a `HookReply` rejects with
     `HookReplyInvalidError`, no answer within `timeoutMs` (10000) with `HookRequestTimeoutError`.
     The answers of a channel are read by one broadcast subscription of the transport, started by
-    its first request; two transports on one broker in a process need their own `instance`.
+    its first request; two transports on one broker in a process need their own `instance`. The
+    first request waits until that subscription reads (`waitsForAssignment`, the partitions of
+    Kafka), and it reads from the start of the reply topic, since a new Kafka group fixes its
+    offset only after it joined: an answer that comes back at once is never missed (checked on
+    Kafka, RabbitMQ, NATS and Pub/Sub, 2026-11-12); answers to other requests are dropped by their
+    id. `answer` of the replier waits for its assignment too.
 - `brokerHookReplier(broker, { group?, instance? })` is the other side of `request`, for a server
   of hooks:
 

@@ -140,6 +140,13 @@ export interface SubscribeOptions<D = unknown> {
   readonly retryDelayMs?: number;
   /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
   readonly retryMaxDelayMs?: number;
+  /**
+   * `subscribe` answers once the driver assigned the consumer its share (Kafka's partitions), at
+   * most `ASSIGN_WAIT_MS` (30 s); a driver without assignments reads at once anyway. For a
+   * consumer that must not miss what is published right after it starts, such as the answers of
+   * a request: a new Kafka group reads only what comes after it joined.
+   */
+  readonly waitsForAssignment?: boolean;
 }
 
 /** A running consumer. */
@@ -232,6 +239,8 @@ const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const DLQ = '.dlq';
 /** How long a replay waits for the next dead letter before it ends. */
 const REPLAY_IDLE_MS = 5000;
+/** The longest wait of `subscribe` for the assignment (`SubscribeOptions.waitsForAssignment`). */
+const ASSIGN_WAIT_MS = 30_000;
 /** How long a replay waits for its partitions (`assignsPartitions`) before it ends with none. */
 const REPLAY_ASSIGN_MS = 60_000;
 /** Topics of Leyyo itself (the hook transport); an application never names one. */
@@ -741,6 +750,13 @@ export abstract class BrokerBase<
         endpoints.set(topic, endpoint);
       }
     }
+    let assigned: () => void = () => undefined;
+    const isAssigned =
+      options.waitsForAssignment === true && this.assignsPartitions
+        ? new Promise<void>((resolve) => {
+            assigned = resolve;
+          })
+        : undefined;
     const start = (): Promise<WireConsumer> =>
       this._run('subscribe', async () => {
         await this._ensure([
@@ -757,6 +773,7 @@ export abstract class BrokerBase<
             return this._handle(topic, group, wire, options.handler, retry);
           },
           onAssigned: (topic, details) => {
+            assigned();
             const endpoint = endpoints.get(topic);
             if (endpoint !== undefined) {
               messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
@@ -767,6 +784,7 @@ export abstract class BrokerBase<
     if (isLeyyo) {
       const consumer = await start();
       this._brokerConsumers.add(consumer);
+      await this._assignment(isAssigned, group);
       return {
         group,
         stop: async () => {
@@ -786,6 +804,7 @@ export abstract class BrokerBase<
     if (held === undefined) {
       reader.consumer = await start();
       this._brokerConsumers.add(reader.consumer);
+      await this._assignment(isAssigned, group);
     } else {
       reader.isPaused = true;
       this._tellPaused(reader, held, true);
@@ -1051,6 +1070,30 @@ export abstract class BrokerBase<
           fix: "Name the topic after your own domain: 'orders.order-created' instead of 'leyyo.orders.order-created'.",
         },
       );
+    }
+  }
+
+  /** Waits for the assignment of a new consumer (`waitsForAssignment`), at most `ASSIGN_WAIT_MS`. */
+  private async _assignment(isAssigned: Promise<void> | undefined, group: string): Promise<void> {
+    if (isAssigned === undefined) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const isLate = await Promise.race([
+      isAssigned.then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(true);
+        }, ASSIGN_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (isLate) {
+      log.warn('a consumer got no assignment in time; it may miss what came meanwhile', {
+        broker: this.name,
+        group,
+        waitedMs: ASSIGN_WAIT_MS,
+      });
     }
   }
 
