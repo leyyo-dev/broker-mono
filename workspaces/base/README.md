@@ -139,6 +139,11 @@ export class OrderProducer {
   message: middleware, `@Input`, duration limits. The message itself is only in the handler
   context (`ctx.get(EVENT_MESSAGE)`), never in the async local storage. Data that does not pass `@Input` goes to the dead letters
   without retries.
+- The headers of a message, names in lower case, are the request of its caller (`CALL_REQUEST` of
+  `@leyyo/core`): `@Authenticate` of `@leyyo/security` on a listener method verifies a token the
+  publisher sent (`publish(topic, { data, headers: { authorization: 'Bearer ...' } })`), when
+  the message is handled. A token that expired while the message waited fails it, so a publisher
+  sends tokens only on topics read soon, or a token of its own service.
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
 

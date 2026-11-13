@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   asl,
+  CALL_REQUEST,
   callHandler,
   container,
   defineAslRules,
@@ -77,6 +78,7 @@ class ShipmentListener {
       handler: callHandler.name,
       inContext: asl.find(EVENT_MESSAGE) !== undefined,
       inHandler: ctx.find(EVENT_MESSAGE)?.topic,
+      authorization: ctx.find(CALL_REQUEST)?.headers['authorization'],
       correlationId: asl.correlationId,
     });
     return Promise.resolve();
@@ -184,6 +186,17 @@ describe('[5.1] listener', () => {
         correlationId: 'c-7',
       },
     ]);
+  });
+
+  it('[5.1.8] the headers of a message are the request of its caller, names in lower case', async () => {
+    const broker = await open();
+    await listeners.mount({ listeners: [ShipmentListener] });
+    await broker.publish('orders.order-shipped', {
+      data: {},
+      headers: { Authorization: 'Bearer t-1' },
+    });
+    await broker.drain();
+    expect(calls[0]?.['authorization']).toBe('Bearer t-1');
   });
 });
 

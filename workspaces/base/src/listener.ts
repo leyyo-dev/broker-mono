@@ -1,5 +1,6 @@
 import {
   builtin,
+  CALL_REQUEST,
   compileHandler,
   connections,
   defineEndpoint,
@@ -266,9 +267,17 @@ class ListenerPoolImpl implements ListenerPool {
       return;
     }
     // The plan joins the event context the broker opened, with its correlation id and messaging
-    // fields; the message itself stays in the handler context (ctx.6.2).
+    // fields; the message itself stays in the handler context (ctx.6.2). Its headers are the
+    // caller's request (`CALL_REQUEST`), so `@Authenticate` reads a token the publisher sent.
+    const request = {
+      headers: Object.fromEntries(
+        Object.entries(message.headers).map(([name, value]) => [name.toLowerCase(), value]),
+      ),
+      query: {},
+    };
     const result = await plan.invoke(message.data, (ctx) => {
       ctx.setLocal(EVENT_MESSAGE, message);
+      ctx.setLocal(CALL_REQUEST, request);
     });
     if (!result.ok) {
       throw result.error;
