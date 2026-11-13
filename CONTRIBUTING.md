@@ -64,14 +64,15 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
 - Every driver runs the shared suite of `@leyyo/broker/testing` (`brokerSuite`) against a real
   server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
   them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.
-  | Variable                         | Local container                                               |
-  | -------------------------------- | ------------------------------------------------------------- |
-  | `BROKER_KAFKA_BROKERS`           | `my-kafka-test` (`localhost:9095`)                            |
-  | `BROKER_RABBITMQ_URL`            | `my-rabbitmq`                                                 |
-  | `BROKER_NATS_SERVERS`            | `my-nats` (`127.0.0.1:14222`)                                 |
-  | `BROKER_AWS_ENDPOINT`            | `my-localstack`, with `BROKER_AWS_REGION`                     |
-  | `BROKER_GCP_EMULATOR_HOST`       | `my-pubsub-emulator`                                          |
-  | `BROKER_AZURE_CONNECTION_STRING` | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
+  | Variable                          | Local container                                               |
+  | --------------------------------- | ------------------------------------------------------------- |
+  | `BROKER_KAFKA_BROKERS`            | `my-kafka-test` (`localhost:9095`)                            |
+  | `BROKER_KAFKA_BROKERS` (Redpanda) | `my-redpanda` (`localhost:19092`)                             |
+  | `BROKER_RABBITMQ_URL`             | `my-rabbitmq`                                                 |
+  | `BROKER_NATS_SERVERS`             | `my-nats` (`127.0.0.1:14222`)                                 |
+  | `BROKER_AWS_ENDPOINT`             | `my-localstack`, with `BROKER_AWS_REGION`                     |
+  | `BROKER_GCP_EMULATOR_HOST`        | `my-pubsub-emulator`                                          |
+  | `BROKER_AZURE_CONNECTION_STRING`  | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
 
 ## Notes from the todo (2026-11-09)
 

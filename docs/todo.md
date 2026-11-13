@@ -1,7 +1,5 @@
 # Later phases
 
-- [2][low] **Redpanda** (phase 3): no package of its own; run the Kafka suite against it once and
-  say so in the README.
 - [3][acc] **AWS and Azure against real servers** (2026-11-08): `@leyyo/broker-aws` was last run
   against LocalStack before the `dsr` migration; `localstack/localstack:latest` now asks for an
   account token (`LOCALSTACK_AUTH_TOKEN`), so `my-localstack` does not start. Run its suite with

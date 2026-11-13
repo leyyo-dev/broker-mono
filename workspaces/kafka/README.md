@@ -53,6 +53,9 @@ BrokerKafka.create('events')
   topic creation can stay off.
 - A received message also has `kafkaCall.partition` and `kafkaCall.offset` (text, 64-bit) in its
   context, next to the `messaging` fields of `@leyyo/core`.
+- Redpanda speaks the Kafka protocol and needs no package of its own: give its brokers to this
+  driver. The driver's suite (publish and consume, retries, dead letters and their replay, the
+  hook transport, partitions after a rebalance) passed against Redpanda 26.2.7 on 2026-11-13.
 
 <!-- lists:start -->
 
