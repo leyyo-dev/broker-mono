@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
+  BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
+  BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -21,9 +23,12 @@ import {
   jetstream,
   jetstreamManager,
   type ConsumerConfig,
+  type ConsumerMessages,
   type JetStreamClient,
   type JetStreamManager,
   type JsMsg,
+  StorageType,
+  type StreamConfig,
 } from '@nats-io/jetstream';
 import { BrokerNatsConfig, type BrokerNatsOptions } from './config/nats.config.ts';
 import { natsCall } from './nats-call.ctx.ts';
@@ -56,10 +61,25 @@ interface StreamLoop {
   readonly stop: () => Promise<void>;
 }
 
-const KEY_HEADER = 'message-key';
+/** A partial stream config with its name. */
+type WithName<T extends { name: string }> = Partial<T> & Pick<T, 'name'>;
+
+/** One run of a consumer's loop, on one connection. */
+interface StreamRun {
+  readonly messages: ConsumerMessages;
+  /** Ends when the loop ends: stopped, or its connection or consumer went away. */
+  readonly done: Promise<void>;
+  readonly stream: string;
+  readonly name: string;
+}
+
 const ID_HEADER = 'Nats-Msg-Id';
 /** Broadcast consumers of an instance that is gone are removed by the server after this. */
 const BROADCAST_INACTIVE_MS = 5 * 60_000;
+/** How long the streams of Leyyo's own topics (`leyyo.*`, the hook transport) keep a message. */
+const LEYYO_MAX_AGE_MS = 24 * 3600_000;
+/** How long the streams of the answers of hook requests (`leyyo.*.reply`) keep one. */
+const REPLY_MAX_AGE_MS = 3600_000;
 
 const log = logger.named('leyyo.broker.nats');
 
@@ -72,10 +92,21 @@ const log = logger.named('leyyo.broker.nats');
  * consumer group is a durable pull consumer of that stream, so every group gets every message and
  * the instances of a group share them. A broadcast group gets a consumer of its own that the server
  * removes when its instance is gone. `<topic>.dlq` is a stream too, so dead letters are kept.
+ * The streams of Leyyo's own topics keep a message a day (`leyyo.*`), the answers of hook requests
+ * an hour (`leyyo.*.reply`); those of the application keep everything.
+ *
+ * The client reconnects without end (`maxReconnectAttempts: -1`, unless `.native(...)` says
+ * otherwise). When the connection closes for good anyway (e.g. its credentials were refused), the
+ * broker reports it down (its health check fails), opens a new one with a growing wait, and the
+ * consumers start again on it; a consumer whose loop ends otherwise starts again the same way.
  */
 export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   private readonly _library: BrokerNatsNative;
   private _connected: Connected | undefined;
+  /** The open under way, so two callers never build two connections. */
+  private _opening: Promise<void> | undefined;
+  /** Aborted by `disconnect`: ends the reconnecting and the restarts of the consumers. */
+  private _closing = new AbortController();
 
   /** The setup of a NATS broker. */
   static create(name?: string): BrokerNatsSetup {
@@ -119,10 +150,20 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
    * {DeveloperError} `leyyo.broker.nats.missing-servers` for an empty list of servers.
    */
-  protected async open(): Promise<void> {
+  protected open(): Promise<void> {
     if (this._connected !== undefined) {
-      return;
+      return Promise.resolve();
     }
+    if (this._closing.signal.aborted) {
+      this._closing = new AbortController();
+    }
+    this._opening ??= this._open().finally(() => {
+      this._opening = undefined;
+    });
+    return this._opening;
+  }
+
+  private async _open(): Promise<void> {
     const { servers, user, password, token } = this.resolved();
     if (servers.length === 0) {
       throw new DeveloperError('leyyo.broker.nats.missing-servers', 'Give at least one server', {
@@ -132,13 +173,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       });
     }
     const own = { servers, user, pass: password, token };
-    for (const key of ['servers', 'user', 'pass', 'token'] as const) {
-      if (own[key] !== undefined && this._library[key] !== undefined) {
-        log.warn(`${key} of .native(...) is overridden by the options`, { broker: this.name });
-      }
-    }
+    this.warnOverridden(own, this._library);
     const client = await connectNats({
       name: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
+      // The library gives up after 10 tries by default; a broker of a service never does.
+      maxReconnectAttempts: -1,
       ...this._library,
       servers: [...servers],
       ...(user === undefined ? {} : { user }),
@@ -151,14 +190,56 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       await client.close();
       throw e;
     }
+    void client.closed().then((e) => {
+      this._lost(client, e);
+    });
   }
 
   protected async disconnect(): Promise<void> {
+    this._closing.abort();
+    await this._opening?.catch(() => undefined);
     const connected = this._connected;
     this._connected = undefined;
     if (connected !== undefined) {
       await connected.client.close();
     }
+  }
+
+  /**
+   * The connection closed for good without `disconnect`: reports the broker down and opens a new
+   * one, with a growing wait, until it opens or the broker closes.
+   */
+  private _lost(client: NatsClient, cause: unknown): void {
+    if (this._connected?.client !== client) {
+      return;
+    }
+    this._connected = undefined;
+    const error =
+      cause === undefined
+        ? new BrokerUnavailableError({ broker: this.name, op: 'connection' })
+        : BrokerUnavailableError.from(cause, { broker: this.name, op: 'connection' });
+    log.error('the connection closed; opening a new one', error, { broker: this.name });
+    connections.find('broker', this.name)?.report(error);
+    const signal = this._closing.signal;
+    const isClosing = (): boolean => signal.aborted;
+    void (async () => {
+      for (let failures = 1; !isClosing() && !this.isConnected; failures++) {
+        await this.wait(this.retryDelayOf(failures), signal);
+        if (isClosing()) {
+          return;
+        }
+        try {
+          await this.open();
+          connections.find('broker', this.name)?.report();
+          log.info('the connection is open again', { broker: this.name });
+        } catch (e) {
+          log.warn('the connection could not open again; trying later', {
+            broker: this.name,
+            cause: e,
+          });
+        }
+      }
+    })();
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -169,7 +250,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
         headers.set(name, value);
       }
       if (m.key !== undefined) {
-        headers.set(KEY_HEADER, m.key);
+        headers.set(BROKER_KEY_HEADER, m.key);
       }
       await js.publish(topic, m.value, { msgID: randomUUID(), headers });
     }
@@ -178,13 +259,37 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { jsm } = this._ready();
     for (const topic of topics) {
-      // Adding a stream with the same settings again changes nothing.
-      await jsm.streams.add({
-        name: BrokerNats.streamOf(topic),
+      const name = BrokerNats.streamOf(topic);
+      const maxAgeMs = BrokerNats.maxAgeOf(topic);
+      const settings: WithName<StreamConfig> = {
+        name,
         subjects: [topic],
-        storage: 'file',
-      });
+        storage: StorageType.File,
+        ...(maxAgeMs === undefined ? {} : { max_age: nanos(maxAgeMs) }),
+      };
+      try {
+        // Adding a stream with the same settings again changes nothing.
+        await jsm.streams.add(settings);
+      } catch (e) {
+        // A stream of Leyyo made before it had a limit gets it; any other error stays.
+        if (maxAgeMs === undefined) {
+          throw e;
+        }
+        await jsm.streams.update(name, { max_age: nanos(maxAgeMs) });
+      }
     }
+  }
+
+  /**
+   * How long the stream of a topic keeps a message, in milliseconds: an hour for the answers of hook
+   * requests (`leyyo.*.reply`), a day for Leyyo's other topics, and no limit (`undefined`) for the
+   * topics of the application.
+   */
+  static maxAgeOf(topic: string): number | undefined {
+    if (!topic.startsWith('leyyo.')) {
+      return undefined;
+    }
+    return topic.endsWith('.reply') ? REPLY_MAX_AGE_MS : LEYYO_MAX_AGE_MS;
   }
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
@@ -196,9 +301,81 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     };
   }
 
-  /** Creates (or finds) the consumer of a group on the stream of a topic and starts its loop. */
+  /**
+   * Starts the loop of a group on the stream of a topic. A loop that ends while the consumer runs
+   * (its connection closed, its consumer was removed) starts again, with a growing wait.
+   */
   private async _consumeStream(topic: string, options: WireConsumerOptions): Promise<StreamLoop> {
-    const { js, jsm } = this._ready();
+    const stopping = new AbortController();
+    let run = await this._startStream(topic, options);
+    let restarting: Promise<void> | undefined;
+    const watch = (current: StreamRun): void => {
+      void current.done.then(() => {
+        if (!stopping.signal.aborted && !this._closing.signal.aborted) {
+          restarting = this._restartStream(topic, options, stopping.signal).then((next) => {
+            if (next !== undefined) {
+              run = next;
+              watch(next);
+            }
+          });
+        }
+      });
+    };
+    watch(run);
+    return {
+      stop: async () => {
+        stopping.abort();
+        await restarting;
+        await this._stopRun(run, options);
+      },
+    };
+  }
+
+  /** Starts a loop again once the connection is open; `undefined` when stopped meanwhile. */
+  private async _restartStream(
+    topic: string,
+    options: WireConsumerOptions,
+    signal: AbortSignal,
+  ): Promise<StreamRun | undefined> {
+    log.warn('a consumer ended; starting it again', { topic, group: options.group });
+    const isStopped = (): boolean => signal.aborted || this._closing.signal.aborted;
+    for (let failures = 1; ; failures++) {
+      await this.wait(this.retryDelayOf(failures), signal);
+      if (isStopped()) {
+        return undefined;
+      }
+      if (!this.isConnected) {
+        continue;
+      }
+      try {
+        const run = await this._startStream(topic, options);
+        if (isStopped()) {
+          await this._stopRun(run, options);
+          return undefined;
+        }
+        return run;
+      } catch (e) {
+        log.warn('a consumer could not start again; trying later', {
+          topic,
+          group: options.group,
+          cause: e,
+        });
+      }
+    }
+  }
+
+  /** Stops one run of a loop; a broadcast consumer is removed with it. */
+  private async _stopRun(run: StreamRun, options: WireConsumerOptions): Promise<void> {
+    await run.messages.close();
+    await run.done;
+    if (options.isBroadcast && this._connected !== undefined) {
+      await this._connected.jsm.consumers.delete(run.stream, run.name).catch(() => false);
+    }
+  }
+
+  /** Creates (or finds) the consumer of a group on the stream of a topic and starts reading it. */
+  private async _startStream(topic: string, options: WireConsumerOptions): Promise<StreamRun> {
+    const { js } = this._ready();
     const stream = BrokerNats.streamOf(topic);
     const ackWaitMs = this.resolved().ackWaitMs ?? 60_000;
     const settings: Partial<ConsumerConfig> = {
@@ -221,15 +398,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     })().catch((e: unknown) => {
       log.error('a consumer stopped', e, { stream, group: options.group });
     });
-    return {
-      stop: async () => {
-        await messages.close();
-        await done;
-        if (options.isBroadcast) {
-          await jsm.consumers.delete(stream, name).catch(() => false);
-        }
-      },
-    };
+    return { messages, done, stream, name };
   }
 
   /** The consumer's name: the durable one of a group, or the one the server gave a broadcast. */
@@ -265,7 +434,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     let messageId: string | undefined;
     for (const name of message.headers?.keys() ?? []) {
       const value = message.headers?.get(name) ?? '';
-      if (name === KEY_HEADER) {
+      if (name === BROKER_KEY_HEADER) {
         key = value;
       } else if (name === ID_HEADER) {
         messageId = value;
@@ -300,17 +469,6 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   }
 
   private _ready(): Connected {
-    if (this._connected === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The NATS connection exists once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._connected;
+    return this.requireOpen(this._connected, 'NATS connection');
   }
 }

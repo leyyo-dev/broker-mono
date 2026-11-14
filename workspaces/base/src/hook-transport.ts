@@ -76,6 +76,14 @@ const purposeOf = (channel: string): string => `hook-${dashed(channel)}`;
 
 const log = logger.named('leyyo.broker');
 
+/** How often `_probe` sends a probe again while none came back. */
+const PROBE_EVERY_MS = 250;
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 /** A request waiting for its answer. */
 interface Pending {
   readonly channel: string;
@@ -190,11 +198,11 @@ class BrokerHookTransportImpl implements HookTransport {
           purpose: `hook-reply-${dashed(channel)}`,
           // Every instance hears every answer and takes only those of its own requests.
           isBroadcast: true,
-          // The first answer may come back at once: read before the first request goes, and from
-          // the start of the topic, since a new Kafka group fixes its offset only after joining.
-          // Answers to other requests are dropped by their id.
+          // Only what comes after: a new pod never reads the answers of the past (all of them
+          // dropped by their id, but read one by one while its first request waits). Read before
+          // the first request goes; `_probe` makes sure the reading has begun.
           waitsForAssignment: true,
-          fromBeginning: true,
+          fromBeginning: false,
           retries: 0,
           handler: (message: BrokerMessage) => {
             this._answer(message);
@@ -204,6 +212,10 @@ class BrokerHookTransportImpl implements HookTransport {
         this._group,
         this._instance,
       );
+      replies = replies.then(async (subscription) => {
+        await this._probe(channel, replyTopic);
+        return subscription;
+      });
       this._replies.set(channel, replies);
       // A subscription that failed is tried again by the next request.
       replies.catch(() => {
@@ -211,6 +223,44 @@ class BrokerHookTransportImpl implements HookTransport {
       });
     }
     return replies;
+  }
+
+  /**
+   * Sends probes to the answers of a channel until one comes back, at most `timeoutMs`: a new
+   * Kafka group fixes where it starts some time after it joined, and an answer published before
+   * that would pass unread. The other instances drop the probes by their id.
+   */
+  private async _probe(channel: string, replyTopic: string): Promise<void> {
+    const id = randomUUID();
+    // Set by the answer, so kept in an object the compiler does not narrow.
+    const state = { isBack: false };
+    const back = new Promise<void>((resolve) => {
+      const done = (): void => {
+        state.isBack = true;
+        resolve();
+      };
+      this._pending.set(id, { channel, resolve: done, reject: done });
+    });
+    const end = Date.now() + this._timeoutMs;
+    try {
+      while (!state.isBack && Date.now() < end) {
+        // Re-sent until one arrives; another key every time, so it may land on any partition.
+        await this._broker.$leyyo.publish(replyTopic, {
+          key: randomUUID(),
+          data: hookReplyTool.ok(null),
+          headers: { [HOOK_REQUEST_ID_HEADER]: id },
+        });
+        await Promise.race([back, sleep(PROBE_EVERY_MS)]);
+      }
+    } finally {
+      this._pending.delete(id);
+    }
+    if (!state.isBack) {
+      log.warn('the answers of a hook channel may be missed: no probe came back', {
+        channel,
+        waitedMs: this._timeoutMs,
+      });
+    }
   }
 
   /**

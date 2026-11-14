@@ -30,7 +30,9 @@ standard TC39 decorators, `@leyyo/core` imported first.
 - No package reads environment variables itself; a broker reads its config section at bootstrap.
 - The correlation id travels in `correlation-id` (`correlation.toEvent` / `fromEvent` of
   `@leyyo/core`), the context fields marked `propagate` in the W3C `baggage` header
-  (`propagation`); the broker writes both and sets them again in the listener's context.
+  (`propagation`); the broker writes both and sets them again in the listener's context, the
+  baggage only when the broker trusts it (`isBaggageTrusted`, off by default). Dead letters drop the
+  headers the logger masks (`logger.piiKeys()`), so no credential is kept.
 - Topics and groups follow `nam.9`: `<domain>.<event-name>`, no version in the name (`dataVersion`
   travels in a header), groups `<service>.<purpose>`, one group per instance for a broadcast, and
   `<topic>.dlq` created and written only by the broker.

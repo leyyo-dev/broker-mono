@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
 import { BROKER_AZURE_CONFIG, BrokerAzure } from '@leyyo/broker-azure';
@@ -18,7 +18,7 @@ describe('[3.1] setup without Azure', () => {
   });
 
   it('[3.1.2] connecting without a connection is a developer error', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [envSource({ env: {} })] });
     const error = await BrokerAzure.create('none')
       .configure(BROKER_AZURE_CONFIG)
       .attach()
@@ -71,5 +71,66 @@ describe('[3.4] config', () => {
       delete process.env['BROKER_AZURE_ORDERS_CONNECTION_STRING'];
       delete process.env['BROKER_AZURE_ORDERS_SESSIONS'];
     }
+  });
+});
+
+describe('[3.5] receiving', () => {
+  it('[3.5.1] a receive that fails is logged and tried again; the worker goes on', async () => {
+    const broker = BrokerAzure.create('failing')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
+      .attach();
+    let calls = 0;
+    const got: string[] = [];
+    const receiver = {
+      receiveMessages: () => {
+        calls++;
+        if (calls === 1) {
+          return Promise.reject(new Error('link detached'));
+        }
+        if (calls === 2) {
+          return Promise.resolve([{ body: Buffer.from('"one"'), applicationProperties: {} }]);
+        }
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve([]);
+          }, 20),
+        );
+      },
+      completeMessage: () => Promise.resolve(),
+      abandonMessage: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const fake = {
+      messages: { createReceiver: () => receiver, close: () => Promise.resolve() },
+      admin: { subscriptionExists: () => Promise.resolve(true) },
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = fake;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: (_topic: string, message: { value: string }) => {
+          got.push(message.value);
+          return Promise.resolve();
+        },
+      });
+      await vi.waitFor(() => {
+        expect(got).toEqual(['"one"']);
+      }, 5000);
+      await consumer.stop();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      inner._client = undefined;
+    }
+    expect(unhandled).toEqual([]);
   });
 });

@@ -101,3 +101,33 @@ describe('[13.2] the task broker.replay', () => {
     }
   });
 });
+
+describe('[13.3] credentials', () => {
+  it('[13.3.1] a dead letter and its replay keep no credential headers', async () => {
+    isBroken = true;
+    await broker.publish('orders.order-created', {
+      data: 5,
+      headers: { Authorization: 'Bearer t-1', cookie: 's=1', 'X-Api-Key': 'k-1', tenant: 't-1' },
+    });
+    await broker.drain();
+    const dead = broker.native.get('orders.order-created.dlq') ?? [];
+    const headers = dead.at(-1)?.headers ?? {};
+    expect(Object.keys(headers).map((i) => i.toLowerCase())).not.toContain('authorization');
+    expect(headers['cookie']).toBeUndefined();
+    expect(headers['X-Api-Key']).toBeUndefined();
+    expect(headers['tenant']).toBe('t-1');
+    // A dead letter written before credentials were dropped loses them on its replay.
+    dead.push({ value: '6', headers: { authorization: 'Bearer t-2', tenant: 't-2' } });
+    isBroken = false;
+    expect((await broker.replay('orders.order-created', { idleMs: 50 })).moved).toBe(2);
+    await broker.drain();
+    expect(handled.slice(-2).map((m) => m.headers)).toEqual([
+      expect.objectContaining({ tenant: 't-1' }),
+      expect.objectContaining({ tenant: 't-2' }),
+    ]);
+    for (const message of handled.slice(-2)) {
+      expect(message.headers['authorization']).toBeUndefined();
+      expect(message.headers['Authorization']).toBeUndefined();
+    }
+  });
+});

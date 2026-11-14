@@ -20,7 +20,7 @@ describe('[3.1] setup without a server', () => {
   });
 
   it('[3.1.2] connecting without the servers of the config fails on the config', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [envSource({ env: {} })] });
     const broker = BrokerNats.create('none').configure(BROKER_NATS_CONFIG).attach();
     await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });

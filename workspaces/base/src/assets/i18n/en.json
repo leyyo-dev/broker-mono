@@ -1,4 +1,10 @@
 {
+  "leyyo.broker.ConsumeResult": {
+    "ok": "Handled",
+    "retried": "Handled after retries",
+    "dead-letter": "Sent to the dead letters",
+    "dropped": "Dropped"
+  },
   "leyyo.broker.error": {
     "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})",
     "HookRequestTimeoutError": "No answer on hook channel {{channel}} within {{timeoutMs}} ms",

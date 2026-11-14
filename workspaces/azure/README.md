@@ -57,6 +57,9 @@ BrokerAzure.create('events')
   no order. A failed message is given back, and the messages after it come again after it.
 - A broadcast group (`isBroadcast`) gets subscriptions that are removed when it stops, or five
   minutes after its instance is gone.
+- A receive that fails (a lost link, a namespace that went away) never ends a consumer: it is
+  logged, the broker is reported down, and the consumer tries again with a new receiver after a
+  growing wait (1 s doubled up to 30 s); the first receive that works reports it up again.
 - `<topic>.dlq` has a `dead-letters` subscription, so dead letters are kept until they are read
   (the namespace's own message lifetime).
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to

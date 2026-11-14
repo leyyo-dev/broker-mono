@@ -1,4 +1,5 @@
 import { testResets } from '@leyyo/core';
+import type { ConsumeResult } from './consume-result.ts';
 
 /** A counter of `@leyyo/app-infra`, as far as the broker uses it. */
 interface MetricCounter {
@@ -23,9 +24,6 @@ export interface MetricFactory {
     labelNames: readonly string[];
   }): MetricHistogram;
 }
-
-/** How a consumed message ended: at the first try, after retries, or in the dead letters. */
-export type ConsumeResult = 'ok' | 'retried' | 'dead-letter' | 'dropped';
 
 /**
  * The Prometheus metrics of the brokers. Nothing is measured until the host attaches them, which

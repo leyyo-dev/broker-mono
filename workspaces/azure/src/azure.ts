@@ -1,8 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { DeveloperError, logger } from '@leyyo/core';
+import { randomUUID } from 'node:crypto';
+import { connections, DeveloperError, logger } from '@leyyo/core';
 import {
+  BROKER_DLQ_SUFFIX,
+  BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
+  BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -44,8 +47,6 @@ export class BrokerAzureSetup extends BrokerSetup<
   BrokerAzureNative
 > {}
 
-const DLQ = '.dlq';
-const KEY_HEADER = 'message-key';
 const MAX_SUBSCRIPTION = 50;
 /** The subscription that keeps the dead letters of a `<topic>.dlq`. */
 const DEAD_LETTERS = 'dead-letters';
@@ -67,8 +68,6 @@ interface NextSession {
 }
 
 const log = logger.named('leyyo.broker.azure');
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Errors of `acceptNextSession` that only say no session is waiting now. */
 const isNoSession = (e: unknown): boolean =>
@@ -116,11 +115,7 @@ export class BrokerAzure extends BrokerBase<
 
   /** The subscription of a group: its name, or within 50 characters with a hash at the end. */
   static subscriptionOf(group: string): string {
-    if (group.length <= MAX_SUBSCRIPTION) {
-      return group;
-    }
-    const hash = createHash('sha256').update(group).digest('hex').slice(0, 8);
-    return `${group.slice(0, MAX_SUBSCRIPTION - 9)}-${hash}`;
+    return BrokerAzure.hashedNameOf(group, MAX_SUBSCRIPTION, '-');
   }
 
   /**
@@ -201,7 +196,7 @@ export class BrokerAzure extends BrokerBase<
         contentType: m.headers['content-type'] ?? 'application/json',
         applicationProperties: {
           ...m.headers,
-          ...(m.key === undefined ? {} : { [KEY_HEADER]: m.key }),
+          ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }),
         },
         ...(this._hasSessions() ? { sessionId: m.key ?? topic } : {}),
       });
@@ -219,7 +214,7 @@ export class BrokerAzure extends BrokerBase<
           }
         });
       }
-      if (topic.endsWith(DLQ)) {
+      if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
         // Without a subscription, a topic drops what it gets; the dead letters wait in this one.
         await this._subscribe(topic, DEAD_LETTERS, false);
       }
@@ -286,6 +281,8 @@ export class BrokerAzure extends BrokerBase<
       skipParsingBodyAsJson: true,
     };
     let plain: ServiceBusReceiver | undefined;
+    // Failures in a row: the wait before the next try grows with them.
+    let failures = 0;
     try {
       while (!isStopped()) {
         const next = this._hasSessions()
@@ -296,11 +293,9 @@ export class BrokerAzure extends BrokerBase<
         }
         if (next.error !== undefined) {
           if (!isNoSession(next.error)) {
-            log.error('receiving failed; trying again', next.error, {
-              topic,
-              group: options.group,
-            });
-            await wait(1000);
+            failures++;
+            this._failed(next.error, topic, options.group);
+            await this.wait(this.retryDelayOf(failures), signal);
           }
           continue;
         }
@@ -310,6 +305,23 @@ export class BrokerAzure extends BrokerBase<
         }
         try {
           await this._drain(receiver, topic, options, isStopped);
+          if (failures > 0) {
+            failures = 0;
+            connections.find('broker', this.name)?.report();
+          }
+        } catch (e) {
+          // A receive that fails must not end the worker: it waits and tries again.
+          if (isStopped()) {
+            return;
+          }
+          failures++;
+          this._failed(e, topic, options.group);
+          if (receiver === plain) {
+            // A new receiver on the next try; the broken one may not recover.
+            plain = undefined;
+            await receiver.close().catch(() => undefined);
+          }
+          await this.wait(this.retryDelayOf(failures), signal);
         } finally {
           if (receiver !== plain) {
             await receiver.close().catch(() => undefined);
@@ -319,6 +331,13 @@ export class BrokerAzure extends BrokerBase<
     } finally {
       await plain?.close().catch(() => undefined);
     }
+  }
+
+  /** Logs a failed receive and reports the broker down to its connection. */
+  private _failed(e: unknown, topic: string, group: string): void {
+    const error = BrokerUnavailableError.from(e, { broker: this.name, op: 'receive' });
+    log.error('receiving failed; trying again', error, { topic, group });
+    connections.find('broker', this.name)?.report(error);
   }
 
   /**
@@ -396,7 +415,7 @@ export class BrokerAzure extends BrokerBase<
       if (typeof value !== 'string') {
         continue;
       }
-      if (name === KEY_HEADER) {
+      if (name === BROKER_KEY_HEADER) {
         key = value;
       } else {
         headers[name] = value;
@@ -434,17 +453,6 @@ export class BrokerAzure extends BrokerBase<
   }
 
   private _ready(): AzureServiceBusClient {
-    if (this._client === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The Service Bus clients exist once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._client;
+    return this.requireOpen(this._client, 'Service Bus clients');
   }
 }

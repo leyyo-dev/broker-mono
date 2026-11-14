@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { config } from '@leyyo/core';
+import { config, envSource } from '@leyyo/core';
 import { MetricsService } from '@leyyo/app-infra';
 import { brokerMetrics, brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
@@ -12,7 +12,7 @@ afterEach(() => {
 
 describe('[9.1] metrics', () => {
   it('[9.1.1] published and consumed messages are counted by how their handling ended', async () => {
-    config.load({ sources: [{ name: 'test', keys: () => [], get: () => undefined }] });
+    config.load({ sources: [envSource({ env: {} })] });
     const service = new MetricsService();
     brokerMetrics.attach(service);
     brokerMetrics.attach(service);

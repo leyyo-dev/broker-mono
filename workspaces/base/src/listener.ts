@@ -49,6 +49,8 @@ export interface ListenerOptions {
   readonly retryDelayMs?: number;
   /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
   readonly retryMaxDelayMs?: number;
+  /** How long one try of a method may take; the broker's `handlerTimeoutMs` by default. */
+  readonly handlerTimeoutMs?: number;
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
@@ -256,6 +258,9 @@ class ListenerPoolImpl implements ListenerPool {
         ...(options.retryMaxDelayMs === undefined
           ? {}
           : { retryMaxDelayMs: options.retryMaxDelayMs }),
+        ...(options.handlerTimeoutMs === undefined
+          ? {}
+          : { handlerTimeoutMs: options.handlerTimeoutMs }),
       },
     };
   }

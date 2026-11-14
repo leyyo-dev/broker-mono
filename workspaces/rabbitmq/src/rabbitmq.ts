@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { connections, logger, systemInfo } from '@leyyo/core';
 import {
+  BROKER_DLQ_SUFFIX,
+  BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
   BrokerUnavailableError,
@@ -39,20 +41,6 @@ const log = logger.named('leyyo.broker.rabbitmq');
 interface Connected {
   readonly client: RabbitMqClient;
   readonly publisher: Publisher;
-}
-
-const DLQ = '.dlq';
-const KEY_HEADER = 'message-key';
-
-/** The text of a header value of the client. */
-function headerText(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
-  return Buffer.isBuffer(value) ? value.toString('utf8') : undefined;
 }
 
 /**
@@ -102,28 +90,43 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
-   * Opens the connection and waits until it is up, with the address of the options (the `url` of
+   * Opens the connection and waits until it is up, at most the `connectionTimeout` of
+   * `.native(...)` (10 s by default), with the address of the options (the `url` of
    * `.native(...)` cannot override it).
-   * @throws {ConfigLoadError} when the config of the broker is missing or wrong.
+   * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
+   * {BrokerUnavailableError} when the server does not answer in time.
    */
   protected async open(): Promise<void> {
     if (this._connected !== undefined) {
       return;
     }
     const { url } = this.resolved();
-    if (this._library.url !== undefined) {
-      log.warn('url of .native(...) is overridden by the options', { broker: this.name });
-    }
+    this.warnOverridden({ url }, this._library);
     const client = new Connection({
       connectionName: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
       ...this._library,
       url,
     });
+    // Without a listener, an 'error' event of the client (a lost connection, a restart of the
+    // server) would end the process; the client reconnects on its own.
+    client.on('error', (e: unknown) => {
+      log.error('the RabbitMQ connection failed; it reconnects', e, { broker: this.name });
+      connections
+        .find('broker', this.name)
+        ?.report(BrokerUnavailableError.from(e, { broker: this.name, op: 'connection' }));
+    });
+    client.on('connection', () => {
+      connections.find('broker', this.name)?.report();
+    });
+    const timeoutMs = this._connectTimeoutMs();
     try {
-      await client.onConnect(this._library.connectionTimeout ?? 10_000);
+      // The client is closed here, not by the library: its close after its own timeout can leave
+      // a second close waiting forever for a socket that already went.
+      await client.onConnect(timeoutMs, true);
     } catch (e) {
-      await client.close();
-      throw e;
+      // Never awaited: closing a client that never connected may not end.
+      client.close().catch(() => undefined);
+      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'connect' });
     }
     this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
   }
@@ -133,7 +136,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     this._connected = undefined;
     if (connected !== undefined) {
       await connected.publisher.close().catch(() => undefined);
-      await connected.client.close();
+      // A close may wait forever for a socket that already went: give it the connect timeout.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        connected.client.close().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this._connectTimeoutMs());
+        }),
+      ]);
+      clearTimeout(timer);
     }
   }
 
@@ -147,7 +158,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           durable: true,
           messageId: randomUUID(),
           contentType: m.headers['content-type'] ?? 'application/json',
-          headers: { ...m.headers, ...(m.key === undefined ? {} : { [KEY_HEADER]: m.key }) },
+          headers: { ...m.headers, ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }) },
         },
         Buffer.from(m.value, 'utf8'),
       );
@@ -158,7 +169,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     const { client } = this._ready();
     for (const topic of topics) {
       await client.exchangeDeclare({ exchange: topic, type: 'fanout', durable: true });
-      if (topic.endsWith(DLQ)) {
+      if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
         // Without a queue, a fanout exchange drops what it gets; the dead letters wait in this one.
         await client.queueDeclare({ queue: topic, durable: true, arguments: QUORUM });
         await client.queueBind({ queue: topic, exchange: topic });
@@ -187,11 +198,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         const headers: Record<string, string> = {};
         let key: string | undefined;
         for (const [name, value] of Object.entries(message.headers ?? {})) {
-          const text = headerText(value);
+          const text = BrokerRabbitmq.headerTextOf(value);
           if (text === undefined) {
             continue;
           }
-          if (name === KEY_HEADER) {
+          if (name === BROKER_KEY_HEADER) {
             key = text;
           } else {
             headers[name] = text;
@@ -206,9 +217,17 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         return ConsumerStatus.ACK;
       },
     );
+    // Kept for the consumer's life: a failed handler, ack or channel setup and a cancel by the
+    // server are emitted as 'error', which would end the process without a listener. The client
+    // sets the consumer up again on its own.
+    consumer.on('error', (e: unknown) => {
+      log.error('a RabbitMQ consumer failed', e, { broker: this.name, group: options.group });
+    });
     return new Promise((resolve, reject) => {
       const onError = (e: unknown): void => {
         consumer.off('ready', onReady);
+        // The caller gets no consumer to stop, so this one stops trying.
+        consumer.close().catch(() => undefined);
         reject(BrokerUnavailableError.from(e, { broker: this.name, op: 'subscribe' }));
       };
       const onReady = (): void => {
@@ -224,19 +243,25 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     });
   }
 
+  /**
+   * The health check: whether the connection is open and the client is connected now, so a
+   * connection lost while the client reconnects counts as down.
+   * @throws {BrokerUnavailableError} When it is not.
+   */
+  override ping(): Promise<void> {
+    return this._connected?.client.ready === true
+      ? Promise.resolve()
+      : Promise.reject(new BrokerUnavailableError({ broker: this.name, op: 'ping' }));
+  }
+
+  /** The connect timeout of `.native(...)`, 10 s by default; always positive, as 0 would never end. */
+  private _connectTimeoutMs(): number {
+    const given = this._library.connectionTimeout;
+    return given !== undefined && given > 0 ? given : 10_000;
+  }
+
   private _ready(): Connected {
-    if (this._connected === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The RabbitMQ connection exists once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._connected;
+    return this.requireOpen(this._connected, 'RabbitMQ connection');
   }
 }
 

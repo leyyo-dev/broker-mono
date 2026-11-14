@@ -2,16 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DeveloperError, stereotypes } from '@leyyo/core';
 import { brokers, BrokerHost } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
-
-/** The key of a developer error, or `undefined` for anything else. */
-function codeOf(call: () => unknown): string | undefined {
-  try {
-    call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
+import { codeOf } from './fixtures/support.ts';
 
 afterEach(() => {
   brokers.$testReset();

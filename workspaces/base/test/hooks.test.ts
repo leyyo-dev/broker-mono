@@ -3,7 +3,6 @@ import {
   BaseError,
   Config,
   ConflictError,
-  DeveloperError,
   Field,
   hookReplyTool,
   InternalServerError,
@@ -32,6 +31,7 @@ import {
   type BrokerSettings,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+import { openMemory, pause, rejectionCodeOf } from './fixtures/support.ts';
 
 /** The options of a memory broker with a secret, as a driver with credentials has. */
 interface SecretMemoryOptions extends BrokerOptions {
@@ -65,26 +65,6 @@ class SecretMemory extends BrokerMemory {
 
 const KEY = { id: 'k1', secret: 'broker-hook-test-key' };
 
-/** Waits until the hooks' calls, which are not awaited, ran. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-
-/** A connected memory broker. */
-async function openMemory(name?: string): Promise<BrokerMemory> {
-  const broker = BrokerMemory.create(name).configure({}).attach();
-  await broker.connect();
-  return broker;
-}
-
-/** The key of a developer error, or `undefined` for anything else. */
-async function codeOf(call: () => Promise<unknown>): Promise<string | undefined> {
-  try {
-    await call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
-
 afterEach(() => {
   brokers.$testReset();
   sourceHooks.$testReset();
@@ -107,7 +87,7 @@ describe('[10.1] broker hooks', () => {
       .configure({ user: 'yelmer', password: 'Fener77!!', retries: 2 })
       .attach();
     await broker.connect();
-    await settle();
+    await pause();
     expect(opened).toHaveLength(1);
     const event = opened[0];
     expect(event?.area).toBe('broker');
@@ -124,7 +104,7 @@ describe('[10.1] broker hooks', () => {
     expect(JSON.stringify(event)).not.toContain('Fener77');
     expect(event?.omitted).toEqual([]);
     await broker.close();
-    await settle();
+    await pause();
     expect(closed).toHaveLength(1);
     expect(closed[0]?.name).toBe('events');
     expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
@@ -139,7 +119,7 @@ describe('[10.1] broker hooks', () => {
     });
     const broker = SecretMemory.createSecret().configure({ password: 'Fener77!!' }).attach();
     await broker.connect();
-    await settle();
+    await pause();
     expect(opened[0]?.fields).toEqual({});
     expect(opened[0]?.omitted).toEqual(['password']);
   });
@@ -159,7 +139,7 @@ describe('[10.1] broker hooks', () => {
     await broker.close();
     await broker.close();
     await BrokerMemory.create('never').configure({}).attach().close();
-    await settle();
+    await pause();
     expect(events).toEqual(['opened', 'closed']);
   });
 
@@ -168,7 +148,7 @@ describe('[10.1] broker hooks', () => {
       opened: () => Promise.reject(new Error('hook down')),
     });
     const broker = await openMemory();
-    await settle();
+    await pause();
     expect(broker.isConnected).toBe(true);
   });
 
@@ -185,7 +165,7 @@ describe('[10.1] broker hooks', () => {
       },
     });
     const other = await openMemory('other');
-    await settle();
+    await pause();
     await bus.drain();
     expect(got).toHaveLength(1);
     expect(got[0]?.key).toBe('broker:other');
@@ -213,7 +193,7 @@ describe('[10.1] broker hooks', () => {
       .attach();
     await broker.connect();
     await broker.close();
-    await settle();
+    await pause();
     expect(own).toEqual(['opened orders']);
     expect(sent).toEqual(['broker.opened', 'broker.closed']);
     expect(area).toEqual([]);
@@ -229,7 +209,7 @@ describe('[10.1] broker hooks', () => {
       .attach();
     await broker.connect();
     await openMemory('other');
-    await settle();
+    await pause();
     expect(own).toEqual(['orders']);
     expect(area).toEqual(['other']);
   });
@@ -246,7 +226,7 @@ describe('[10.1] broker hooks', () => {
       .attach();
     await broker.connect();
     await openMemory('other');
-    await settle();
+    await pause();
     expect(area).toEqual(['orders', 'other']);
     expect(plain).toEqual(['other']);
     expect(own).toEqual([]);
@@ -261,7 +241,7 @@ describe('[10.1] broker hooks', () => {
     });
     const broker = await openMemory('orders');
     await broker.close();
-    await settle();
+    await pause();
     expect(opened).toEqual([['broker', 'orders']]);
     expect(closed).toEqual([['broker', 'orders']]);
   });
@@ -278,7 +258,7 @@ describe('[10.1] broker hooks', () => {
       expect.objectContaining({ code: 'leyyo.broker.attached' }),
     );
     await broker.connect();
-    await settle();
+    await pause();
     expect(first).toEqual(['orders']);
     expect(second).toEqual(['orders']);
   });
@@ -367,9 +347,9 @@ describe('[10.2] brokerHookTransport', () => {
 
   it('[10.2.5] checks the timeout', async () => {
     const broker = await openMemory();
-    expect(await codeOf(() => Promise.resolve(brokerHookTransport(broker, { timeoutMs: 0 })))).toBe(
-      'leyyo.broker.invalid-options',
-    );
+    expect(
+      await rejectionCodeOf(() => Promise.resolve(brokerHookTransport(broker, { timeoutMs: 0 }))),
+    ).toBe('leyyo.broker.invalid-options');
   });
 
   it('[10.2.6] a request on a closed broker fails at once and leaves no timer', async () => {
@@ -435,11 +415,12 @@ describe('[10.2] brokerHookTransport', () => {
     expect(await transport.request('scheduler.jobs', { prefix: 'a-' })).toEqual({
       jobs: ['a-job'],
     });
-    const reply = broker.native.get('leyyo.scheduler.jobs.reply')?.[0];
+    // The answer of the request, among the probes the transport sent first (`_probe`).
+    const id = broker.native.get('leyyo.scheduler.jobs')?.[0]?.headers[HOOK_REQUEST_ID_HEADER];
+    const reply = broker.native
+      .get('leyyo.scheduler.jobs.reply')
+      ?.find((m) => m.headers[HOOK_REQUEST_ID_HEADER] === id);
     expect(JSON.parse(reply?.value ?? '')).toEqual({ isOk: true, data: { jobs: ['a-job'] } });
-    expect(reply?.headers[HOOK_REQUEST_ID_HEADER]).toBe(
-      broker.native.get('leyyo.scheduler.jobs')?.[0]?.headers[HOOK_REQUEST_ID_HEADER],
-    );
   });
 
   it('[10.2.10] a refusal of a registered class rejects with that class', async () => {
@@ -530,7 +511,7 @@ describe('[10.2] brokerHookTransport', () => {
   it('[10.2.15] an instance that is not kebab-case is refused', async () => {
     const broker = await openMemory();
     expect(
-      await codeOf(() =>
+      await rejectionCodeOf(() =>
         brokerHookTransport(broker, { instance: 'Pod_A' }).consume(
           'sql.opened',
           () => Promise.resolve(),
@@ -544,11 +525,11 @@ describe('[10.2] brokerHookTransport', () => {
 describe('[10.3] leyyo. topics', () => {
   it('[10.3.1] an application cannot publish to, subscribe to or create a leyyo. topic', async () => {
     const broker = await openMemory();
-    expect(await codeOf(() => broker.publish('leyyo.sql.opened', { data: {} }))).toBe(
+    expect(await rejectionCodeOf(() => broker.publish('leyyo.sql.opened', { data: {} }))).toBe(
       'leyyo.broker.invalid-topic',
     );
     expect(
-      await codeOf(() =>
+      await rejectionCodeOf(() =>
         broker.subscribe({
           topics: 'leyyo.sql.opened',
           purpose: 'spy',
@@ -556,7 +537,7 @@ describe('[10.3] leyyo. topics', () => {
         }),
       ),
     ).toBe('leyyo.broker.invalid-topic');
-    expect(await codeOf(() => broker.ensureTopics(['leyyo.sql.opened']))).toBe(
+    expect(await rejectionCodeOf(() => broker.ensureTopics(['leyyo.sql.opened']))).toBe(
       'leyyo.broker.invalid-topic',
     );
   });
@@ -564,7 +545,7 @@ describe('[10.3] leyyo. topics', () => {
   it('[10.3.2] a group service that is not kebab-case is refused', async () => {
     const broker = await openMemory();
     expect(
-      await codeOf(() =>
+      await rejectionCodeOf(() =>
         brokerHookTransport(broker, { group: 'Billing' }).consume('sql.opened', () =>
           Promise.resolve(),
         ),
@@ -592,7 +573,7 @@ describe('[10.4] endpoints', () => {
     await broker.publish('orders.order-created', { data: { id: 1 } });
     await broker.publish('orders.order-created', { data: { id: 2 } });
     await broker.drain();
-    await settle();
+    await pause();
     expect(declared).toEqual([
       expect.objectContaining({
         area: 'broker',
@@ -623,12 +604,12 @@ describe('[10.4] endpoints', () => {
     const mine: MessagingPolicy = { target: 'orders.order-paid', owner: self, category: 'order' };
     const broker = await openMemory('policies');
     expect(
-      await codeOf(() =>
+      await rejectionCodeOf(() =>
         broker.subscribe({ topics: closed, purpose: 'billing', handler: () => Promise.resolve() }),
       ),
     ).toBe('leyyo.core.messaging.not-allowed');
     expect(
-      await codeOf(() => {
+      await rejectionCodeOf(() => {
         broker.declare(closed);
         return Promise.resolve();
       }),
@@ -641,7 +622,7 @@ describe('[10.4] endpoints', () => {
     });
     await broker.publish(closed, { data: { id: 1 } });
     await broker.drain();
-    await settle();
+    await pause();
     expect(declared).toEqual([
       expect.objectContaining({ role: 'writer', target: 'orders.order-paid', policy: mine }),
       expect.objectContaining({ role: 'reader', target: 'orders.order-paid', policy: mine }),
@@ -675,7 +656,7 @@ describe('[10.4] endpoints', () => {
     await broker.$leyyo.resumeReaders({ source: 'pausing' });
     await broker.publish('orders.order-created', { data: { id: 2 } });
     await broker.drain();
-    await settle();
+    await pause();
     expect(got).not.toContain(1);
     expect(got).toContain(2);
     expect(changes).toEqual([

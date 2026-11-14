@@ -4,6 +4,7 @@ import {
   connections,
   correlation,
   DeveloperError,
+  HandlerTimeoutError,
   logger,
   messaging,
   propagation,
@@ -21,10 +22,12 @@ import {
   type HookSet,
   type SourceSettings,
 } from '@leyyo/core';
+import { createHash } from 'node:crypto';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
-import { brokerMetrics, type ConsumeResult } from './metrics.ts';
+import type { ConsumeResult } from './consume-result.ts';
+import { brokerMetrics } from './metrics.ts';
 
 /** The options every broker driver's options extend: how consumers retry. */
 export interface BrokerOptions {
@@ -37,6 +40,20 @@ export interface BrokerOptions {
   readonly retryDelayMs?: number | undefined;
   /** The longest wait between two tries, in milliseconds; 30000 by default. */
   readonly retryMaxDelayMs?: number | undefined;
+  /**
+   * How long one try of a handler may take, in milliseconds; 60000 by default. A try that takes
+   * longer fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again like any failure;
+   * the handler itself is not stopped (JavaScript cannot cancel a promise), so it must be safe to
+   * run twice.
+   */
+  readonly handlerTimeoutMs?: number | undefined;
+  /**
+   * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
+   * marked `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can publish
+   * cannot set them. Turn it on only for a broker inside the platform, where every publisher is a
+   * service of it. The broker writes the header when it publishes either way.
+   */
+  readonly isBaggageTrusted?: boolean | undefined;
 }
 
 /** The name of a broker created without one. */
@@ -89,12 +106,21 @@ export interface BrokerBaseLeyyo<O> {
 /** A consumer the hub may pause: its endpoints and how it starts again. */
 interface BrokerReader {
   readonly endpoints: readonly MessagingEndpointInput[];
-  readonly start: () => Promise<WireConsumer>;
+  /** Starts the consumer; `signal` ends the waits between the tries once it is stopped. */
+  readonly start: (signal: AbortSignal) => Promise<WireConsumer>;
   consumer: WireConsumer | undefined;
   isPaused: boolean;
+  /** The start, pauses and resumes of the reader, run one after another. */
+  queue: Promise<void>;
 }
 
-const RETRY_OPTIONS = ['retries', 'retryDelayMs', 'retryMaxDelayMs'] as const;
+/** The options of consumers that are numbers, with the smallest and the largest value each takes. */
+const LIMITED_OPTIONS = {
+  retries: [0, 100],
+  retryDelayMs: [0, 300_000],
+  retryMaxDelayMs: [0, 300_000],
+  handlerTimeoutMs: [1, 3_600_000],
+} as const;
 
 /** A message to publish. */
 export interface PublishInput<D = unknown> {
@@ -140,6 +166,8 @@ export interface SubscribeOptions<D = unknown> {
   readonly retryDelayMs?: number;
   /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
   readonly retryMaxDelayMs?: number;
+  /** How long one try of the handler may take; the broker's `handlerTimeoutMs` by default. */
+  readonly handlerTimeoutMs?: number;
   /**
    * `subscribe` answers once the driver assigned the consumer its share (Kafka's partitions), at
    * most `ASSIGN_WAIT_MS` (30 s); a driver without assignments reads at once anyway. For a
@@ -214,13 +242,25 @@ export interface WireConsumer {
   stop(): Promise<void>;
 }
 
+/**
+ * The header that carries the message key on drivers without a key of their own (RabbitMQ, NATS,
+ * SNS/SQS, Service Bus, Pub/Sub attributes).
+ */
+export const BROKER_KEY_HEADER = 'message-key';
+
+/** The end of a dead letter topic's name: `<topic>.dlq` (`nam.9.4`). */
+export const BROKER_DLQ_SUFFIX = '.dlq';
+
+/** The longest wait of `retryDelayOf`. */
+const MAX_RETRY_DELAY_MS = 30_000;
+
 /** Headers the broker writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
   'data-version',
   'content-type',
   // Drivers without a message key of their own (RabbitMQ) carry it in this header.
-  'message-key',
+  BROKER_KEY_HEADER,
   'dlq-error',
   'dlq-attempts',
   'dlq-topic',
@@ -231,12 +271,13 @@ interface RetryPolicy {
   readonly retries: number;
   readonly delayMs: number;
   readonly maxDelayMs: number;
+  readonly timeoutMs: number;
 }
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
-const DLQ = '.dlq';
+const DLQ = BROKER_DLQ_SUFFIX;
 /** How long a replay waits for the next dead letter before it ends. */
 const REPLAY_IDLE_MS = 5000;
 /** The longest wait of `subscribe` for the assignment (`SubscribeOptions.waitsForAssignment`). */
@@ -248,9 +289,20 @@ const LEYYO_TOPIC = 'leyyo.';
 
 const log = logger.named('leyyo.broker');
 
-const wait = (ms: number): Promise<void> =>
+/** Waits `ms`, or less when `signal` aborts meanwhile. */
+const wait = (ms: number, signal: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
   });
 
 /**
@@ -293,7 +345,10 @@ export abstract class BrokerBase<
   private _resolved: O | undefined;
   private _leyyo: BrokerBaseLeyyo<O> | undefined;
   private readonly _brokerTopics = new Set<string>();
-  private readonly _brokerConsumers = new Set<WireConsumer>();
+  /** The running consumers, with what aborts the waits between the tries of their messages. */
+  private readonly _brokerConsumers = new Map<WireConsumer, AbortController>();
+  /** Grows with every close: a consumer that started across a close stops at once. */
+  private _brokerEpoch = 0;
   private readonly _brokerReaders = new Set<BrokerReader>();
   private _brokerOpenedAt: number | undefined;
   private readonly _brokerWriters = new Map<string, () => void>();
@@ -372,6 +427,84 @@ export abstract class BrokerBase<
   }
 
   /**
+   * The client of the driver's library once the broker is open.
+   * @param value the client, `undefined` while the broker is not open.
+   * @param subject what is missing, for the message (`Kafka client`).
+   * @throws {DeveloperError} `leyyo.broker.not-open` when `value` is `undefined`.
+   */
+  protected requireOpen<T>(value: T | undefined, subject: string): T {
+    if (value === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.not-open',
+        `No ${subject} before the broker is connected`,
+        {
+          broker: this.name,
+          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
+          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+        },
+      );
+    }
+    return value;
+  }
+
+  /**
+   * Warns once per key that the options win over a value given to `.native(...)`.
+   * @param own the values of the options; `undefined` ones override nothing.
+   * @param native the settings given to `.native(...)`.
+   * @param prefix put before the key in the message (`sns.` for one client of several).
+   */
+  protected warnOverridden(
+    own: Readonly<Record<string, unknown>>,
+    native: object | undefined,
+    prefix = '',
+  ): void {
+    const given = native as Readonly<Record<string, unknown>> | undefined;
+    for (const [key, value] of Object.entries(own)) {
+      if (value !== undefined && given?.[key] !== undefined) {
+        log.warn(`${prefix}${key} of .native(...) is overridden by the options`, {
+          broker: this.name,
+        });
+      }
+    }
+  }
+
+  /** Waits `ms`, or less when `signal` aborts meanwhile; never rejects. */
+  protected wait(ms: number, signal: AbortSignal): Promise<void> {
+    return wait(ms, signal);
+  }
+
+  /** The wait after the `failures`-th failure in a row: 1 s, doubled every time, up to 30 s. */
+  protected retryDelayOf(failures: number): number {
+    return Math.min(1000 * 2 ** Math.min(failures - 1, 5), MAX_RETRY_DELAY_MS);
+  }
+
+  /**
+   * `name` when it fits in `max` characters, else its start and a hash of the whole name, joined
+   * with `separator`, within `max`.
+   */
+  protected static hashedNameOf(name: string, max: number, separator: string): string {
+    if (name.length <= max) {
+      return name;
+    }
+    const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
+    return `${name.slice(0, max - hash.length - separator.length)}${separator}${hash}`;
+  }
+
+  /** The text of a header value of a client: a string, a number, a boolean or UTF-8 bytes. */
+  protected static headerTextOf(value: unknown): string | undefined {
+    if (typeof value === 'string') {
+      return value;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    if (Buffer.isBuffer(value)) {
+      return value.toString('utf8');
+    }
+    return Array.isArray(value) ? BrokerBase.headerTextOf(value[0]) : undefined;
+  }
+
+  /**
    * The client of the driver's library, for what Leyyo does not offer.
    * @throws {DeveloperError} `leyyo.broker.not-open` before the connection is open.
    */
@@ -401,10 +534,17 @@ export abstract class BrokerBase<
    * are told (`closed`) when it was open.
    */
   async close(): Promise<void> {
+    this._brokerEpoch++;
+    // A reader that is starting sees that it is gone and stops its consumer itself.
+    const readers = [...this._brokerReaders];
+    this._brokerReaders.clear();
+    await Promise.allSettled(readers.map((r) => r.queue));
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
-    this._brokerReaders.clear();
-    await Promise.allSettled(consumers.map((c) => c.stop()));
+    consumers.forEach(([, controller]) => {
+      controller.abort();
+    });
+    await Promise.allSettled(consumers.map(([c]) => c.stop()));
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
     this._brokerOpenedAt = undefined;
@@ -476,7 +616,7 @@ export abstract class BrokerBase<
 
   /**
    * Moves the dead letters of `<topic>.dlq` back to `<topic>`, with their key, data and headers
-   * but without the `dlq-*` headers, so the consumers of the topic try them again (a message that
+   * but without the `dlq-*` headers and the credentials (`logger.piiKeys()`), so the consumers of the topic try them again (a message that
    * fails again goes back to the dead letters). Each one is sent before it leaves the dead letters:
    * a stop between the two sends it twice, never loses it. Ends after `limit` messages or when
    * none came for `idleMs`. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
@@ -541,7 +681,9 @@ export abstract class BrokerBase<
           moved++;
           idle();
           const headers = Object.fromEntries(
-            Object.entries(wire.headers).filter(([name]) => !name.startsWith('dlq-')),
+            Object.entries(this._storedHeaders(wire.headers)).filter(
+              ([name]) => !name.startsWith('dlq-'),
+            ),
           );
           await this.send(topic, [
             { ...(wire.key === undefined ? {} : { key: wire.key }), value: wire.value, headers },
@@ -719,11 +861,13 @@ export abstract class BrokerBase<
       options.purpose,
       ...(options.isBroadcast === true ? [instance ?? this._instance()] : []),
     ].join('.');
+    this._checkLimits(options);
     const own = this.resolved();
     const retry: RetryPolicy = {
       retries: options.retries ?? own.retries ?? 3,
       delayMs: options.retryDelayMs ?? own.retryDelayMs ?? 1000,
       maxDelayMs: options.retryMaxDelayMs ?? own.retryMaxDelayMs ?? 30_000,
+      timeoutMs: options.handlerTimeoutMs ?? own.handlerTimeoutMs ?? 60_000,
     };
     // The endpoints of the consumer, reported to the hooks (`docs/hooks.md`, section 7); Leyyo's
     // own topics are not, or every report would make another.
@@ -757,7 +901,7 @@ export abstract class BrokerBase<
             assigned = resolve;
           })
         : undefined;
-    const start = (): Promise<WireConsumer> =>
+    const start = (signal: AbortSignal): Promise<WireConsumer> =>
       this._run('subscribe', async () => {
         await this._ensure([
           ...topics,
@@ -770,7 +914,7 @@ export abstract class BrokerBase<
           isBroadcast: options.isBroadcast === true,
           onMessage: (topic, wire) => {
             readers.get(topic)?.();
-            return this._handle(topic, group, wire, options.handler, retry);
+            return this._handle(topic, group, wire, options.handler, retry, signal);
           },
           onAssigned: (topic, details) => {
             assigned();
@@ -782,46 +926,95 @@ export abstract class BrokerBase<
         });
       });
     if (isLeyyo) {
-      const consumer = await start();
-      this._brokerConsumers.add(consumer);
+      const epoch = this._brokerEpoch;
+      const controller = new AbortController();
+      const consumer = await start(controller.signal);
+      if (epoch !== this._brokerEpoch) {
+        // The broker closed while the consumer started: it must not keep reading.
+        controller.abort();
+        await consumer.stop();
+        throw new BrokerUnavailableError({ broker: this.name, op: 'subscribe' });
+      }
+      this._brokerConsumers.set(consumer, controller);
       await this._assignment(isAssigned, group);
       return {
         group,
-        stop: async () => {
-          this._brokerConsumers.delete(consumer);
-          await consumer.stop();
-        },
+        stop: () => this._stopConsumer(consumer),
       };
     }
     // A reader of the application: the hub may pause it, and it starts paused when a pause holds.
+    // It is known before it starts, so a pause or a close meanwhile reaches it.
     const reader: BrokerReader = {
       endpoints: [...endpoints.values()],
       start,
       consumer: undefined,
       isPaused: false,
+      queue: Promise.resolve(),
     };
-    const held = this._pauseOf(reader);
-    if (held === undefined) {
-      reader.consumer = await start();
-      this._brokerConsumers.add(reader.consumer);
-      await this._assignment(isAssigned, group);
-    } else {
-      reader.isPaused = true;
-      this._tellPaused(reader, held, true);
-    }
     this._brokerReaders.add(reader);
+    // Set inside the queue, so kept in an object the compiler does not narrow.
+    const started = { isStarted: false };
+    try {
+      await this._inQueue(reader, async () => {
+        const held = this._pauseOf(reader);
+        if (held === undefined) {
+          started.isStarted = await this._startReader(reader);
+        } else {
+          reader.isPaused = true;
+          this._tellPaused(reader, held, true);
+        }
+      });
+    } catch (e) {
+      this._brokerReaders.delete(reader);
+      throw e;
+    }
+    if (started.isStarted) {
+      await this._assignment(isAssigned, group);
+    }
     return {
       group,
       stop: async () => {
         this._brokerReaders.delete(reader);
+        // A start under way stops its own consumer once it sees the reader is gone.
+        await reader.queue;
         const consumer = reader.consumer;
         reader.consumer = undefined;
         if (consumer !== undefined) {
-          this._brokerConsumers.delete(consumer);
-          await consumer.stop();
+          await this._stopConsumer(consumer);
         }
       },
     };
+  }
+
+  /** Runs a start, a pause or a resume of a reader after the ones before it. */
+  private _inQueue(reader: BrokerReader, work: () => Promise<void>): Promise<void> {
+    const run = reader.queue.then(work);
+    reader.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Starts the consumer of a reader; answers whether it runs. A reader that was stopped or paused
+   * while the consumer started stops it at once.
+   */
+  private async _startReader(reader: BrokerReader): Promise<boolean> {
+    const controller = new AbortController();
+    const consumer = await reader.start(controller.signal);
+    if (!this._brokerReaders.has(reader) || reader.isPaused) {
+      controller.abort();
+      await consumer.stop();
+      return false;
+    }
+    reader.consumer = consumer;
+    this._brokerConsumers.set(consumer, controller);
+    return true;
+  }
+
+  /** Stops a consumer: its waits between tries end first, so the stop does not wait for them. */
+  private async _stopConsumer(consumer: WireConsumer): Promise<void> {
+    this._brokerConsumers.get(consumer)?.abort();
+    this._brokerConsumers.delete(consumer);
+    await consumer.stop();
   }
 
   /** The pause of the hub that holds one of the reader's endpoints, when one does. */
@@ -838,43 +1031,51 @@ export abstract class BrokerBase<
   /** Stops the consumers the command names; a consumer of several topics pauses as a whole. */
   private async _pauseReaders(command: MessagingReaderCommand): Promise<void> {
     for (const reader of [...this._brokerReaders]) {
-      if (
-        reader.isPaused ||
-        !reader.endpoints.some((e) => messagingCommandTool.matches(command, e))
-      ) {
+      if (!reader.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
       }
-      reader.isPaused = true;
-      const consumer = reader.consumer;
-      reader.consumer = undefined;
-      if (consumer !== undefined) {
-        this._brokerConsumers.delete(consumer);
-        await consumer.stop();
-      }
-      this._tellPaused(reader, command, true);
+      await this._inQueue(reader, async () => {
+        if (reader.isPaused || !this._brokerReaders.has(reader)) {
+          return;
+        }
+        reader.isPaused = true;
+        const consumer = reader.consumer;
+        reader.consumer = undefined;
+        if (consumer !== undefined) {
+          await this._stopConsumer(consumer);
+        }
+        this._tellPaused(reader, command, true);
+      });
     }
   }
 
   /** Starts again the paused consumers the command names, when no other pause holds them. */
   private async _resumeReaders(command: MessagingReaderCommand): Promise<void> {
     for (const reader of [...this._brokerReaders]) {
-      if (
-        !reader.isPaused ||
-        !reader.endpoints.some((e) => messagingCommandTool.matches(command, e)) ||
-        this._pauseOf(reader) !== undefined
-      ) {
+      if (!reader.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
       }
-      reader.isPaused = false;
-      const consumer = await reader.start();
-      // Stopped meanwhile: the subscription or the broker was closed while it started.
-      if (!this._brokerReaders.has(reader)) {
-        await consumer.stop();
-        continue;
-      }
-      reader.consumer = consumer;
-      this._brokerConsumers.add(consumer);
-      this._tellPaused(reader, command, false);
+      await this._inQueue(reader, async () => {
+        if (
+          !reader.isPaused ||
+          !this._brokerReaders.has(reader) ||
+          this._pauseOf(reader) !== undefined
+        ) {
+          return;
+        }
+        reader.isPaused = false;
+        try {
+          if (await this._startReader(reader)) {
+            this._tellPaused(reader, command, false);
+          }
+        } catch (e) {
+          // It stays paused, so a later resume tries again; the other readers still resume.
+          reader.isPaused = true;
+          log.error('a paused reader could not start again; it stays paused', e, {
+            broker: this.name,
+          });
+        }
+      });
     }
   }
 
@@ -917,10 +1118,23 @@ export abstract class BrokerBase<
         });
       }
     }
+    const dataVersion = input.dataVersion ?? 1;
+    if (!Number.isSafeInteger(dataVersion) || dataVersion < 1) {
+      throw new DeveloperError(
+        'leyyo.broker.invalid-data-version',
+        'A data version is a positive integer',
+        {
+          broker: this.name,
+          dataVersion,
+          hint: 'The data version tells consumers which shape the payload has; it starts at 1 and grows with each breaking change. Consumers drop a message with another one.',
+          fix: 'Give a whole number of 1 or more: publish(topic, { data, dataVersion: 2 }), or leave it out for 1.',
+        },
+      );
+    }
     const headers: Record<string, string> = {
       ...own,
       'content-type': 'application/json',
-      'data-version': String(input.dataVersion ?? 1),
+      'data-version': String(dataVersion),
     };
     correlation.toEvent(headers);
     propagation.toHeaders(headers);
@@ -938,22 +1152,42 @@ export abstract class BrokerBase<
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
+    signal: AbortSignal,
   ): Promise<void> {
     const startedAt = performance.now();
-    const result = await this._consume(topic, group, wire, handler, retry);
+    const result = await this._consume(topic, group, wire, handler, retry, signal);
     brokerMetrics.consumed(this.name, topic, result, (performance.now() - startedAt) / 1000);
   }
 
-  /** Runs the handler with retries, then sends the message to the dead letters; answers how it ended. */
+  /**
+   * Runs the handler with retries, then sends the message to the dead letters; answers how it
+   * ended. A message whose `data-version` is not a positive integer is dropped. When the consumer
+   * stops (`signal`) between two tries, it fails: not handled, it comes again.
+   */
   private async _consume<D>(
     topic: string,
     group: string,
     wire: WireMessage,
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
+    signal: AbortSignal,
   ): Promise<ConsumeResult> {
     const { retries } = retry;
+    const version = wire.headers['data-version'];
+    const dataVersion = version === undefined ? 1 : Number(version);
+    if (
+      version !== undefined &&
+      (!/^[1-9][0-9]*$/.test(version) || !Number.isSafeInteger(dataVersion))
+    ) {
+      log.warn('a message with an invalid data-version is dropped', {
+        broker: this.name,
+        topic,
+        dataVersion: version.slice(0, 32),
+      });
+      return 'dropped';
+    }
     const correlationId = correlation.fromEvent(wire.headers);
+    const isTrusted = this.resolved().isBaggageTrusted === true;
     let lastError: unknown;
     let attempts = 0;
     let message: BrokerMessage<D> | undefined;
@@ -962,7 +1196,7 @@ export abstract class BrokerBase<
         topic,
         key: wire.key,
         data: JSON.parse(wire.value) as D,
-        dataVersion: Number(wire.headers['data-version'] ?? 1),
+        dataVersion,
         headers: wire.headers,
       };
     } catch (e) {
@@ -983,9 +1217,11 @@ export abstract class BrokerBase<
               attempt,
               ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
             });
-            propagation.fromHeaders(wire.headers);
+            if (isTrusted) {
+              propagation.fromHeaders(wire.headers);
+            }
             wire.writeCallFields?.();
-            return handler(current);
+            return this._timed(handler(current), retry.timeoutMs);
           },
           correlationId === undefined ? {} : { correlationId },
         );
@@ -998,7 +1234,11 @@ export abstract class BrokerBase<
         }
         if (attempts <= retries) {
           // Doubled every try, up to the longest wait: a dependency that is down gets time to come back.
-          await wait(Math.min(retry.delayMs * 2 ** (attempts - 1), retry.maxDelayMs));
+          await wait(Math.min(retry.delayMs * 2 ** (attempts - 1), retry.maxDelayMs), signal);
+          if (signal.aborted) {
+            // The consumer stops: the message is not handled and comes again.
+            throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
+          }
         }
       }
     }
@@ -1013,7 +1253,7 @@ export abstract class BrokerBase<
         ...(wire.key === undefined ? {} : { key: wire.key }),
         value: wire.value,
         headers: {
-          ...wire.headers,
+          ...this._storedHeaders(wire.headers),
           'dlq-error': name,
           'dlq-attempts': String(attempts),
           'dlq-topic': topic,
@@ -1024,21 +1264,49 @@ export abstract class BrokerBase<
   }
 
   private _checkOptions(options: O): void {
-    for (const option of RETRY_OPTIONS) {
-      const value = options[option];
-      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+    this._checkLimits(options);
+  }
+
+  /**
+   * Checks the numbers of a consumer (`LIMITED_OPTIONS`): whole and within their limits, so a
+   * message never waits for hours between its tries or is tried without end.
+   */
+  private _checkLimits(options: Partial<Record<keyof typeof LIMITED_OPTIONS, unknown>>): void {
+    for (const [option, [least, most]] of Object.entries(LIMITED_OPTIONS)) {
+      const value = options[option as keyof typeof LIMITED_OPTIONS];
+      if (
+        value !== undefined &&
+        (typeof value !== 'number' || !Number.isSafeInteger(value) || value < least || value > most)
+      ) {
         throw new DeveloperError(
           'leyyo.broker.invalid-options',
-          `${option} is a non-negative integer`,
+          `${option} is an integer from ${String(least)} to ${String(most)}`,
           {
             broker: this.name,
             option,
             value,
-            hint: 'Retries are counted and their waits are given in whole milliseconds, so they cannot be negative or fractional.',
-            fix: `Give ${option} as a whole number of 0 or more, e.g. .configure({ retries: 3, retryDelayMs: 1000, retryMaxDelayMs: 30000 }), or leave it out for the default.`,
+            hint: 'Retries are counted and their waits and the handler timeout are whole milliseconds; the limits keep a message from waiting for hours or being tried without end.',
+            fix: `Give ${option} as a whole number from ${String(least)} to ${String(most)}, e.g. .configure({ retries: 3, retryDelayMs: 1000, retryMaxDelayMs: 30000, handlerTimeoutMs: 60000 }), or leave it out for the default.`,
           },
         );
       }
+    }
+  }
+
+  /** Fails a try of a handler that takes longer than `ms` with `HandlerTimeoutError`. */
+  private async _timed(work: Promise<void>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new HandlerTimeoutError({ timeoutMs: ms }));
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1095,6 +1363,19 @@ export abstract class BrokerBase<
         waitedMs: ASSIGN_WAIT_MS,
       });
     }
+  }
+
+  /**
+   * The headers a dead letter keeps: those without credentials. A header whose name (in lower case)
+   * the logger masks (`logger.piiKeys()` of `@leyyo/core`: `authorization`, `cookie`, `x-api-key`,
+   * `token`, ... and the keys the application added) is dropped, since dead letters are kept for
+   * days (forever on some brokers) and go back to the topic on a replay.
+   */
+  private _storedHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+    const secret = new Set(logger.piiKeys().map((i) => i.key));
+    return Object.fromEntries(
+      Object.entries(headers).filter(([name]) => !secret.has(name.toLowerCase())),
+    );
   }
 
   private _instance(): string {

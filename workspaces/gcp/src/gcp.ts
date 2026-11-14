@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
-import { DeveloperError, logger } from '@leyyo/core';
+import { logger } from '@leyyo/core';
 import {
+  BROKER_DLQ_SUFFIX,
+  BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
   type BrokerSettings,
@@ -35,8 +36,6 @@ export class BrokerGcpSetup extends BrokerSetup<
   BrokerGcpNative
 > {}
 
-const DLQ = '.dlq';
-const KEY_HEADER = 'message-key';
 const MAX_NAME = 255;
 /** gRPC `ALREADY_EXISTS`: creating a topic or a subscription that is there. */
 const ALREADY_EXISTS = 6;
@@ -89,11 +88,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   /** The subscription of a group on a topic: `<group>--<topic>`; a long one ends with a hash. */
   static subscriptionOf(group: string, topic: string): string {
     const name = `${group}--${topic}`;
-    if (name.length <= MAX_NAME) {
-      return name;
-    }
-    const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
-    return `${name.slice(0, MAX_NAME - 9)}-${hash}`;
+    return BrokerGcp.hashedNameOf(name, MAX_NAME, '-');
   }
 
   /**
@@ -119,12 +114,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       return;
     }
     const { projectId, emulatorHost } = this.resolved();
-    if (projectId !== undefined && this._library.projectId !== undefined) {
-      log.warn('projectId of .native(...) is overridden by the options', { broker: this.name });
-    }
-    if (emulatorHost !== undefined && this._library.apiEndpoint !== undefined) {
-      log.warn('apiEndpoint of .native(...) is overridden by the options', { broker: this.name });
-    }
+    this.warnOverridden({ projectId, apiEndpoint: emulatorHost }, this._library);
     const client = new PubSub({
       ...this._library,
       ...(projectId === undefined ? {} : { projectId }),
@@ -156,7 +146,10 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       try {
         await target.publishMessage({
           data: Buffer.from(m.value, 'utf8'),
-          attributes: { ...m.headers, ...(m.key === undefined ? {} : { [KEY_HEADER]: m.key }) },
+          attributes: {
+            ...m.headers,
+            ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }),
+          },
           ...(isOrdered ? { orderingKey } : {}),
         });
       } catch (e) {
@@ -177,7 +170,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
           throw e;
         }
       });
-      if (topic.endsWith(DLQ)) {
+      if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
         // Without a subscription, Pub/Sub drops what it gets; the dead letters wait in this one.
         await this._subscribe(topic, topic, false);
       }
@@ -196,6 +189,9 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     const subscriptions = names.map((name) =>
       client.subscription(name, {
         flowControl: { maxMessages: this.resolved().concurrency ?? 1, allowExcessMessages: false },
+        // A stop lets the messages in hand finish and be acknowledged; the library's default
+        // (NACK) would hand them to another consumer while they are still being handled.
+        closeOptions: { behavior: 'WAIT' },
       }),
     );
     const chains = subscriptions.map((s, index) =>
@@ -203,6 +199,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     );
     return {
       stop: async () => {
+        // The stream stops at once; the close waits until the messages in hand are acknowledged.
         await Promise.all(subscriptions.map((s) => s.close()));
         await Promise.all(chains.map((c) => c.drain()));
         if (options.isBroadcast) {
@@ -253,7 +250,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     message: Message,
     options: WireConsumerOptions,
   ): Promise<void> {
-    const { [KEY_HEADER]: key, ...headers } = message.attributes;
+    const { [BROKER_KEY_HEADER]: key, ...headers } = message.attributes;
     try {
       await options.onMessage(topic, {
         ...(key === undefined ? {} : { key }),
@@ -283,17 +280,6 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   }
 
   private _ready(): PubSub {
-    if (this._client === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The Pub/Sub client exists once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._client;
+    return this.requireOpen(this._client, 'Pub/Sub client');
   }
 }

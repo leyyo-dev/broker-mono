@@ -1,6 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { DeveloperError, logger } from '@leyyo/core';
+import { randomUUID } from 'node:crypto';
+import { logger } from '@leyyo/core';
 import {
+  BROKER_DLQ_SUFFIX,
+  BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
   type BrokerSettings,
@@ -68,8 +70,6 @@ interface BoundQueue {
   readonly subscriptions: readonly string[];
 }
 
-const DLQ = '.dlq';
-const KEY_HEADER = 'message-key';
 /** SNS takes at most ten message attributes; the headers travel as one, in JSON. */
 const HEADERS_ATTRIBUTE = 'headers';
 const MAX_QUEUE_NAME = 80;
@@ -79,8 +79,6 @@ const WAIT_SECONDS = 20;
 const RETENTION_SECONDS = String(14 * 24 * 3600);
 
 const log = logger.named('leyyo.broker.aws');
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * A broker on AWS: a topic is an SNS topic, a consumer group an SQS queue subscribed to the topics
@@ -135,12 +133,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   static queueNameOf(group: string, isFifo = true): string {
     const suffix = isFifo ? FIFO : '';
     const name = group.replaceAll('.', '_');
-    const max = MAX_QUEUE_NAME - suffix.length;
-    if (name.length <= max) {
-      return name + suffix;
-    }
-    const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
-    return `${name.slice(0, max - 9)}_${hash}${suffix}`;
+    return BrokerAws.hashedNameOf(name, MAX_QUEUE_NAME - suffix.length, '_') + suffix;
   }
 
   /**
@@ -170,15 +163,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
     };
-    for (const [kind, given] of Object.entries(this._library)) {
-      for (const key of Object.keys(own)) {
-        if ((given as Record<string, unknown> | undefined)?.[key] !== undefined) {
-          log.warn(`${kind}.${key} of .native(...) is overridden by the options`, {
-            broker: this.name,
-          });
-        }
-      }
-    }
+    this.warnOverridden(own, this._library.sns, 'sns.');
+    this.warnOverridden(own, this._library.sqs, 'sqs.');
     const client: AwsSnsClient = {
       sns: new SNSClient({ ...this._library.sns, ...own }),
       sqs: new SQSClient({ ...this._library.sqs, ...own }),
@@ -206,7 +192,10 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const { sns } = this._ready();
     const arn = await this._arnOf(topic);
     for (const m of messages) {
-      const headers = { ...m.headers, ...(m.key === undefined ? {} : { [KEY_HEADER]: m.key }) };
+      const headers = {
+        ...m.headers,
+        ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }),
+      };
       await sns.send(
         new PublishCommand({
           TopicArn: arn,
@@ -225,7 +214,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   protected async createTopics(topics: readonly string[]): Promise<void> {
     for (const topic of topics) {
       await this._arnOf(topic);
-      if (topic.endsWith(DLQ)) {
+      if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
         // Without a subscriber, SNS drops what it gets; the dead letters wait in this queue.
         await this._bind(BrokerAws.queueNameOf(topic, this._isFifo()), [topic]);
       }
@@ -271,7 +260,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     return arn;
   }
 
-  /** Creates the queue, lets the topics of the account write to it and subscribes it to them. */
+  /**
+   * Creates the queue, lets the topics of the group write to it and subscribes it to them. The
+   * queue's policy names each topic: the topics it named before stay (another instance of the group
+   * may still read them) and new ones are added, so no other topic of the account can write to it.
+   */
   private async _bind(queue: string, topics: readonly string[]): Promise<BoundQueue> {
     const { sns, sqs } = this._ready();
     const arns = await Promise.all(topics.map((t) => this._arnOf(t)));
@@ -287,29 +280,31 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     );
     const url = created.QueueUrl ?? '';
     const attributes = await sqs.send(
-      new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['QueueArn'] }),
+      new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['QueueArn', 'Policy'] }),
     );
     const queueArn = attributes.Attributes?.QueueArn ?? '';
-    // Every topic of the account may write to it, so a group may add topics later.
-    const account = (arns[0] ?? '').split(':').slice(0, 5).join(':');
-    const policy = {
-      Version: '2012-10-17',
-      Statement: [
-        {
-          Effect: 'Allow',
-          Principal: { Service: 'sns.amazonaws.com' },
-          Action: 'sqs:SendMessage',
-          Resource: queueArn,
-          Condition: { ArnLike: { 'aws:SourceArn': `${account}:*` } },
-        },
-      ],
-    };
-    await sqs.send(
-      new SetQueueAttributesCommand({
-        QueueUrl: url,
-        Attributes: { Policy: JSON.stringify(policy) },
-      }),
-    );
+    const known = this._sourcesOf(attributes.Attributes?.Policy);
+    const sources = [...new Set([...known, ...arns])].sort();
+    if (sources.length !== known.length || !known.every((i, index) => i === sources[index])) {
+      const policy = {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { Service: 'sns.amazonaws.com' },
+            Action: 'sqs:SendMessage',
+            Resource: queueArn,
+            Condition: { ArnEquals: { 'aws:SourceArn': sources } },
+          },
+        ],
+      };
+      await sqs.send(
+        new SetQueueAttributesCommand({
+          QueueUrl: url,
+          Attributes: { Policy: JSON.stringify(policy) },
+        }),
+      );
+    }
     const subscriptions: string[] = [];
     for (const arn of arns) {
       // Subscribing again returns the same subscription.
@@ -348,7 +343,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
           return;
         }
         log.error('receiving failed; trying again', e, { group: options.group });
-        await wait(1000);
+        await this.wait(1000, signal);
         continue;
       }
       for (const message of messages) {
@@ -388,7 +383,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       const all = JSON.parse(
         envelope.MessageAttributes?.[HEADERS_ATTRIBUTE]?.Value ?? '{}',
       ) as Record<string, string>;
-      const { [KEY_HEADER]: key, ...headers } = all;
+      const { [BROKER_KEY_HEADER]: key, ...headers } = all;
       const topicName = (envelope.TopicArn ?? '').split(':').pop() ?? '';
       await options.onMessage(BrokerAws.topicOf(topicName), {
         ...(key === undefined ? {} : { key }),
@@ -413,6 +408,35 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     }
   }
 
+  /**
+   * The topic ARNs a queue policy of this broker lets write (`ArnEquals` of `aws:SourceArn`),
+   * sorted; none for a missing or foreign policy. A pattern (`arn:...:*` of an older policy) is
+   * left out, so it is replaced by the topics themselves.
+   */
+  private _sourcesOf(policy: string | undefined): string[] {
+    if (policy === undefined) {
+      return [];
+    }
+    let statements: unknown;
+    try {
+      statements = (JSON.parse(policy) as { Statement?: unknown }).Statement;
+    } catch {
+      return [];
+    }
+    const sources: string[] = [];
+    for (const statement of Array.isArray(statements) ? (statements as unknown[]) : []) {
+      const condition = (statement as { Condition?: { ArnEquals?: Record<string, unknown> } })
+        .Condition;
+      const value = condition?.ArnEquals?.['aws:SourceArn'];
+      for (const arn of Array.isArray(value) ? (value as unknown[]) : [value]) {
+        if (typeof arn === 'string' && !arn.includes('*')) {
+          sources.push(arn);
+        }
+      }
+    }
+    return [...new Set(sources)].sort();
+  }
+
   private _isFifo(): boolean {
     return this.resolved().fifo ?? true;
   }
@@ -422,17 +446,6 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   }
 
   private _ready(): AwsSnsClient {
-    if (this._client === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The AWS clients exist once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._client;
+    return this.requireOpen(this._client, 'AWS clients');
   }
 }

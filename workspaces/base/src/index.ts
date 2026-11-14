@@ -1,7 +1,10 @@
 import './guard.ts';
+import './literals.ts';
 
 export {
   BROKER_DEFAULT_NAME,
+  BROKER_DLQ_SUFFIX,
+  BROKER_KEY_HEADER,
   BrokerBase,
   RESERVED_HEADERS,
   type BrokerBaseLeyyo,
@@ -34,12 +37,8 @@ export { brokerHubTopics } from './hub-topics.ts';
 export { brokerReplayTask, type BrokerReplayTask } from './replay-task.ts';
 export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
-export {
-  brokerMetrics,
-  type BrokerMetrics,
-  type ConsumeResult,
-  type MetricFactory,
-} from './metrics.ts';
+export { brokerMetrics, type BrokerMetrics, type MetricFactory } from './metrics.ts';
+export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';
 export {

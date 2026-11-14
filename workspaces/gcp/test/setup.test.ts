@@ -61,3 +61,63 @@ describe('[3.4] config', () => {
     });
   });
 });
+
+describe('[3.5] stopping', () => {
+  it('[3.5.1] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
+    const broker = BrokerGcp.create('stopping').configure({ projectId: 'local' }).attach();
+    const events = new Map<string, (value: unknown) => void>();
+    const acks: string[] = [];
+    let closeOptions: { behavior?: string } | undefined;
+    let isHandled = false;
+    const subscription = {
+      on: (event: string, listener: (value: unknown) => void) => {
+        events.set(event, listener);
+      },
+      // Like the library: NACK (its default) gives back what is in hand, WAIT waits for it.
+      close: async () => {
+        if (closeOptions?.behavior !== 'WAIT') {
+          acks.push(isHandled ? 'ack' : 'nack');
+          return;
+        }
+        await vi.waitFor(() => {
+          expect(isHandled).toBe(true);
+        });
+      },
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: () => Promise.resolve(),
+      subscription: (_name: string, options: { closeOptions?: { behavior?: string } }) => {
+        closeOptions = options.closeOptions;
+        return subscription;
+      },
+    };
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          isHandled = true;
+        },
+      });
+      events.get('message')?.({
+        id: '1',
+        attributes: {},
+        data: Buffer.from('1'),
+        ack: () => void acks.push('ack'),
+        nack: () => void acks.push('nack'),
+      });
+      await consumer.stop();
+    } finally {
+      inner._client = undefined;
+    }
+    expect(closeOptions?.behavior).toBe('WAIT');
+    expect(acks).toEqual(['ack']);
+  });
+});

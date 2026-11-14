@@ -1,4 +1,4 @@
-import { DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { DeveloperError, systemInfo } from '@leyyo/core';
 import {
   BrokerBase,
   BrokerSetup,
@@ -29,23 +29,10 @@ export class BrokerKafkaSetup extends BrokerSetup<
   BrokerKafkaNative
 > {}
 
-const log = logger.named('leyyo.broker.kafka');
-
 interface Connected {
   readonly kafka: KafkaClient;
   readonly producer: KafkaJS.Producer;
   readonly admin: KafkaJS.Admin;
-}
-
-/** The text of a header value of the client. */
-function headerText(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (Buffer.isBuffer(value)) {
-    return value.toString('utf8');
-  }
-  return Array.isArray(value) ? headerText(value[0]) : undefined;
 }
 
 /**
@@ -108,11 +95,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       });
     }
     const own = { brokers, clientId, ssl };
-    for (const key of ['brokers', 'clientId', 'ssl'] as const) {
-      if (own[key] !== undefined && this._library[key] !== undefined) {
-        log.warn(`${key} of .native(...) is overridden by the options`, { broker: this.name });
-      }
-    }
+    this.warnOverridden(own, this._library);
     const kafka = new confluent.KafkaJS.Kafka({
       kafkaJS: {
         logLevel: confluent.KafkaJS.logLevel.NOTHING,
@@ -187,7 +170,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       eachMessage: async ({ topic, partition, message }) => {
         const headers: Record<string, string> = {};
         for (const [k, v] of Object.entries(message.headers ?? {})) {
-          const text = headerText(v);
+          const text = BrokerKafka.headerTextOf(v);
           if (text !== undefined) {
             headers[k] = text;
           }
@@ -234,17 +217,6 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   private _ready(): Connected {
-    if (this._connected === undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.not-open',
-        'The Kafka client exists once the broker is connected',
-        {
-          broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
-        },
-      );
-    }
-    return this._connected;
+    return this.requireOpen(this._connected, 'Kafka client');
   }
 }

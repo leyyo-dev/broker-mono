@@ -32,4 +32,8 @@ export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   @Field('integer | undefined') retryDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
   @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+  /** `BROKER_RABBITMQ_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
+  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `BROKER_RABBITMQ_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
+  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

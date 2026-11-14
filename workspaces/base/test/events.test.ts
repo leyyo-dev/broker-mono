@@ -27,6 +27,7 @@ import {
   type ProduceOptions,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+import { openMemory } from './fixtures/support.ts';
 
 class OrderCreated {
   @Field('text')
@@ -94,13 +95,6 @@ class OrderProducer {
   }
 }
 
-/** A connected memory broker named `default`. */
-async function open(): Promise<BrokerMemory> {
-  const broker = BrokerMemory.create().configure({}).attach();
-  await broker.connect();
-  return broker;
-}
-
 afterEach(async () => {
   await listeners.stop();
   listeners.$testReset();
@@ -112,7 +106,7 @@ afterEach(async () => {
 
 describe('[5.1] listener', () => {
   it('[5.1.1] handles a message with its input, message and correlation id', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await asl.run(
       'test',
@@ -128,7 +122,7 @@ describe('[5.1] listener', () => {
   });
 
   it('[5.1.2] one group per class, the purpose from the options or the class name', async () => {
-    await open();
+    await openMemory();
     await listeners.mount({ listeners: [OrderListener, AuditTrailListener] });
     const service = systemInfo.serviceName ?? 'service';
     expect(listeners.list().map((s) => s.group)).toEqual([
@@ -138,7 +132,7 @@ describe('[5.1] listener', () => {
   });
 
   it('[5.1.3] a failing method is tried again, then its message goes to the dead letters', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-failed', { data: {} });
     await broker.drain();
@@ -147,7 +141,7 @@ describe('[5.1] listener', () => {
   });
 
   it('[5.1.4] data that does not pass its input goes to the dead letters without retries', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-created', { data: { orderId: 'o-3', amount: 'many' } });
     await broker.drain();
@@ -166,7 +160,7 @@ describe('[5.1] listener', () => {
   });
 
   it('[5.1.7] runs in the event context with its call fields, the message only in ctx', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await asl.run('test', () => broker.publish('orders.order-shipped', { data: {} }), {
       correlationId: 'c-7',
@@ -189,7 +183,7 @@ describe('[5.1] listener', () => {
   });
 
   it('[5.1.8] the headers of a message are the request of its caller, names in lower case', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await broker.publish('orders.order-shipped', {
       data: {},
@@ -202,7 +196,7 @@ describe('[5.1] listener', () => {
 
 describe('[5.2] producer', () => {
   it('[5.2.1] publishes its data with the version, key and headers', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await broker.ensureTopics(['orders.order-created']);
     await container
       .get(OrderProducer)
@@ -215,7 +209,7 @@ describe('[5.2] producer', () => {
   });
 
   it('[5.2.2] data that does not pass its input is not sent', async () => {
-    const broker = await open();
+    const broker = await openMemory();
     await expect(
       container
         .get(OrderProducer)
@@ -238,7 +232,8 @@ describe('[5.3] propagation', () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
       tenantId: { type: 'text', propagate: true },
     });
-    const broker = await open();
+    const broker = BrokerMemory.create().configure({ isBaggageTrusted: true }).attach();
+    await broker.connect();
     const seen: (string | undefined)[] = [];
     await broker.subscribe({
       topics: 'tenants.tenant-seen',
@@ -257,5 +252,30 @@ describe('[5.3] propagation', () => {
     expect(seen).toEqual(['t-9']);
     const [sent] = broker.native.get('tenants.tenant-seen') ?? [];
     expect(sent?.headers['baggage']).toBe('test.broker.Tenant.tenantId=%22t-9%22');
+  });
+
+  it('[5.3.2] a broker that does not trust baggage (the default) leaves its fields out', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.broker.UntrustedTenant', {
+      tenantId: { type: 'text', propagate: true },
+    });
+    const broker = await openMemory();
+    const seen: (string | undefined)[] = [];
+    await broker.subscribe({
+      topics: 'tenants.tenant-forged',
+      purpose: 'untrusted-baggage',
+      fromBeginning: true,
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    await asl.run('test', async () => {
+      tenant.set('tenantId', 't-9');
+      await broker.publish('tenants.tenant-forged', { data: 1 });
+    });
+    await broker.drain();
+    const [sent] = broker.native.get('tenants.tenant-forged') ?? [];
+    expect(sent?.headers['baggage']).toBe('test.broker.UntrustedTenant.tenantId=%22t-9%22');
+    expect(seen).toEqual([undefined]);
   });
 });

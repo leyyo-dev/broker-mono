@@ -69,7 +69,9 @@ BrokerAws.create('local')
   from the other instances; a longer handler keeps it hidden.
 - SNS has no message key and takes at most ten attributes: the headers, with the key as
   `message-key`, travel as one attribute in JSON. The SNS message id is `messaging.messageId`.
-- The policy of a queue lets every SNS topic of the account write to it, so a group may add topics.
+- The policy of a queue lets only the SNS topics of its group write to it (`ArnEquals` on
+  `aws:SourceArn`). A group that adds topics adds them to the policy when it subscribes; the topics
+  it named before stay, since another instance of the group may still read them.
 
 <!-- lists:start -->
 

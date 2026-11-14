@@ -1,14 +1,9 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { config, hub, testResets, type ConfigSource } from '@leyyo/core';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { config, type ConfigSource, envSource, hub, testResets } from '@leyyo/core';
 import { brokerHubTopics } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
-const source: ConfigSource = { name: 'test', keys: () => [], get: () => undefined };
-
-const wait = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+const source: ConfigSource = envSource({ env: {} });
 
 afterAll(async () => {
   await hub.stop();
@@ -28,10 +23,9 @@ describe('[12.1] domain topics of the hub', () => {
     await hub.start();
     expect(hub.topics).toEqual(['com.acme.brand.pair-changed']);
     await broker.publish('com.acme.brand.pair-changed', { key: 'b1', data: { id: 'b1' } });
-    for (let i = 0; i < 50 && heard.length === 0; i++) {
-      await wait(10);
-    }
-    expect(heard).toEqual(['b1:{"id":"b1"}']);
+    await vi.waitFor(() => {
+      expect(heard).toEqual(['b1:{"id":"b1"}']);
+    });
     await hub.stop();
     expect(hub.topics).toEqual([]);
     await broker.close();
@@ -58,10 +52,9 @@ describe('[12.1] domain topics of the hub', () => {
     );
     await hub.start();
     await broker.publish('com.acme.brand.portion-changed', { data: { id: 'b1' } });
-    for (let i = 0; i < 50 && tries < 2; i++) {
-      await wait(10);
-    }
-    expect(tries).toBe(2);
+    await vi.waitFor(() => {
+      expect(tries).toBe(2);
+    });
     await hub.stop();
     await broker.close();
   });

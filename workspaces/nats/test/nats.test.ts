@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerNats, natsCall } from '@leyyo/broker-nats';
 import { jetstreamManager } from '@nats-io/jetstream';
@@ -63,6 +63,79 @@ describe.skipIf(servers === undefined)(
           await sub.stop();
           await broker.close();
           await dropStreams([topic, `${topic}.dlq`]);
+        }
+      }, 30_000);
+    });
+
+    describe('[2.5] connection', () => {
+      it('[2.5.1] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
+        const prefix = `r${String(process.pid)}x${String(Date.now())}`;
+        const topic = `${prefix}.order-placed`;
+        const broker = BrokerNats.create(prefix)
+          .configure({ servers: (servers ?? '').split(';') })
+          .attach();
+        await broker.connect();
+        const first = broker.native;
+        expect(
+          (first as unknown as { options: { maxReconnectAttempts?: number } }).options
+            .maxReconnectAttempts,
+        ).toBe(-1);
+        const got: unknown[] = [];
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: `${prefix}-reconnect`,
+          handler: (m) => {
+            got.push(m.data);
+            return Promise.resolve();
+          },
+        });
+        try {
+          // The connection closes for good, as when the server refuses its credentials.
+          await first.close();
+          expect(broker.isConnected).toBe(false);
+          await vi.waitFor(
+            () => {
+              expect(broker.isConnected).toBe(true);
+            },
+            { timeout: 10_000, interval: 50 },
+          );
+          expect(broker.native).not.toBe(first);
+          await vi.waitFor(
+            async () => {
+              await broker.publish(topic, { data: got.length });
+              expect(got.length).toBeGreaterThan(0);
+            },
+            { timeout: 15_000, interval: 500 },
+          );
+        } finally {
+          await sub.stop();
+          await broker.close();
+          await dropStreams([topic, `${topic}.dlq`]);
+        }
+      }, 40_000);
+
+      it('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application everything', async () => {
+        expect(BrokerNats.maxAgeOf('orders.order-placed')).toBeUndefined();
+        expect(BrokerNats.maxAgeOf('leyyo.sql.opened')).toBe(24 * 3600_000);
+        expect(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply')).toBe(3600_000);
+        const prefix = `a${String(process.pid)}x${String(Date.now())}`;
+        const broker = BrokerNats.create(prefix)
+          .configure({ servers: (servers ?? '').split(';') })
+          .attach();
+        await broker.connect();
+        const reply = `leyyo.${prefix}.reply`;
+        const client = await connect({ servers: (servers ?? '').split(';') });
+        const jsm = await jetstreamManager(client);
+        try {
+          // A stream made before the limit gets it.
+          await jsm.streams.add({ name: BrokerNats.streamOf(reply), subjects: [reply] });
+          await broker.$leyyo.publish(reply, { data: 1 });
+          const info = await jsm.streams.info(BrokerNats.streamOf(reply));
+          expect(info.config.max_age).toBe(3600 * 1e9);
+        } finally {
+          await broker.close();
+          await jsm.streams.delete(BrokerNats.streamOf(reply)).catch(() => false);
+          await client.close();
         }
       }, 30_000);
     });

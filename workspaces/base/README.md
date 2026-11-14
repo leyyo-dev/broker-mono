@@ -47,12 +47,29 @@ await main.subscribe({
   a header. Missing topics are created when first used.
 - Headers `correlation-id`, `data-version` and `content-type` are written by the broker; a handler
   runs in a context with the message's correlation id.
+- The context fields marked `propagate` travel in the W3C `baggage` header, which the broker
+  always writes. A listener takes them only when the broker trusts it: `isBaggageTrusted: true`
+  (`BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`), off by default, since whoever can publish to a topic could set
+  them otherwise. A broker inside the platform, where every publisher is a service of it, turns it
+  on.
 - A failed message is tried again (`retries`, 3 by default), then moved to `<topic>.dlq` with
-  `dlq-error`, `dlq-attempts` and `dlq-topic` headers. The wait doubles with every try, from
+  `dlq-error`, `dlq-attempts` and `dlq-topic` headers. A dead letter keeps no credentials: the
+  headers whose name the logger masks (`logger.piiKeys()` of `@leyyo/core`: `authorization`,
+  `cookie`, `x-api-key`, `token`, ... and the keys the application added) are dropped, so a
+  replayed message that needs a token (`@Authenticate`) fails again unless its consumer has
+  another way in. The wait doubles with every try, from
   `retryDelayMs` (1000) up to `retryMaxDelayMs` (30000): 1 s, 2 s, 4 s... Data that does not pass
-  its `@Input` is not tried again.
+  its `@Input` is not tried again. `retries` is at most 100, the waits at most 300000 ms. A stop
+  (of the subscription, a pause, a close) ends the wait at once: the message is not handled and
+  comes again, never to the dead letters.
+- One try of a handler takes at most `handlerTimeoutMs` (60000 by default, 1 to 3600000); a longer
+  one fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again like any failure. The
+  handler itself is not stopped (a promise cannot be cancelled), so it must be safe to run twice.
+- A received message without `data-version` is version 1; one whose `data-version` is not a
+  positive integer is dropped with a warning (`result` `dropped`). `publish` refuses such a
+  `dataVersion` (`leyyo.broker.invalid-data-version`).
 - `broker.replay(topic, { limit, idleMs })` moves the dead letters of `<topic>.dlq` back to
-  `<topic>` (key, data and headers, without the `dlq-*` ones), so its consumers try them again; it
+  `<topic>` (key, data and headers, without the `dlq-*` ones and the credentials), so its consumers try them again; it
   ends after `limit` messages or when none came for `idleMs` (5000), and answers `{ topic, moved }`.
   Each one is sent before it leaves the dead letters: a stop between the two sends it twice, never
   loses it. Run it once the cause is fixed, as a task of the application:
@@ -90,10 +107,15 @@ BrokerKafka.create()
 
 - The name is `main` without one; another name reads its own keys, `BROKER_{DRIVER}_{NAME}_*`.
 - A config is read at bootstrap, after the config is loaded, and only when a broker uses it.
-- `retries`, `retryDelayMs` and `retryMaxDelayMs` are options of every driver
-  (`BROKER_{DRIVER}_RETRIES`, ...).
+- `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs` and `isBaggageTrusted` are
+  options of every driver (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
+  `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`).
 - `.native(...)` takes the library's own options (TLS objects, credentials, timeouts); the options
-  win over them where both set a value.
+  win over them where both set a value, with a warning (`warnOverridden` of `BrokerBase`).
+- A driver writes the message key into `BROKER_KEY_HEADER` (`message-key`) when its broker has no
+  key of its own, and names dead letter topics with `BROKER_DLQ_SUFFIX` (`.dlq`). `BrokerBase`
+  gives drivers the rest of what they share: `requireOpen` (`leyyo.broker.not-open`), `wait`,
+  `retryDelayOf`, `hashedNameOf` and `headerTextOf`.
 
 ## Listeners and producers
 
@@ -132,7 +154,8 @@ export class OrderProducer {
 
 - Both are injectable; their stereotypes are `listener` and `producer`.
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
-  `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs` and `retryMaxDelayMs`. They are subscribed at bootstrap,
+  `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs`, `retryMaxDelayMs` and
+  `handlerTimeoutMs`. They are subscribed at bootstrap,
   after the brokers open, and stopped at shutdown. In a task of `leyyo run` (`tasks.isTask` of
   `@leyyo/core`) the brokers open and the producers are declared, but no listener is subscribed.
 - A listener method runs through the handler pipeline of `@leyyo/core` in the event context of its
@@ -174,7 +197,8 @@ non-critical health check, `broker-<name>` (`Broker.ping`: whether the connectio
 | `broker_messages_consumed_total`  | `connection`, `topic`, `result` |
 | `broker_message_duration_seconds` | `connection`, `topic`           |
 
-`result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed).
+`result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed, or
+a message with an invalid `data-version`).
 The duration covers the retries. Without `@leyyo/app-infra` nothing is measured.
 
 ## Hooks
@@ -214,10 +238,12 @@ leyyo.{channel}.reply`; the other side answers on that topic with the same `requ
     The answers of a channel are read by one broadcast subscription of the transport, started by
     its first request; two transports on one broker in a process need their own `instance`. The
     first request waits until that subscription reads (`waitsForAssignment`, the partitions of
-    Kafka), and it reads from the start of the reply topic, since a new Kafka group fixes its
-    offset only after it joined: an answer that comes back at once is never missed (checked on
-    Kafka, RabbitMQ, NATS and Pub/Sub, 2026-11-12); answers to other requests are dropped by their
-    id. `answer` of the replier waits for its assignment too.
+    Kafka). It reads only what comes after it started, never the answers of the past (a new pod
+    would read them all, one by one, while its first request waits). Since a new Kafka group fixes
+    its offset only some time after it joined, the transport then sends probes to the reply topic
+    (every 250 ms, at most `timeoutMs`) until one comes back, so an answer that comes back at once
+    is never missed; answers to other requests, probes included, are dropped by their id.
+    `answer` of the replier waits for its assignment too.
 - `brokerHookReplier(broker, { group?, instance? })` is the other side of `request`, for a server
   of hooks:
 
@@ -233,6 +259,13 @@ leyyo.{channel}.reply`; the other side answers on that topic with the same `requ
   public JSON, anything else as an `InternalServerError` (the cause is logged, never sent). The
   reply never goes to the request's `reply-to`, so a request cannot redirect it; a message
   without `request-id` is not answered.
+
+- The `leyyo.` topics assume a trusted broker: who can publish there can send hook events and
+  requests to every service on it, and answers to `leyyo.{channel}.reply` reach every instance,
+  where the first answer with a matching `request-id` wins. Request ids are random UUIDs (122
+  random bits of `crypto.randomUUID`), so an answer cannot be made for a request without reading
+  the request topic. Give only the platform's services the right to publish and read `leyyo.`
+  topics.
 
 A hook is attached at three levels:
 
@@ -271,7 +304,10 @@ With `MESSAGING_COMMANDS=broker` the readers take the pause and resume of the hu
 (`broker.pause-reader`, `broker.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4).
 A command names readers by `service`, `pod`, `source`, `target` and `group`; a consumer of several
 topics pauses as a whole, by stopping it, and starts again on a resume. A pod takes the pauses that
-hold when it starts, and a reader subscribed later starts paused when one holds. The new state goes
+hold when it starts, and a reader subscribed later starts paused when one holds. The start, the
+pauses and the resumes of a reader run one after another, so a pause that comes while a resume
+starts the consumer stops it again, and a close or a stop meanwhile stops it too. A resume that
+cannot start the consumer leaves the reader paused (logged); the next resume tries again. The new state goes
 up as `broker.endpoint-paused` and `broker.endpoint-resumed`, with the command's `reason` and
 `by`. Leyyo's own `leyyo.*` consumers are never paused.
 
@@ -341,7 +377,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.invalid-group`           | A group service is kebab-case                                                     |
 | `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                    |
 | `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                       |
-| `leyyo.broker.invalid-options`         | ${option} is a non-negative integer                                               |
+| `leyyo.broker.invalid-options`         | ${option} is an integer from ${String(least)} to ${String(most)}                  |
 | `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                           |
 | `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq |
 | `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                             |
@@ -355,6 +391,8 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 
 ## Literals
 
-The package defines no literals.
+| Type            | List                 | Values                                    |
+| --------------- | -------------------- | ----------------------------------------- |
+| `ConsumeResult` | `ConsumeResultItems` | `ok`, `retried`, `dead-letter`, `dropped` |
 
 <!-- lists:end -->

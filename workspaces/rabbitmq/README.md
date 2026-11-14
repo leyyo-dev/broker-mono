@@ -36,6 +36,9 @@
 
 The RabbitMQ driver of the Leyyo broker, through `rabbitmq-client`, which reconnects on its own and
 declares its queues again after a reconnect. It is the only package that installs the client.
+The errors the client emits (a lost connection, a restart of the server, a failed ack, a cancel
+by the server) are logged and never end the process; a lost connection marks the broker down
+(`ping` fails) until the client is connected again.
 
 ```bash
 npm install @leyyo/core @leyyo/broker @leyyo/broker-rabbitmq
@@ -48,6 +51,9 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
 
 - `BROKER_RABBITMQ_*` (`BrokerRabbitmqConfig`) is read at bootstrap when the broker is configured
   with it; TLS and the timeouts of the connection go to `.native(...)`.
+- Opening waits at most `connectionTimeout` of `.native(...)` (10 s by default; 0 counts as the
+  default) and fails with `BrokerUnavailableError` when the server does not answer; closing waits
+  as long at most.
 - A topic is a durable fanout exchange; a consumer group is a quorum queue bound to the exchanges
   of its topics. Every group gets every message; the instances of a group share them.
 - A broadcast group (`isBroadcast`) gets an exclusive queue that goes with its connection.
