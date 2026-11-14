@@ -1,11 +1,12 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
 import { Connection } from 'rabbitmq-client';
 
 // Runs against a real server when BROKER_RABBITMQ_URL is set (e.g. `amqp://guest:guest@localhost:5672`);
 // skipped otherwise. Every run uses exchanges and queues of its own and deletes them at the end.
-const url = process.env['BROKER_RABBITMQ_URL'];
+const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 
 describe.skipIf(url === undefined)(
   '[2] rabbitmq',

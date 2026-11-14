@@ -1,7 +1,6 @@
 // Helpers shared by the tests of this package.
-import { DeveloperError } from '@leyyo/core';
-import type { BrokerOptions } from '@leyyo/broker';
-import { BrokerMemory } from '@leyyo/broker/testing';
+import { BrokerSetup, type BrokerOptions } from '@leyyo/broker';
+import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
 
 /** A connected memory broker, attached to the pool. */
 export async function openMemory(
@@ -13,29 +12,20 @@ export async function openMemory(
   return broker;
 }
 
-/** The key of the developer error `call` throws, or `undefined` for anything else. */
-export function codeOf(call: () => unknown): string | undefined {
-  try {
-    call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
-  }
-  return undefined;
-}
+/** A memory broker whose open fails while `failOpen` is set. */
+export class FlakyBroker extends BrokerMemory {
+  failOpen: Error | undefined;
 
-/** The key of the developer error `call` rejects with, or `undefined` for anything else. */
-export async function rejectionCodeOf(call: () => Promise<unknown>): Promise<string | undefined> {
-  try {
-    await call();
-  } catch (e) {
-    return e instanceof DeveloperError ? e.code : undefined;
+  /** The setup of a flaky broker. */
+  static flaky(name?: string): BrokerSetup<FlakyBroker, BrokerMemoryOptions> {
+    return new BrokerSetup<FlakyBroker, BrokerMemoryOptions>(
+      name,
+      (settings, n) => new FlakyBroker(n, settings),
+      undefined,
+    );
   }
-  return undefined;
-}
 
-/** Lets timers and calls that are not awaited run for `ms`. */
-export function pause(ms = 0): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+  protected override open(): Promise<void> {
+    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
 }

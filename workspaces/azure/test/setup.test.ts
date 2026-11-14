@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_AZURE_CONFIG, BrokerAzure, BrokerAzureConfig } from '@leyyo/broker-azure';
 
@@ -18,15 +19,10 @@ describe('[3.1] setup without Azure', () => {
   });
 
   it('[3.1.2] connecting without a connection is a developer error', async () => {
-    config.load({ sources: [envSource({ env: {} })] });
-    const error = await BrokerAzure.create('none')
-      .configure(BROKER_AZURE_CONFIG)
-      .attach()
-      .connect()
-      .then(
-        () => undefined,
-        (e: unknown) => e,
-      );
+    config.load({ sources: [testTool.source()] });
+    const error = await testTool.rejectionOf(
+      BrokerAzure.create('none').configure(BROKER_AZURE_CONFIG).attach().connect(),
+    );
     expect((error as DeveloperError).code).toBe('leyyo.broker.azure.missing-connection');
   });
 

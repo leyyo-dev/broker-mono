@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 
 // Runs against a real cluster when BROKER_KAFKA_BROKERS is set (e.g. `localhost:9094` of the local docker
 // Kafka); skipped otherwise. Every run uses topics of its own and deletes them at the end.
-const brokers = process.env['BROKER_KAFKA_BROKERS'];
+const brokers = testTool.envOf('BROKER_KAFKA')['brokers'];
 
 describe.skipIf(brokers === undefined)(
   '[2] kafka',
@@ -60,7 +61,7 @@ describe.skipIf(brokers === undefined)(
           await broker.publish(topic, { data: 1 });
           const end = Date.now() + 60_000;
           while (seen.length === 0 && Date.now() < end) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await testTool.settle(50);
           }
           expect(seen).toEqual([{ partition: 0, offset: '0' }]);
         } finally {
@@ -96,7 +97,7 @@ describe.skipIf(brokers === undefined)(
         try {
           const end = Date.now() + 60_000;
           while (assigned.length === 0 && Date.now() < end) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await testTool.settle(100);
           }
           expect(assigned.at(-1)).toEqual({ partitions: [0, 1] });
         } finally {

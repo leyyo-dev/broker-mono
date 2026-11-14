@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DeveloperError } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import {
   BrokerSetup,
   brokerHookReplier,
@@ -12,7 +13,6 @@ import {
   type WireMessage,
 } from '@leyyo/broker';
 import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
-import { pause } from './fixtures/support.ts';
 
 /** A memory broker whose consumers start only when the test lets them, and that counts them. */
 class GatedMemory extends BrokerMemory {
@@ -103,7 +103,7 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     await broker.$leyyo.pauseReaders({ target: 'orders.order-raced' });
     broker.hold();
     const resumed = broker.$leyyo.resumeReaders({ target: 'orders.order-raced' });
-    await pause(10);
+    await testTool.settle(10);
     const paused = broker.$leyyo.pauseReaders({ target: 'orders.order-raced' });
     broker.release();
     await Promise.all([resumed, paused]);
@@ -123,7 +123,7 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
       purpose: 'billing',
       handler: () => Promise.resolve(),
     });
-    await pause(10);
+    await testTool.settle(10);
     const closed = broker.close();
     broker.release();
     await Promise.allSettled([subscribed, closed]);
@@ -221,7 +221,7 @@ describe('[14.2] handler timeout, limits and data versions', () => {
       },
     });
     await broker.publish('orders.order-stopped', { data: 1 });
-    await pause(10);
+    await testTool.settle(10);
     const startedAt = performance.now();
     await subscription.stop();
     expect(performance.now() - startedAt).toBeLessThan(1000);

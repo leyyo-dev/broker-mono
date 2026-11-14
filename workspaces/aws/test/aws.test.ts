@@ -1,13 +1,15 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerAws, sns, sqs } from '@leyyo/broker-aws';
 
 // Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.
 // `http://localhost:4566`; skipped otherwise. Every run uses topics and queues of its own and
 // deletes them at the end.
-const endpoint = process.env['BROKER_AWS_ENDPOINT'];
+const env = testTool.envOf('BROKER_AWS');
+const endpoint = env['endpoint'];
 const config = {
-  region: process.env['BROKER_AWS_REGION'] ?? 'us-east-1',
+  region: env['region'] ?? 'us-east-1',
   ...(endpoint === undefined ? {} : { endpoint }),
   credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
 };

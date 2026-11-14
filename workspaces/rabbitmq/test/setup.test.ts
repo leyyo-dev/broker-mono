@@ -8,6 +8,7 @@ import {
   Sealed,
   stereotypes,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import {
   BROKER_RABBITMQ_CONFIG,
@@ -17,7 +18,7 @@ import {
 import { Connection, type Consumer } from 'rabbitmq-client';
 
 // The tests of [3.4] that need a server run when BROKER_RABBITMQ_URL is set.
-const url = process.env['BROKER_RABBITMQ_URL'];
+const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -35,7 +36,7 @@ describe('[3.1] setup without a server', () => {
   });
 
   it('[3.1.2] connecting without the address of the config fails on the config', async () => {
-    config.load({ sources: [envSource({ env: {} })] });
+    config.load({ sources: [testTool.source()] });
     const broker = BrokerRabbitmq.create('none').configure(BROKER_RABBITMQ_CONFIG).attach();
     await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });

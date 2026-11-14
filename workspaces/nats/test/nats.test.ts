@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerNats, natsCall } from '@leyyo/broker-nats';
 import { jetstreamManager } from '@nats-io/jetstream';
@@ -6,7 +7,7 @@ import { connect } from '@nats-io/transport-node';
 
 // Runs against a real server with JetStream when BROKER_NATS_SERVERS is set (e.g. `localhost:4222`);
 // skipped otherwise. Every run uses streams of its own and deletes them (with their consumers).
-const servers = process.env['BROKER_NATS_SERVERS'];
+const servers = testTool.envOf('BROKER_NATS')['servers'];
 
 /** Deletes the streams of the topics through a connection of its own. */
 async function dropStreams(topics: readonly string[]): Promise<void> {
@@ -56,7 +57,7 @@ describe.skipIf(servers === undefined)(
           await broker.publish(topic, { data: 1 });
           const end = Date.now() + 15_000;
           while (seen.length === 0 && Date.now() < end) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await testTool.settle(50);
           }
           expect(seen).toEqual([{ stream: BrokerNats.streamOf(topic), sequence: 1 }]);
         } finally {

@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { config, type ConfigSource, envSource, hub, testResets } from '@leyyo/core';
+import { config, hub, testResets } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokerHubTopics } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
-const source: ConfigSource = envSource({ env: {} });
+const source = testTool.source();
 
 afterAll(async () => {
   await hub.stop();

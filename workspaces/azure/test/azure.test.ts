@@ -1,13 +1,14 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerAzure, serviceBus } from '@leyyo/broker-azure';
 
 // Runs against Service Bus (or its emulator) when BROKER_AZURE_CONNECTION_STRING is set;
 // BROKER_AZURE_ADMIN_CONNECTION_STRING gives the emulator's management port. Skipped otherwise.
 // Every run uses topics of its own and deletes them, with their subscriptions.
-const connectionString = process.env['BROKER_AZURE_CONNECTION_STRING'];
-const adminConnectionString =
-  process.env['BROKER_AZURE_ADMIN_CONNECTION_STRING'] ?? connectionString ?? '';
+const env = testTool.envOf('BROKER_AZURE');
+const connectionString = env['connectionString'];
+const adminConnectionString = env['adminConnectionString'] ?? connectionString ?? '';
 
 describe.skipIf(connectionString === undefined)(
   '[2] azure',

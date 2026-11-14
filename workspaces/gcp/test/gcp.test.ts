@@ -1,10 +1,11 @@
 import { describe } from 'vitest';
+import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerGcp, pubsub } from '@leyyo/broker-gcp';
 
 // Runs against the Pub/Sub emulator when BROKER_GCP_EMULATOR_HOST is set (e.g. `localhost:8085`);
 // skipped otherwise. Every run uses topics and subscriptions of its own and deletes them.
-const emulator = process.env['BROKER_GCP_EMULATOR_HOST'];
+const emulator = testTool.envOf('BROKER_GCP')['emulatorHost'];
 const projectId = 'leyyo-test';
 
 describe.skipIf(emulator === undefined)(

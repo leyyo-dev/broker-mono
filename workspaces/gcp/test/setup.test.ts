@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_GCP_CONFIG, BrokerGcp, BrokerGcpConfig } from '@leyyo/broker-gcp';
 
@@ -102,7 +103,7 @@ describe('[3.5] stopping', () => {
         fromBeginning: false,
         isBroadcast: false,
         onMessage: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await testTool.settle(50);
           isHandled = true;
         },
       });

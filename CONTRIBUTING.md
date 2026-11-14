@@ -70,6 +70,11 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
 - Every driver runs the shared suite of `@leyyo/broker/testing` (`brokerSuite`) against a real
   server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
   them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.
+- The contract of every data source area (pool, setup, host, attach guard, optional connections,
+  health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
+  `workspaces/base/test/contract.test.ts`, through the memory broker; the guard tests of every
+  package are `guardSuite(...)`. Config sources, thrown errors, waits and the keys of a server
+  suite come from `testTool` of `@leyyo/core/testing`.
   | Variable                          | Local container                                               |
   | --------------------------------- | ------------------------------------------------------------- |
   | `BROKER_KAFKA_BROKERS`            | `my-kafka-test` (`localhost:9095`)                            |
@@ -91,9 +96,7 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
 
 ## Before committing
 
-`npm run check` must pass. Every commit raises the version, the same in every workspace:
-`leyyo commit "<message>"` raises the build number when needed. The pre-commit hook
-(`leyyo guard`) refuses a commit whose version is not greater than the one in `HEAD`.
+`npm run check` must pass. Packages version on their own: every commit raises the version of each package it changes and leaves the others as they are. Stage the files (`git add`), then `leyyo commit "<message>"` raises the build number of the changed packages when needed (`leyyo bump minor -w <workspace>` and the like for a bigger step). The pre-commit hook (`leyyo guard`) refuses a commit that leaves a changed package at its version in `HEAD` or moves the version of a package that did not change.
 
 The local Kafka is shared with other projects: tests create only topics and groups of their own
 run, and delete them at the end.

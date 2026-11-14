@@ -17,9 +17,6 @@ import { producers } from './producer.ts';
 // The pool with the methods the package uses itself.
 const brokerPool = brokers as BrokerPoolImpl;
 
-// Names of the health checks registered so far; a check is registered once per process.
-const checked = new Set<string>();
-
 /**
  * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
  * When the application has imported `@leyyo/app-infra`, every broker gets a non-critical
@@ -78,14 +75,14 @@ export class BrokerHost {
     brokerMetrics.attach(infra.metrics);
     for (const connection of brokerPool.list()) {
       const name = `broker-${connection.name}`;
-      if (!checked.has(name)) {
+      if (!brokerPool.checked.has(name)) {
         infra.health.register({
           name,
           critical: false,
           ...this._connectionOf(connection.name),
           check: () => connection.ping(),
         });
-        checked.add(name);
+        brokerPool.checked.add(name);
       }
     }
   }

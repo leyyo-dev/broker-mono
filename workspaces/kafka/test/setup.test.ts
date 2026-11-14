@@ -9,6 +9,7 @@ import {
   Sealed,
   stereotypes,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import {
   BROKER_KAFKA_CONFIG,
@@ -34,7 +35,7 @@ describe('[3.1] setup without a cluster', () => {
   });
 
   it('[3.1.2] connecting without the brokers of the config fails on the config', async () => {
-    config.load({ sources: [envSource({ env: {} })] });
+    config.load({ sources: [testTool.source()] });
     const broker = BrokerKafka.create('none').configure(BROKER_KAFKA_CONFIG).attach();
     await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });

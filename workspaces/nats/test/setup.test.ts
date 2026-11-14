@@ -9,6 +9,7 @@ import {
   Sealed,
   stereotypes,
 } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_NATS_CONFIG, BrokerNats, BrokerNatsConfig, natsCall } from '@leyyo/broker-nats';
 
@@ -29,7 +30,7 @@ describe('[3.1] setup without a server', () => {
   });
 
   it('[3.1.2] connecting without the servers of the config fails on the config', async () => {
-    config.load({ sources: [envSource({ env: {} })] });
+    config.load({ sources: [testTool.source()] });
     const broker = BrokerNats.create('none').configure(BROKER_NATS_CONFIG).attach();
     await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
   });
