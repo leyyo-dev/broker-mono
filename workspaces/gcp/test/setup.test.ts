@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_GCP_CONFIG, BrokerGcp } from '@leyyo/broker-gcp';
+import { BROKER_GCP_CONFIG, BrokerGcp, BrokerGcpConfig } from '@leyyo/broker-gcp';
 
 afterEach(() => {
   brokers.$testReset();
@@ -119,5 +119,15 @@ describe('[3.5] stopping', () => {
     }
     expect(closeOptions?.behavior).toBe('WAIT');
     expect(acks).toEqual(['ack']);
+  });
+});
+
+describe('[3.6] sealed fields', () => {
+  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerGcpConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['emulatorHost', 'ordering', 'projectId']);
   });
 });

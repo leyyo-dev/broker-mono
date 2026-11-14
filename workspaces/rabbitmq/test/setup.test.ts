@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import {
+  config,
+  ConfigLoadError,
+  DeveloperError,
+  envSource,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_RABBITMQ_CONFIG, BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
+import {
+  BROKER_RABBITMQ_CONFIG,
+  BrokerRabbitmq,
+  BrokerRabbitmqConfig,
+} from '@leyyo/broker-rabbitmq';
 import { Connection, type Consumer } from 'rabbitmq-client';
 
 // The tests of [3.4] that need a server run when BROKER_RABBITMQ_URL is set.
@@ -119,4 +131,14 @@ describe('[3.5] opening', () => {
     expect(Date.now() - startedAt).toBeLessThan(3000);
     expect(broker.isConnected).toBe(false);
   }, 10_000);
+});
+
+describe('[3.6] sealed fields', () => {
+  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerRabbitmqConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['url']);
+  });
 });

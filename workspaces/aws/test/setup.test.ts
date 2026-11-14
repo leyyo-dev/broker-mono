@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_AWS_CONFIG, BrokerAws, sns, sqs } from '@leyyo/broker-aws';
+import { BROKER_AWS_CONFIG, BrokerAws, BrokerAwsConfig, sns, sqs } from '@leyyo/broker-aws';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -130,5 +130,15 @@ describe('[3.5] queue policy', () => {
     await broker.ensureTopics(['orders.order-created.dlq']);
     expect(writes).toBe(1);
     await broker.close();
+  });
+});
+
+describe('[3.6] sealed fields', () => {
+  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerAwsConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['endpoint', 'fifo', 'region']);
   });
 });

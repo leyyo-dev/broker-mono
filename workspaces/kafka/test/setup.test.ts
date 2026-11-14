@@ -1,7 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { asl, config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import {
+  asl,
+  config,
+  ConfigLoadError,
+  DeveloperError,
+  envSource,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_KAFKA_CONFIG, BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
+import {
+  BROKER_KAFKA_CONFIG,
+  BrokerKafka,
+  BrokerKafkaConfig,
+  kafkaCall,
+} from '@leyyo/broker-kafka';
 
 afterEach(() => {
   brokers.$testReset();
@@ -93,5 +107,15 @@ describe('[3.4] config', () => {
       delete process.env['BROKER_KAFKA_BROKERS'];
       delete process.env['BROKER_KAFKA_RETRIES'];
     }
+  });
+});
+
+describe('[3.5] sealed fields', () => {
+  it('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerKafkaConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['brokers', 'clientId', 'ssl']);
   });
 });

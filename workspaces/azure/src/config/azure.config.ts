@@ -1,4 +1,4 @@
-import { Config, Field, Secret } from '@leyyo/core';
+import { Config, Field, Sealed, Secret } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import type { TokenCredential } from '@azure/service-bus';
 
@@ -43,15 +43,15 @@ export interface BrokerAzureOptions extends BrokerAzureConf {
 @Config(BROKER_AZURE_CONFIG, { prefix: 'BROKER_AZURE', onDemand: true })
 export class BrokerAzureConfig implements BrokerAzureConf {
   /** `BROKER_AZURE_CONNECTION_STRING`: the connection string of the namespace. */
-  @Field('text | undefined') @Secret() connectionString: string | undefined;
+  @Field('text | undefined') @Secret() @Sealed() connectionString: string | undefined;
   /** `BROKER_AZURE_NAMESPACE`: the namespace; only with a credential given in the options. */
-  @Field('text | undefined') namespace: string | undefined;
+  @Field('text | undefined') @Sealed() namespace: string | undefined;
   /** `BROKER_AZURE_ADMIN_CONNECTION_STRING`: the connection string for topics and subscriptions. */
-  @Field('text | undefined') @Secret() adminConnectionString: string | undefined;
+  @Field('text | undefined') @Secret() @Sealed() adminConnectionString: string | undefined;
   /** `BROKER_AZURE_CONCURRENCY`: sessions or messages a consumer works on at once; 1 when missing. */
   @Field('integer | undefined') concurrency: number | undefined;
   /** `BROKER_AZURE_SESSIONS`: messages of one key keep their order; true when missing. */
-  @Field('boolean | undefined') sessions: boolean | undefined;
+  @Field('boolean | undefined') @Sealed() sessions: boolean | undefined;
   /** `BROKER_AZURE_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `BROKER_AZURE_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */

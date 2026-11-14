@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { asl, config, ConfigLoadError, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import {
+  asl,
+  config,
+  ConfigLoadError,
+  DeveloperError,
+  envSource,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_NATS_CONFIG, BrokerNats, natsCall } from '@leyyo/broker-nats';
+import { BROKER_NATS_CONFIG, BrokerNats, BrokerNatsConfig, natsCall } from '@leyyo/broker-nats';
 
 afterEach(() => {
   brokers.$testReset();
@@ -82,5 +91,15 @@ describe('[3.4] config', () => {
     await expect(broker.connect()).rejects.toMatchObject({
       code: 'leyyo.broker.nats.missing-servers',
     });
+  });
+});
+
+describe('[3.5] sealed fields', () => {
+  it('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerNatsConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['password', 'servers', 'token', 'user']);
   });
 });

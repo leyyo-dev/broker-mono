@@ -1,4 +1,4 @@
-import { Config, Field } from '@leyyo/core';
+import { Config, Field, Sealed } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerKafkaConfig`, its token in `.configure(...)`. */
@@ -27,11 +27,11 @@ export interface BrokerKafkaOptions extends BrokerOptions {
 @Config(BROKER_KAFKA_CONFIG, { prefix: 'BROKER_KAFKA', onDemand: true })
 export class BrokerKafkaConfig implements BrokerKafkaOptions {
   /** `BROKER_KAFKA_BROKERS`: `host:port` of the brokers, separated by `;`. */
-  @Field('List<text>') brokers!: string[];
+  @Field('List<text>') @Sealed() brokers!: string[];
   /** `BROKER_KAFKA_CLIENT_ID`: the client id; the service name when missing. */
-  @Field('text | undefined') clientId: string | undefined;
+  @Field('text | undefined') @Sealed() clientId: string | undefined;
   /** `BROKER_KAFKA_SSL`: TLS with the system's certificates. */
-  @Field('boolean | undefined') ssl: boolean | undefined;
+  @Field('boolean | undefined') @Sealed() ssl: boolean | undefined;
   /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
   @Field('integer | undefined') partitions: number | undefined;
   /** `BROKER_KAFKA_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */

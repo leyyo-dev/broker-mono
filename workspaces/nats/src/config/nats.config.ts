@@ -1,4 +1,4 @@
-import { Config, Field, Secret } from '@leyyo/core';
+import { Config, Field, Sealed, Secret } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerNatsConfig`, its token in `.configure(...)`. */
@@ -37,13 +37,13 @@ export interface BrokerNatsOptions extends BrokerOptions {
 @Config(BROKER_NATS_CONFIG, { prefix: 'BROKER_NATS', onDemand: true })
 export class BrokerNatsConfig implements BrokerNatsOptions {
   /** `BROKER_NATS_SERVERS`: `host:port` of the servers, separated by `;`. */
-  @Field('List<text>') servers!: string[];
+  @Field('List<text>') @Sealed() servers!: string[];
   /** `BROKER_NATS_USER`: the user, with `BROKER_NATS_PASSWORD`. */
-  @Field('text | undefined') user: string | undefined;
+  @Field('text | undefined') @Sealed() user: string | undefined;
   /** `BROKER_NATS_PASSWORD`: the password of the user. */
-  @Field('text | undefined') @Secret() password: string | undefined;
+  @Field('text | undefined') @Secret() @Sealed() password: string | undefined;
   /** `BROKER_NATS_TOKEN`: a token, instead of a user and a password. */
-  @Field('text | undefined') @Secret() token: string | undefined;
+  @Field('text | undefined') @Secret() @Sealed() token: string | undefined;
   /** `BROKER_NATS_CONCURRENCY`: messages a consumer pulls at once; 1 when missing. */
   @Field('integer | undefined') concurrency: number | undefined;
   /** `BROKER_NATS_ACK_WAIT_MS`: how long the server waits for an acknowledgement; 60000 when missing. */

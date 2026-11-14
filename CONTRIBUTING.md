@@ -28,6 +28,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
   on demand. `.attach()` adds the broker to the pool (`brokers.get(name)`, `main` by default), and
   `BrokerHost` opens and closes them with the lifecycle.
 - No package reads environment variables itself; a broker reads its config section at bootstrap.
+- The fields of a config class that say where and as whom a broker connects (servers, URLs,
+  regions, credentials, FIFO / sessions / ordering) are `@Sealed()` (`dsr.9.1`): they never change
+  while running. Only tuning fields (concurrency, waits, retries, timeouts) and per-call defaults
+  stay open. Each driver's `setup.test.ts` lists its sealed fields.
 - The correlation id travels in `correlation-id` (`correlation.toEvent` / `fromEvent` of
   `@leyyo/core`), the context fields marked `propagate` in the W3C `baggage` header
   (`propagation`); the broker writes both and sets them again in the listener's context, the

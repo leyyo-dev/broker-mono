@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, DeveloperError, envSource, stereotypes } from '@leyyo/core';
+import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_AZURE_CONFIG, BrokerAzure } from '@leyyo/broker-azure';
+import { BROKER_AZURE_CONFIG, BrokerAzure, BrokerAzureConfig } from '@leyyo/broker-azure';
 
 afterEach(() => {
   brokers.$testReset();
@@ -132,5 +132,15 @@ describe('[3.5] receiving', () => {
       inner._client = undefined;
     }
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe('[3.6] sealed fields', () => {
+  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+    const sealed = registry
+      .decoratorsOf(BrokerAzureConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member)
+      .sort();
+    expect(sealed).toEqual(['adminConnectionString', 'connectionString', 'namespace', 'sessions']);
   });
 });

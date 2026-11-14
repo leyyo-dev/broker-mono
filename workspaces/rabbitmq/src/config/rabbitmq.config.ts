@@ -1,4 +1,4 @@
-import { Config, Field, Secret } from '@leyyo/core';
+import { Config, Field, Sealed, Secret } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerRabbitmqConfig`, its token in `.configure(...)`. */
@@ -23,7 +23,7 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
 @Config(BROKER_RABBITMQ_CONFIG, { prefix: 'BROKER_RABBITMQ', onDemand: true })
 export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   /** `BROKER_RABBITMQ_URL`: `amqp://user:password@localhost:5672`. */
-  @Field('text') @Secret() url!: string;
+  @Field('text') @Secret() @Sealed() url!: string;
   /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
   @Field('integer | undefined') concurrency: number | undefined;
   /** `BROKER_RABBITMQ_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
