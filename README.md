@@ -30,7 +30,7 @@
 Message brokers of the Leyyo platform for Node.js: the broker base and its drivers. A broker is
 named, opens at bootstrap and closes at shutdown. Publishing writes the correlation id and the data
 version as headers; every received message runs in a context of its own, is tried again when it
-fails, and goes to `<topic>.dlq` at the end. All workspaces share one version.
+fails, and goes to `<topic>.dlq` at the end. Each workspace versions on its own.
 
 | Workspace | Folder                | Package                  | What it is                                                            |
 | --------- | --------------------- | ------------------------ | --------------------------------------------------------------------- |
