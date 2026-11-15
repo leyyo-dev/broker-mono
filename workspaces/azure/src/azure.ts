@@ -4,8 +4,11 @@ import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
-  BrokerUnavailableError,
+  BrokerTimeoutError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -68,6 +71,9 @@ interface NextSession {
 }
 
 const log = logger.named('leyyo.broker.azure');
+
+/** The codes of `ServiceBusError` for a busy namespace or a quota of it. */
+const QUOTA_CODES = new Set(['QuotaExceeded', 'ServiceBusy']);
 
 /** Errors of `acceptNextSession` that only say no session is waiting now. */
 const isNoSession = (e: unknown): boolean =>
@@ -187,6 +193,30 @@ export class BrokerAzure extends BrokerBase<
     await client?.messages.close();
   }
 
+  /**
+   * A busy namespace or a used-up quota (`ServiceBusy`, `QuotaExceeded`, an HTTP 429 of the
+   * administration client) is `BrokerQuotaError`, `ServiceTimeout` `BrokerTimeoutError`,
+   * `MessageSizeExceeded` `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (typeof e !== 'object' || e === null) {
+      return undefined;
+    }
+    const { code, statusCode } = e as { readonly code?: unknown; readonly statusCode?: unknown };
+    if (typeof code === 'string') {
+      if (QUOTA_CODES.has(code)) {
+        return BrokerQuotaError;
+      }
+      if (code === 'ServiceTimeout') {
+        return BrokerTimeoutError;
+      }
+      if (code === 'MessageSizeExceeded') {
+        return BrokerMessageTooLargeError;
+      }
+    }
+    return statusCode === 429 ? BrokerQuotaError : undefined;
+  }
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const sender = this._senderOf(topic);
     for (const m of messages) {
@@ -233,7 +263,11 @@ export class BrokerAzure extends BrokerBase<
     const workers = Math.max(1, this.resolved().concurrency ?? 1);
     const loops = options.topics.flatMap((topic) =>
       Array.from({ length: this._hasSessions() ? workers : 1 }, () =>
-        this._work(topic, subscription, options, abort.signal),
+        // Observed at once: a worker that ends with an error (its client went away under it) is
+        // logged, never an unhandled rejection while the consumer runs.
+        this._work(topic, subscription, options, abort.signal).catch((e: unknown) => {
+          log.error('a consumer stopped', e, { topic, group: options.group });
+        }),
       ),
     );
     return {
@@ -363,9 +397,12 @@ export class BrokerAzure extends BrokerBase<
     }
   }
 
-  /** Logs a failed receive and reports the broker down to its connection. */
+  /**
+   * Logs a failed receive and reports it to the connection: only a `BrokerUnavailableError` marks
+   * the broker down, a busy namespace (`BrokerQuotaError`) or a timeout does not.
+   */
   private _failed(e: unknown, topic: string, group: string): void {
-    const error = BrokerUnavailableError.from(e, { broker: this.name, op: 'receive' });
+    const error = this.mapError(e, 'receive');
     log.error('receiving failed; trying again', error, { topic, group });
     connections.find('broker', this.name)?.report(error);
   }

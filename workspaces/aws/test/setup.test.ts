@@ -1,6 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   config,
   DeveloperError,
@@ -10,7 +10,13 @@ import {
   Sealed,
   stereotypes,
 } from '@leyyo/core';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import {
   BROKER_AWS_CONFIG,
   BrokerAws,
@@ -755,5 +761,62 @@ describe('[3.10] broadcast queues of gone instances', () => {
     );
     await consumer.stop();
     await broker.close();
+  });
+});
+
+describe('[3.11] failures of SNS and SQS', () => {
+  test('[3.11.1] throttling, a timeout and a message too large fail the call only; the rest marks the broker down', () => {
+    const broker = BrokerAws.create('limits').configure({}).attach();
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const failure = (name: string, message = name, status = 400): Error =>
+      Object.assign(new Error(message), { name, $metadata: { httpStatusCode: status } });
+    const busy = map(failure('ThrottledException'));
+    assert.ok(busy instanceof BrokerQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(map(failure('KMSThrottlingException')) instanceof BrokerQuotaError);
+    assert.ok(map(failure('SomethingNew', 'slow down', 429)) instanceof BrokerQuotaError);
+    assert.ok(map(failure('TimeoutError')) instanceof BrokerTimeoutError);
+    const big = map(failure('InvalidParameterException', 'Invalid parameter: Message too long'));
+    assert.ok(big instanceof BrokerMessageTooLargeError);
+    assert.equal(big.params['$status'], 413);
+    assert.ok(
+      map(failure('InvalidParameterException', 'Invalid parameter: TopicArn')) instanceof
+        BrokerUnavailableError,
+    );
+    assert.ok(map(failure('InternalError', 'oops', 500)) instanceof BrokerUnavailableError);
+  });
+});
+
+describe('[3.12] a consumer whose loop fails', () => {
+  test('[3.12.1] a loop that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
+    const broker = BrokerAws.create('broken').configure({}).attach();
+    const inner = broker as unknown as {
+      _client: unknown;
+      _bind(): Promise<{ url: string; subscriptions: string[] }>;
+      _loop(): Promise<void>;
+      consume(options: object): Promise<{ stop(): Promise<void> }>;
+    };
+    inner._client = { sns: {}, sqs: {} };
+    inner._bind = () => Promise.resolve({ url: 'https://sqs/q', subscriptions: [] });
+    inner._loop = () => Promise.reject(new Error('the client went away'));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      });
+      await testTool.settle(20);
+      await consumer.stop();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      inner._client = undefined;
+    }
+    testMatch.same(unhandled, []);
   });
 });

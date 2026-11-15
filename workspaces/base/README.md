@@ -202,7 +202,11 @@ BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
 
 When it cannot open, it is logged once as down (`connections` of `@leyyo/core`) and tried again
 in the background; its publishes fail at once with `BrokerUnavailableError` until it is back,
-logged once too. A call that fails with `BrokerUnavailableError` marks it down the same way. Its
+logged once too. A call that fails with `BrokerUnavailableError` (the server cannot be reached,
+the connection broke) marks it down the same way; a throttled call or a limit of the broker
+(`BrokerQuotaError`, 429), a timed-out call (`BrokerTimeoutError`, 504) and a message too large
+for the broker (`BrokerMessageTooLargeError`, 413) fail that call only. Each driver maps its
+library's errors to them (`errorClassOf`). Its
 listeners do not stop the start: they subscribe once the broker is back. Its health check shows
 `required: false`, and `usedBy` lists its `@Listener` and `@Producer` classes.
 
@@ -378,12 +382,15 @@ None: the package reads no environment variable.
 
 The error classes the package defines.
 
-| Error                     | Extends                   | Message                                                                       |
-| ------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
-| `BrokerReplayEndedError`  | `ConflictError`           | The replay of {{topic}} on broker {{broker}} has ended; the dead letter stays |
-| `BrokerUnavailableError`  | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                                     |
-| `HookReplyInvalidError`   | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                    |
-| `HookRequestTimeoutError` | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                 |
+| Error                        | Extends                   | Message                                                                       |
+| ---------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
+| `BrokerReplayEndedError`     | `ConflictError`           | The replay of {{topic}} on broker {{broker}} has ended; the dead letter stays |
+| `BrokerUnavailableError`     | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                                     |
+| `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{broker}} refused the call: a limit was reached ({{op}})              |
+| `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{broker}} did not finish the call in time ({{op}})                    |
+| `BrokerMessageTooLargeError` | `ContentTooLargeError`    | Broker {{broker}} refused a message as too large ({{op}})                     |
+| `HookReplyInvalidError`      | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                    |
+| `HookRequestTimeoutError`    | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                 |
 
 ## Developer error codes
 

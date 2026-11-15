@@ -130,6 +130,11 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
 | `broadcastReapMax`          | `BROKER_AWS_BROADCAST_REAP_MAX`          | 100                     |
 | `broadcastRetentionSeconds` | `BROKER_AWS_BROADCAST_RETENTION_SECONDS` | 3600 (60 at least)      |
 
+- Throttling and limits of SNS and SQS (`ThrottledException`, `KMSThrottlingException`,
+  `RequestThrottled`, `OverLimit`, an HTTP 429) are `BrokerQuotaError` (429), request timeouts
+  `BrokerTimeoutError` (504), a message over 256 KiB `BrokerMessageTooLargeError` (413); none of
+  them marks the broker down. A consumer loop that ends with an error is logged.
+
 <!-- lists:start -->
 
 ## Environment variables

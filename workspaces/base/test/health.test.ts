@@ -1,11 +1,14 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, tasks } from '@leyyo/core';
+import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
   BrokerHost,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  BrokerTimeoutError,
   BrokerUnavailableError,
   brokers,
   Listener,
@@ -16,7 +19,7 @@ import {
   published,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
-import { FlakyBroker } from './fixtures/support.ts';
+import { FlakyBroker, RefusingBroker } from './fixtures/support.ts';
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -104,6 +107,46 @@ describe('[7.2] tasks of leyyo run', () => {
       await host.close();
     } finally {
       tasks.$testReset();
+    }
+  });
+});
+
+describe('[7.3] what a failed call tells of the broker', () => {
+  // After [7.2.1]: its listeners stay in the registry, bound to the broker `events`.
+  test('[7.3.1] a throttled, timed-out or too large publish fails that call only; the connection stays up', async () => {
+    config.load({ sources: [testTool.source()] });
+    const events = RefusingBroker.refusing('events').configure({}).optional().attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      events.failSend = Object.assign(new Error('throttled'), { code: 'quota' });
+      const busy = await events
+        .publish('audits.entry-written', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(busy instanceof BrokerQuotaError);
+      assert.equal(busy.params['$status'], 429);
+      assert.ok(!(busy instanceof ServiceUnavailableError));
+      events.failSend = Object.assign(new Error('timed out'), { code: 'timeout' });
+      const late = await events
+        .publish('audits.entry-written', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(late instanceof BrokerTimeoutError);
+      assert.equal(late.params['$status'], 504);
+      events.failSend = Object.assign(new Error('too large'), { code: 'size' });
+      const big = await events
+        .publish('audits.entry-written', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(big instanceof BrokerMessageTooLargeError);
+      assert.equal(big.params['$status'], 413);
+      assert.equal(connections.find('broker', 'events')?.isUp, true);
+      events.failSend = new Error('connection reset');
+      await assert.rejects(
+        events.publish('audits.entry-written', { data: 1 }),
+        BrokerUnavailableError,
+      );
+      assert.equal(connections.find('broker', 'events')?.isUp, false);
+    } finally {
+      await host.close();
     }
   });
 });

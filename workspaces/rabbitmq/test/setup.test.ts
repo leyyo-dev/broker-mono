@@ -10,7 +10,13 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import {
   BROKER_RABBITMQ_CONFIG,
   BrokerRabbitmq,
@@ -238,5 +244,34 @@ describe('[3.7] delivery limit', () => {
         }),
       DeveloperError,
     );
+  });
+});
+
+describe('[3.8] failures of the server', () => {
+  test('[3.8.1] a timeout, a refused publish and a message too large fail the call only', () => {
+    const broker = BrokerRabbitmq.create('limits')
+      .configure({ url: 'amqp://localhost:1' })
+      .attach();
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const failure = (code: string, message = code): Error =>
+      Object.assign(new Error(message), { name: 'AMQPChannelError', code });
+    assert.ok(map(failure('TIMEOUT')) instanceof BrokerTimeoutError);
+    const refused = map(failure('NACK', 'message rejected by server'));
+    assert.ok(refused instanceof BrokerQuotaError);
+    assert.equal(refused.params['$status'], 429);
+    assert.ok(
+      map(
+        failure(
+          'PRECONDITION_FAILED',
+          'PRECONDITION_FAILED - message size 200000000 is larger than configured max size 134217728',
+        ),
+      ) instanceof BrokerMessageTooLargeError,
+    );
+    assert.ok(
+      map(failure('PRECONDITION_FAILED', 'PRECONDITION_FAILED - inequivalent arg')) instanceof
+        BrokerUnavailableError,
+    );
+    assert.ok(map(failure('CH_CLOSE', 'channel is closed')) instanceof BrokerUnavailableError);
   });
 });

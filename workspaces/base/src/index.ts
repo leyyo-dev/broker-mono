@@ -8,6 +8,7 @@ export {
   BrokerBase,
   RESERVED_HEADERS,
   type BrokerBaseLeyyo,
+  type BrokerErrorClass,
   type BrokerMessage,
   type BrokerOptions,
   type BrokerSettings,
@@ -20,7 +21,10 @@ export {
   type WireConsumerOptions,
   type WireMessage,
 } from './base.ts';
+export { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
+export { BrokerQuotaError } from './errors/broker-quota.error.ts';
 export { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
+export { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 export { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 export { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';

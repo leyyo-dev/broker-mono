@@ -10,7 +10,13 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import { BROKER_AZURE_CONFIG, BrokerAzure, BrokerAzureConfig } from '@leyyo/broker-azure';
 
 afterEach(() => {
@@ -209,5 +215,61 @@ describe('[3.6] sealed fields', () => {
       .map((e) => e.member)
       .sort();
     testMatch.same(sealed, ['adminConnectionString', 'connectionString', 'namespace', 'sessions']);
+  });
+});
+
+describe('[3.7] failures of Service Bus', () => {
+  test('[3.7.1] a busy namespace, a quota, a timeout and a message too large fail the call only', () => {
+    const broker = BrokerAzure.create('limits').configure({}).attach();
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const failure = (code: string): Error =>
+      Object.assign(new Error(code), { name: 'ServiceBusError', code });
+    const busy = map(failure('ServiceBusy'));
+    assert.ok(busy instanceof BrokerQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(map(failure('QuotaExceeded')) instanceof BrokerQuotaError);
+    assert.ok(
+      map(Object.assign(new Error('too many'), { name: 'RestError', statusCode: 429 })) instanceof
+        BrokerQuotaError,
+    );
+    assert.ok(map(failure('ServiceTimeout')) instanceof BrokerTimeoutError);
+    assert.ok(map(failure('MessageSizeExceeded')) instanceof BrokerMessageTooLargeError);
+    assert.ok(map(failure('ServiceCommunicationProblem')) instanceof BrokerUnavailableError);
+  });
+});
+
+describe('[3.8] a consumer whose worker fails', () => {
+  test('[3.8.1] a worker that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
+    const broker = BrokerAzure.create('broken')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
+      .attach();
+    const inner = broker as unknown as {
+      _client: unknown;
+      _subscribe(): Promise<void>;
+      _work(): Promise<void>;
+      consume(options: object): Promise<{ stop(): Promise<void> }>;
+    };
+    inner._client = { messages: {}, admin: {} };
+    inner._subscribe = () => Promise.resolve();
+    inner._work = () => Promise.reject(new Error('the client went away'));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      });
+      await testTool.settle(20);
+      await consumer.stop();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      inner._client = undefined;
+    }
+    testMatch.same(unhandled, []);
   });
 });

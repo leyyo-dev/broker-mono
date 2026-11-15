@@ -62,6 +62,10 @@ BrokerKafka.create('events')
 - Redpanda speaks the Kafka protocol and needs no package of its own: give its brokers to this
   driver. The driver's suite (publish and consume, retries, dead letters and their replay, the
   hook transport, partitions after a rebalance) passed against Redpanda 26.2.7 on 2026-11-13.
+- By librdkafka's code, a message too large is `BrokerMessageTooLargeError` (413), a full
+  producer queue or a quota of the cluster `BrokerQuotaError` (429), a timed-out request or
+  delivery `BrokerTimeoutError` (504); none of them marks the broker down. A consumer that cannot
+  connect, subscribe or run is disconnected before the error is thrown.
 
 <!-- lists:start -->
 

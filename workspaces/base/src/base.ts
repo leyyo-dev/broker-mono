@@ -23,11 +23,21 @@ import {
   type SourceSettings,
 } from '@leyyo/core';
 import { createHash } from 'node:crypto';
+import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
+import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
+import type { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import { brokerMetrics } from './metrics.ts';
+
+/** The error classes a driver maps an error of its library to (`BrokerBase.errorClassOf`). */
+export type BrokerErrorClass =
+  | typeof BrokerUnavailableError
+  | typeof BrokerQuotaError
+  | typeof BrokerTimeoutError
+  | typeof BrokerMessageTooLargeError;
 
 /** The options every broker driver's options extend: how consumers retry. */
 export interface BrokerOptions {
@@ -799,6 +809,27 @@ export abstract class BrokerBase<
     return total;
   }
 
+  /**
+   * The error class of an error of the library: `BrokerQuotaError` (429) for a call the broker
+   * throttled or a limit it reached, `BrokerTimeoutError` (504) for a call that ran out of time,
+   * `BrokerMessageTooLargeError` (413) for a message larger than it takes (`dsr.10.2`).
+   * `undefined` (and a driver without it) is `BrokerUnavailableError`, the only class that marks an
+   * optional connection down (`dsr.10.1`).
+   */
+  protected errorClassOf?(e: unknown): BrokerErrorClass | undefined;
+
+  /**
+   * The error of the broker for an error of `op`: an error of the org stays as it is, any other
+   * becomes the class of `errorClassOf`, with the error as its cause.
+   */
+  protected mapError(e: unknown, op: string): BaseError {
+    if (e instanceof BaseError) {
+      return e;
+    }
+    const cls = this.errorClassOf?.(e) ?? BrokerUnavailableError;
+    return cls.from(e, { broker: this.name, op });
+  }
+
   /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
   protected abstract open(): Promise<void>;
   /** Sends messages to a topic that exists. */
@@ -1534,7 +1565,8 @@ export abstract class BrokerBase<
 
   /**
    * Runs a call of the broker: an optional broker known to be down fails at once, and the result
-   * of the call tells its state (`connections` of `@leyyo/core`).
+   * of the call tells its state (`connections` of `@leyyo/core`). An error of the library becomes
+   * the class of `errorClassOf`; only `BrokerUnavailableError` marks the connection down.
    */
   private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
     const connection = connections.find('broker', this.name);
@@ -1547,8 +1579,7 @@ export abstract class BrokerBase<
       connection?.report();
       return result;
     } catch (e) {
-      const error =
-        e instanceof BaseError ? e : BrokerUnavailableError.from(e, { broker: this.name, op });
+      const error = this.mapError(e, op);
       connection?.report(error);
       throw error;
     }

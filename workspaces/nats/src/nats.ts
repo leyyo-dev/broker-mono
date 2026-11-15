@@ -4,7 +4,11 @@ import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
+  BrokerTimeoutError,
   BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
@@ -89,6 +93,16 @@ const DLQ_MAX_AGE_MS = 14 * 24 * 3600_000;
 const MAX_STREAM_AGE_MS = 365 * 24 * 3600_000;
 
 const log = logger.named('leyyo.broker.nats');
+
+/**
+ * The `err_code`s of JetStream for a limit of the server or of the account: insufficient resources
+ * (10023), the most streams (10026) or consumers (10027), memory (10028) or storage (10047) used up.
+ */
+const QUOTA_CODES = new Set([10023, 10026, 10027, 10028, 10047]);
+/** The `err_code` of JetStream for a message over the stream's `max_msg_size` (10054). */
+const TOO_LARGE_CODE = 10054;
+/** The text of JetStream when a stream that discards new messages is full. */
+const FULL_TEXT = /maximum (messages|bytes|messages per subject) exceeded/i;
 
 /**
  * A broker on NATS JetStream through the official nats.js client:
@@ -250,6 +264,32 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     })();
   }
 
+  /**
+   * Timeouts of the client are `BrokerTimeoutError`; a message over the server's `max_payload` or
+   * the stream's `max_msg_size` `BrokerMessageTooLargeError`; a full stream or a used-up limit of
+   * JetStream `BrokerQuotaError`. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (!(e instanceof Error)) {
+      return undefined;
+    }
+    if (e.name === 'TimeoutError') {
+      return BrokerTimeoutError;
+    }
+    if (e.name === 'InvalidArgumentError' && e.message.includes('max_payload')) {
+      return BrokerMessageTooLargeError;
+    }
+    if (e.name !== 'JetStreamApiError') {
+      return undefined;
+    }
+    const code = (e as { code?: unknown }).code;
+    return code === TOO_LARGE_CODE
+      ? BrokerMessageTooLargeError
+      : (typeof code === 'number' && QUOTA_CODES.has(code)) || FULL_TEXT.test(e.message)
+        ? BrokerQuotaError
+        : undefined;
+  }
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { js } = this._ready();
     for (const m of messages) {
@@ -347,8 +387,21 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     };
   }
 
+  /**
+   * Starts a loop per topic. When one cannot start, the loops already started are stopped before
+   * the error is thrown, so a failed subscribe (tried again on every probe of an optional broker)
+   * never leaves loops running that nothing could stop.
+   */
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
-    const loops = await Promise.all(options.topics.map((t) => this._consumeStream(t, options)));
+    const started = await Promise.allSettled(
+      options.topics.map((t) => this._consumeStream(t, options)),
+    );
+    const loops = started.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    const failed = started.find((r) => r.status === 'rejected');
+    if (failed !== undefined) {
+      await Promise.allSettled(loops.map((l) => l.stop()));
+      throw failed.reason;
+    }
     return {
       stop: async () => {
         await Promise.all(loops.map((l) => l.stop()));
@@ -445,10 +498,33 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     };
     const name = await this._ensureConsumer(stream, settings);
     const consumer = await js.consumers.get(stream, name);
-    const messages = await consumer.consume({ max_messages: this.resolved().concurrency ?? 1 });
+    const concurrency = Math.max(1, this.resolved().concurrency ?? 1);
+    // One message is pulled at a time, and the next pull goes out only when the loop takes the
+    // next message: a message never waits in the client's buffer, where nothing would send its
+    // progress signals and the server would send it again to another instance after ackWaitMs.
+    // Up to `concurrency` messages are handled at once, each with its own progress signals.
+    const messages = await consumer.consume({ max_messages: 1 });
     const done = (async () => {
-      for await (const message of messages) {
-        await this._handleOne(topic, message, options, ackWaitMs);
+      const running = new Set<Promise<void>>();
+      try {
+        for await (const message of messages) {
+          // A taken message keeps its place on the server while it waits for a free slot.
+          const waiting = this._keepWorking(message, ackWaitMs, topic, options);
+          while (running.size >= concurrency) {
+            await Promise.race(running);
+          }
+          clearInterval(waiting);
+          const one: Promise<void> = this._handleOne(topic, message, options, ackWaitMs)
+            .catch((e: unknown) => {
+              log.error('a message could not be settled', e, { stream, group: options.group });
+            })
+            .finally(() => {
+              running.delete(one);
+            });
+          running.add(one);
+        }
+      } finally {
+        await Promise.all(running);
       }
     })().catch((e: unknown) => {
       log.error('a consumer stopped', e, { stream, group: options.group });
@@ -498,19 +574,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       }
     }
     // Retries in the process may outlast the server's wait; progress signals keep the message.
-    const working = setInterval(
-      () => {
-        try {
-          message.working();
-        } catch (e) {
-          // The connection closed while the handler runs (the client throws synchronously here);
-          // an error escaping the timer would end the process. The message comes again anyway.
-          clearInterval(working);
-          log.warn('progress signals stopped', e, { topic, group: options.group });
-        }
-      },
-      Math.max(1000, Math.floor(ackWaitMs / 2)),
-    );
+    const working = this._keepWorking(message, ackWaitMs, topic, options);
     try {
       await options.onMessage(topic, {
         ...(key === undefined ? {} : { key }),
@@ -528,6 +592,29 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     } finally {
       clearInterval(working);
     }
+  }
+
+  /** Sends progress signals for a message every half of `ackWaitMs`, until the timer is cleared. */
+  private _keepWorking(
+    message: JsMsg,
+    ackWaitMs: number,
+    topic: string,
+    options: WireConsumerOptions,
+  ): NodeJS.Timeout {
+    const working = setInterval(
+      () => {
+        try {
+          message.working();
+        } catch (e) {
+          // The connection closed while the handler runs (the client throws synchronously here);
+          // an error escaping the timer would end the process. The message comes again anyway.
+          clearInterval(working);
+          log.warn('progress signals stopped', e, { topic, group: options.group });
+        }
+      },
+      Math.max(1000, Math.floor(ackWaitMs / 2)),
+    );
+    return working;
   }
 
   private _ready(): Connected {

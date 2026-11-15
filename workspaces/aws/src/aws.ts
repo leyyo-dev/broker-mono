@@ -4,7 +4,11 @@ import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
+  BrokerTimeoutError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -95,6 +99,24 @@ const QUEUE_GONE: ReadonlySet<string> = new Set([
 ]);
 
 const log = logger.named('leyyo.broker.aws');
+
+/** The names of the SDK's errors for a call SNS or SQS throttled, or a limit it reached. */
+const QUOTA_NAMES = new Set([
+  'KMSThrottlingException',
+  'KmsThrottled',
+  'OverLimit',
+  'RequestThrottled',
+  'Throttled',
+  'ThrottledException',
+  'Throttling',
+  'ThrottlingException',
+]);
+/** The names of the SDK's errors for a call that ran out of time. */
+const TIMEOUT_NAMES = new Set(['RequestTimeout', 'RequestTimeoutException', 'TimeoutError']);
+/** The names of the SDK's errors for a request over the size SNS or SQS takes. */
+const TOO_LARGE_NAMES = new Set(['BatchRequestTooLong', 'RequestEntityTooLarge']);
+/** The text of SNS and SQS when they refuse a message as too long (`InvalidParameter…`). */
+const TOO_LARGE_TEXT = /too long|shorter than|too large/i;
 
 /**
  * A broker on AWS: a topic is an SNS topic, a consumer group an SQS queue subscribed to the topics
@@ -217,6 +239,43 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     return Promise.resolve();
   }
 
+  /**
+   * Throttling and limits of SNS and SQS (`Throttled…`, `RequestThrottled`, `OverLimit`, an HTTP
+   * 429) are `BrokerQuotaError`, request timeouts `BrokerTimeoutError`, a message over 256 KiB
+   * `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (typeof e !== 'object' || e === null) {
+      return undefined;
+    }
+    const { name, message, $metadata } = e as {
+      readonly name?: unknown;
+      readonly message?: unknown;
+      readonly $metadata?: { readonly httpStatusCode?: unknown };
+    };
+    const text = typeof message === 'string' ? message : '';
+    if (typeof name === 'string') {
+      if (QUOTA_NAMES.has(name)) {
+        return BrokerQuotaError;
+      }
+      if (TIMEOUT_NAMES.has(name)) {
+        return BrokerTimeoutError;
+      }
+      if (
+        TOO_LARGE_NAMES.has(name) ||
+        (name.startsWith('InvalidParameter') && TOO_LARGE_TEXT.test(text))
+      ) {
+        return BrokerMessageTooLargeError;
+      }
+    }
+    const status = $metadata?.httpStatusCode;
+    return status === 429
+      ? BrokerQuotaError
+      : status === 413
+        ? BrokerMessageTooLargeError
+        : undefined;
+  }
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { sns } = this._ready();
     const arn = await this._arnOf(topic);
@@ -272,7 +331,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       return bound.url;
     };
     const abort = new AbortController();
-    const done = this._loop(bound.url, rebind, options, abort.signal);
+    // Observed at once: a loop that ends with an error (its client went away under it) is logged,
+    // never an unhandled rejection while the consumer runs.
+    const done = this._loop(bound.url, rebind, options, abort.signal).catch((e: unknown) => {
+      log.error('a consumer stopped', e, { group: options.group });
+    });
     return {
       stop: async () => {
         abort.abort();

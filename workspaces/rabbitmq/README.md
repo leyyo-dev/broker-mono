@@ -74,6 +74,10 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
   of a queue, more may handle messages of one key out of order.
 - Messages are sent with publisher confirms and kept on disk. RabbitMQ has no message key; the key
   travels in the `message-key` header. Every message gets a `messageId` (`messaging.messageId`).
+- A timeout of the client is `BrokerTimeoutError` (504), a nack of a publish (a full queue with
+  `overflow: reject-publish`) or `RESOURCE_ERROR` `BrokerQuotaError` (429), a message over the
+  server's `max_message_size` `BrokerMessageTooLargeError` (413); none of them marks the broker
+  down.
 
 <!-- lists:start -->
 

@@ -1,7 +1,11 @@
 import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
+  BrokerTimeoutError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -51,6 +55,25 @@ const MAX_POLL_INTERVAL_MS = 43_200_000;
 const POLL_MARGIN_MS = 30_000;
 
 const log = logger.named('leyyo.broker.kafka');
+
+/**
+ * librdkafka's codes of a message over the size the client or the cluster takes:
+ * `ERR_MSG_SIZE_TOO_LARGE` (10), `ERR_INVALID_MSG_SIZE` (4).
+ */
+const TOO_LARGE_CODES = new Set([10, 4]);
+/**
+ * librdkafka's codes of a limit: the producer's queue is full (`ERR__QUEUE_FULL`, -184), a quota
+ * of the cluster (`ERR_THROTTLING_QUOTA_EXCEEDED`, 89).
+ */
+const QUOTA_CODES = new Set([-184, 89]);
+/**
+ * librdkafka's codes of a call that ran out of time: a message not delivered in time
+ * (`ERR__MSG_TIMED_OUT`, -192), a local timeout (`ERR__TIMED_OUT`, -185), a request
+ * (`ERR_REQUEST_TIMED_OUT`, 7).
+ */
+const TIMEOUT_CODES = new Set([-192, -185, 7]);
+/** The names of the library's own timeout errors. */
+const TIMEOUT_NAMES = new Set(['KafkaJSTimeout', 'KafkaJSRequestTimeoutError']);
 
 /**
  * A broker on Kafka through the official Confluent client:
@@ -148,6 +171,30 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     });
   }
 
+  /**
+   * A message too large is `BrokerMessageTooLargeError`, a full producer queue or a quota of the
+   * cluster `BrokerQuotaError`, a timed-out request or delivery `BrokerTimeoutError`, by
+   * librdkafka's code. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (typeof e !== 'object' || e === null) {
+      return undefined;
+    }
+    const { code, name } = e as { readonly code?: unknown; readonly name?: unknown };
+    if (typeof code === 'number') {
+      if (TOO_LARGE_CODES.has(code)) {
+        return BrokerMessageTooLargeError;
+      }
+      if (QUOTA_CODES.has(code)) {
+        return BrokerQuotaError;
+      }
+      if (TIMEOUT_CODES.has(code)) {
+        return BrokerTimeoutError;
+      }
+    }
+    return typeof name === 'string' && TIMEOUT_NAMES.has(name) ? BrokerTimeoutError : undefined;
+  }
+
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { admin } = this._ready();
     const existing = new Set(await admin.listTopics());
@@ -209,8 +256,33 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         }, 0);
       },
     });
-    await consumer.connect();
-    await consumer.subscribe({ topics: [...options.topics] });
+    try {
+      await consumer.connect();
+      await consumer.subscribe({ topics: [...options.topics] });
+      await this._startReading(consumer, options);
+    } catch (e) {
+      // A consumer that cannot start is closed, so a failed subscribe (tried again on every probe
+      // of an optional broker) leaves no client of librdkafka behind (threads, sockets).
+      await consumer.disconnect().catch((again: unknown) => {
+        log.warn('a consumer that could not start did not close', again, {
+          broker: this.name,
+          group: options.group,
+        });
+      });
+      throw e;
+    }
+    return {
+      stop: async () => {
+        await consumer.disconnect();
+      },
+    };
+  }
+
+  /** Runs a consumer: hands every message to the base. */
+  private async _startReading(
+    consumer: KafkaJS.Consumer,
+    options: WireConsumerOptions,
+  ): Promise<void> {
     await consumer.run({
       eachMessage: async ({ topic, partition, message }) => {
         const headers: Record<string, string> = {};
@@ -230,11 +302,6 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         });
       },
     });
-    return {
-      stop: async () => {
-        await consumer.disconnect();
-      },
-    };
   }
 
   /**

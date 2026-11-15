@@ -11,7 +11,13 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import {
   BROKER_KAFKA_CONFIG,
   BrokerKafka,
@@ -189,5 +195,68 @@ describe('[3.6] tries that outlast the poll interval', () => {
     assert.equal(settings[1]?.kafkaJS['rebalanceTimeout'], 6 * 630_000 + 31_000 + 30_000);
     await plain.stop();
     await slow.stop();
+  });
+});
+
+describe('[3.7] failures of the cluster', () => {
+  test('[3.7.1] a message too large, a full queue or a quota, and a timeout fail the call only, by the code of librdkafka', () => {
+    const broker = BrokerKafka.create('limits')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const failure = (code: number, name = 'KafkaJSError'): Error =>
+      Object.assign(new Error(`code ${String(code)}`), { name, code });
+    const big = map(failure(10, 'KafkaJSProtocolError'));
+    assert.ok(big instanceof BrokerMessageTooLargeError);
+    assert.equal(big.params['$status'], 413);
+    const busy = map(failure(-184));
+    assert.ok(busy instanceof BrokerQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(map(failure(89)) instanceof BrokerQuotaError);
+    assert.ok(map(failure(-192)) instanceof BrokerTimeoutError);
+    assert.ok(map(failure(-1, 'KafkaJSTimeout')) instanceof BrokerTimeoutError);
+    assert.ok(map(failure(-195, 'KafkaJSConnectionError')) instanceof BrokerUnavailableError);
+  });
+
+  test('[3.7.2] a consumer that cannot subscribe is disconnected before the error is thrown', async () => {
+    const broker = BrokerKafka.create('leaking')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const calls: string[] = [];
+    (broker as unknown as { _connected: unknown })._connected = {
+      kafka: {
+        consumer: () => ({
+          connect: () => {
+            calls.push('connect');
+            return Promise.resolve();
+          },
+          subscribe: () => {
+            calls.push('subscribe');
+            return Promise.reject(new Error('not authorized for the topic'));
+          },
+          run: () => {
+            calls.push('run');
+            return Promise.resolve();
+          },
+          disconnect: () => {
+            calls.push('disconnect');
+            return Promise.resolve();
+          },
+        }),
+      },
+    };
+    await assert.rejects(
+      (broker as unknown as { consume(options: object): Promise<unknown> }).consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-placed'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      }),
+      /not authorized/,
+    );
+    (broker as unknown as { _connected: unknown })._connected = undefined;
+    testMatch.same(calls, ['connect', 'subscribe', 'disconnect']);
   });
 });

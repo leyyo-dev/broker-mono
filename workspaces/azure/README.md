@@ -69,6 +69,10 @@ BrokerAzure.create('events')
 - The headers travel as application properties, the key as `message-key`; every message gets a
   `messageId`, which is `messaging.messageId`.
 - The emulator answers management calls on another port: give it as `adminConnectionString`.
+- `ServiceBusy` and `QuotaExceeded` (and an HTTP 429 of the administration client) are
+  `BrokerQuotaError` (429), `ServiceTimeout` `BrokerTimeoutError` (504), `MessageSizeExceeded`
+  `BrokerMessageTooLargeError` (413); none of them marks the broker down, also when a receive
+  fails with them. A worker that ends with an error is logged.
 
 <!-- lists:start -->
 

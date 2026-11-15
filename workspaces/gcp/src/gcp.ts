@@ -3,7 +3,11 @@ import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
+  BrokerTimeoutError,
   BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
@@ -47,6 +51,15 @@ const BROADCAST_TTL_SECONDS = 24 * 3600;
 const ACK_DEADLINE_SECONDS = 60;
 
 const log = logger.named('leyyo.broker.gcp');
+
+/** The gRPC status of a call that ran out of time (`DEADLINE_EXCEEDED`). */
+const DEADLINE_EXCEEDED = 4;
+/** The gRPC status of a quota or a flow limit (`RESOURCE_EXHAUSTED`). */
+const RESOURCE_EXHAUSTED = 8;
+/** The gRPC status of a refused request (`INVALID_ARGUMENT`), a message too large among them. */
+const INVALID_ARGUMENT = 3;
+/** The text of Pub/Sub when it refuses a message or a request as too large. */
+const TOO_LARGE_TEXT = /too large|size exceeds|exceeds the (maximum|limit)/i;
 
 const isAlreadyThere = (e: unknown): boolean =>
   typeof e === 'object' && e !== null && (e as { code?: unknown }).code === ALREADY_EXISTS;
@@ -137,6 +150,25 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     this._topics.clear();
     await Promise.allSettled(topics.map((t) => t.flush()));
     await client?.close();
+  }
+
+  /**
+   * `RESOURCE_EXHAUSTED` (a quota, the publisher's flow limit) is `BrokerQuotaError`,
+   * `DEADLINE_EXCEEDED` `BrokerTimeoutError`, an `INVALID_ARGUMENT` for a message too large
+   * `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (typeof e !== 'object' || e === null) {
+      return undefined;
+    }
+    const { code, message } = e as { readonly code?: unknown; readonly message?: unknown };
+    return code === RESOURCE_EXHAUSTED
+      ? BrokerQuotaError
+      : code === DEADLINE_EXCEEDED
+        ? BrokerTimeoutError
+        : code === INVALID_ARGUMENT && typeof message === 'string' && TOO_LARGE_TEXT.test(message)
+          ? BrokerMessageTooLargeError
+          : undefined;
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -263,11 +295,10 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       if (stopping.aborted || reopening !== undefined) {
         return;
       }
-      const params = { broker: this.name, op: 'receive' };
       const error =
         lastError === undefined
-          ? new BrokerUnavailableError(params)
-          : BrokerUnavailableError.from(lastError, params);
+          ? new BrokerUnavailableError({ broker: this.name, op: 'receive' })
+          : this.mapError(lastError, 'receive');
       lastError = undefined;
       log.error('a subscription closed; opening it again', error, {
         topic,

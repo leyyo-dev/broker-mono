@@ -2,7 +2,13 @@ import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import { BROKER_GCP_CONFIG, BrokerGcp, BrokerGcpConfig } from '@leyyo/broker-gcp';
 
 afterEach(() => {
@@ -239,5 +245,25 @@ describe('[3.7] a subscription that closes', () => {
       inner._client = undefined;
       vi.useRealTimers();
     }
+  });
+});
+
+describe('[3.8] failures of Pub/Sub', () => {
+  test('[3.8.1] RESOURCE_EXHAUSTED, DEADLINE_EXCEEDED and a message too large fail the call only', () => {
+    const broker = BrokerGcp.create('limits').configure({}).attach();
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const failure = (code: number, message = 'failed'): Error =>
+      Object.assign(new Error(message), { code });
+    const busy = map(failure(8));
+    assert.ok(busy instanceof BrokerQuotaError);
+    assert.equal(busy.params['$status'], 429);
+    assert.ok(map(failure(4)) instanceof BrokerTimeoutError);
+    assert.ok(
+      map(failure(3, 'Request payload size exceeds the limit: 10485760 bytes.')) instanceof
+        BrokerMessageTooLargeError,
+    );
+    assert.ok(map(failure(3, 'Invalid resource name')) instanceof BrokerUnavailableError);
+    assert.ok(map(failure(14)) instanceof BrokerUnavailableError);
   });
 });

@@ -18,8 +18,8 @@ export interface BrokerNatsOptions extends BrokerOptions {
   /** A token, instead of a user and a password. */
   readonly token?: string | undefined;
   /**
-   * Messages a consumer pulls at once; 1 when missing, which keeps the order of a stream. They are
-   * handled one after the other.
+   * Messages a consumer handles at once; 1 when missing, which keeps the order of a stream. Each
+   * is pulled when a slot is free, and sends its own progress signals while it is handled.
    */
   readonly concurrency?: number | undefined;
   /**

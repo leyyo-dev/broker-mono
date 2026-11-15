@@ -4,7 +4,11 @@ import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
+  type BrokerErrorClass,
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
   BrokerSetup,
+  BrokerTimeoutError,
   BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
@@ -38,6 +42,16 @@ export class BrokerRabbitmqSetup extends BrokerSetup<
 > {}
 
 const log = logger.named('leyyo.broker.rabbitmq');
+
+/** The codes of rabbitmq-client for a call that ran out of time. */
+const TIMEOUT_CODES = new Set(['TIMEOUT', 'RPC_TIMEOUT']);
+/**
+ * The codes for a refused message or a limit of the server: a nack of a publish (a full queue
+ * with `overflow: reject-publish`), `RESOURCE_ERROR` (506).
+ */
+const QUOTA_CODES = new Set(['NACK', 'RESOURCE_ERROR']);
+/** The text of RabbitMQ and of the client when a message is over the size it takes. */
+const TOO_LARGE_TEXT = /larger than configured max size|exceeds maximum/i;
 
 interface Connected {
   readonly client: RabbitMqClient;
@@ -153,6 +167,28 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       ]);
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Timeouts of the client are `BrokerTimeoutError`; a nack of a publish or `RESOURCE_ERROR`
+   * `BrokerQuotaError`; a message over the server's `max_message_size` (`PRECONDITION_FAILED`) or a
+   * frame over its size `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   */
+  protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
+    if (!(e instanceof Error)) {
+      return undefined;
+    }
+    const code = (e as { code?: unknown }).code;
+    if (typeof code !== 'string') {
+      return undefined;
+    }
+    return TIMEOUT_CODES.has(code)
+      ? BrokerTimeoutError
+      : QUOTA_CODES.has(code)
+        ? BrokerQuotaError
+        : (code === 'PRECONDITION_FAILED' || code === 'CODEC') && TOO_LARGE_TEXT.test(e.message)
+          ? BrokerMessageTooLargeError
+          : undefined;
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {

@@ -71,9 +71,16 @@ BrokerNats.create('events')
   reported down, so its health check fails, and a new connection is opened with a growing wait
   (1 s doubled up to 30 s); the consumers start again on it. A consumer whose loop ends otherwise
   (its consumer was removed on the server) starts again the same way.
-- `concurrency` (1 by default) is how many messages a consumer pulls at once; they are handled one
-  after the other. `ackWaitMs` (60000 by default) is how long the server waits for an
-  acknowledgement; a longer handler sends progress signals, so its message is not sent twice.
+- `concurrency` (1 by default, which keeps the order of a stream) is how many messages a consumer
+  handles at once. A message is pulled only when the consumer takes it, so none waits unseen in
+  the client's buffer. `ackWaitMs` (60000 by default) is how long the server waits for an
+  acknowledgement; every message in hand sends progress signals, so it is not sent twice.
+- A timeout of the client is `BrokerTimeoutError` (504), a message over the server's
+  `max_payload` or a stream's `max_msg_size` `BrokerMessageTooLargeError` (413), a full stream
+  (`discard: new`) or a used-up limit of JetStream `BrokerQuotaError` (429); none of them marks the
+  connection down.
+- A consumer of several topics whose stream for one of them cannot start stops the loops it
+  started for the others before it fails.
 - NATS has no message key; the key travels in the `message-key` header. Every message gets a
   `Nats-Msg-Id`, which is `messaging.messageId` and lets JetStream drop a message sent twice.
 - A received message also has `natsCall.stream` and `natsCall.sequence` in its context, next to

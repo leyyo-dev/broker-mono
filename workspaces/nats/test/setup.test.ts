@@ -11,9 +11,16 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { brokers } from '@leyyo/broker';
+import {
+  BrokerMessageTooLargeError,
+  BrokerQuotaError,
+  brokers,
+  BrokerTimeoutError,
+  BrokerUnavailableError,
+} from '@leyyo/broker';
 import { BROKER_NATS_CONFIG, BrokerNats, BrokerNatsConfig, natsCall } from '@leyyo/broker-nats';
-import { ClosedConnectionError } from '@nats-io/transport-node';
+import { JetStreamApiError } from '@nats-io/jetstream';
+import { ClosedConnectionError, InvalidArgumentError, TimeoutError } from '@nats-io/transport-node';
 
 afterEach(() => {
   brokers.$testReset();
@@ -236,5 +243,170 @@ describe('[3.7] stream limits', () => {
         }),
       );
     }
+  });
+});
+
+describe('[3.8] consumers', () => {
+  /** A broker with no server, for the protected and private parts of a consumer. */
+  function offline(name: string, options: Record<string, unknown> = {}): BrokerNats {
+    return BrokerNats.create(name)
+      .configure({ servers: ['localhost:1'], ...options })
+      .attach();
+  }
+
+  test('[3.8.1] a consumer whose stream of one topic cannot start stops the loops it started for the others', async () => {
+    const broker = offline('several');
+    const stopped: string[] = [];
+    const inner = broker as unknown as {
+      _consumeStream(topic: string): Promise<{ stop(): Promise<void> }>;
+      consume(options: object): Promise<unknown>;
+    };
+    inner._consumeStream = (topic: string) =>
+      topic === 'orders.order-paid'
+        ? Promise.reject(new Error('no permission for the consumer'))
+        : Promise.resolve({
+            stop: () => {
+              stopped.push(topic);
+              return Promise.resolve();
+            },
+          });
+    await assert.rejects(
+      inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-placed', 'orders.order-paid', 'orders.order-sent'],
+      }),
+      /no permission/,
+    );
+    testMatch.same(stopped.sort(), ['orders.order-placed', 'orders.order-sent']);
+  });
+
+  test('[3.8.2] messages are pulled one at a time and handled up to concurrency at once; one waiting for a slot sends progress signals', async () => {
+    vi.useFakeTimers();
+    const broker = offline('parallel', { concurrency: 2, ackWaitMs: 2000 });
+    const pulls: unknown[] = [];
+    const queue: unknown[] = [];
+    let wake: () => void = () => undefined;
+    let isClosed = false;
+    const messages = {
+      close: () => {
+        isClosed = true;
+        wake();
+        return Promise.resolve();
+      },
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          while (queue.length === 0 && !isClosed) {
+            await new Promise<void>((r) => {
+              wake = r;
+            });
+          }
+          if (isClosed) {
+            return;
+          }
+          yield queue.shift();
+        }
+      },
+    };
+    (broker as unknown as { _connected: unknown })._connected = {
+      jsm: { consumers: { add: () => Promise.resolve({ name: 'billing_invoices' }) } },
+      js: {
+        consumers: {
+          get: () =>
+            Promise.resolve({
+              consume: (options: unknown) => {
+                pulls.push(options);
+                return Promise.resolve(messages);
+              },
+            }),
+        },
+      },
+    };
+    const signals = [0, 0, 0];
+    const acks: number[] = [];
+    const message = (index: number): object => ({
+      headers: undefined,
+      seq: index,
+      info: { stream: 'orders_order-placed', streamSequence: index },
+      string: () => '{}',
+      working: () => {
+        signals[index] = (signals[index] ?? 0) + 1;
+      },
+      ack: () => {
+        acks.push(index);
+      },
+      nak: () => undefined,
+    });
+    const releases: (() => void)[] = [];
+    let running = 0;
+    let most = 0;
+    try {
+      const run = await (
+        broker as unknown as {
+          _startStream(
+            topic: string,
+            options: object,
+          ): Promise<{ messages: { close(): Promise<void> }; done: Promise<void> }>;
+        }
+      )._startStream('orders.order-placed', {
+        group: 'billing.invoices',
+        topics: ['orders.order-placed'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => {
+          running++;
+          most = Math.max(most, running);
+          return new Promise<void>((r) => {
+            releases.push(() => {
+              running--;
+              r();
+            });
+          });
+        },
+      });
+      testMatch.same(pulls, [{ max_messages: 1 }]);
+      queue.push(message(0), message(1), message(2));
+      wake();
+      await vi.advanceTimersByTimeAsync(0);
+      // Two run, the third waits for a slot and keeps its place with progress signals.
+      assert.equal(running, 2);
+      await vi.advanceTimersByTimeAsync(2500);
+      assert.ok((signals[2] ?? 0) >= 2);
+      releases.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(running, 2);
+      releases.shift()?.();
+      releases.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.messages.close();
+      await run.done;
+      assert.equal(most, 2);
+      testMatch.same(acks.sort(), [0, 1, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[3.8.3] a timeout, a message too large or a full stream fails the call only, not the connection', () => {
+    const broker = offline('limits');
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    const late = map(new TimeoutError());
+    assert.ok(late instanceof BrokerTimeoutError);
+    assert.ok(
+      map(InvalidArgumentError.format('payload', 'max_payload size exceeded')) instanceof
+        BrokerMessageTooLargeError,
+    );
+    const apiError = (err_code: number, description: string): Error =>
+      new JetStreamApiError({ code: 400, err_code, description });
+    assert.ok(
+      map(apiError(10054, 'message size exceeds maximum allowed')) instanceof
+        BrokerMessageTooLargeError,
+    );
+    const full = map(apiError(10077, 'maximum messages exceeded'));
+    assert.ok(full instanceof BrokerQuotaError);
+    assert.equal(full.params['$status'], 429);
+    assert.ok(map(apiError(10047, 'insufficient storage resources')) instanceof BrokerQuotaError);
+    assert.ok(map(new ClosedConnectionError()) instanceof BrokerUnavailableError);
+    assert.ok(!(late instanceof BrokerUnavailableError));
   });
 });

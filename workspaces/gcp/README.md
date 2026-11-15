@@ -73,6 +73,9 @@ BrokerGcp.named('events').configure({ projectId: 'acme', concurrency: 10 });
   after the other. The library extends the deadline of a message while its handler runs.
 - The headers travel as attributes, the key as `message-key`; the Pub/Sub message id is
   `messaging.messageId`. `emulatorHost` points the client at the emulator.
+- `RESOURCE_EXHAUSTED` (a quota, the publisher's flow limit) is `BrokerQuotaError` (429),
+  `DEADLINE_EXCEEDED` `BrokerTimeoutError` (504), an `INVALID_ARGUMENT` for a message over the
+  size Pub/Sub takes `BrokerMessageTooLargeError` (413); none of them marks the broker down.
 
 <!-- lists:start -->
 
