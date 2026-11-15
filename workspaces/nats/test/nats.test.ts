@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerNats, natsCall } from '@leyyo/broker-nats';
 import { jetstreamManager } from '@nats-io/jetstream';
@@ -36,7 +37,7 @@ describe.skipIf(servers === undefined)(
     );
 
     describe('[2.4] nats call fields', () => {
-      it('[2.4.1] a received message has its stream and sequence in the context', async () => {
+      test('[2.4.1] a received message has its stream and sequence in the context', async () => {
         const prefix = `f${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerNats.create(prefix)
@@ -59,7 +60,7 @@ describe.skipIf(servers === undefined)(
           while (seen.length === 0 && Date.now() < end) {
             await testTool.settle(50);
           }
-          expect(seen).toEqual([{ stream: BrokerNats.streamOf(topic), sequence: 1 }]);
+          testMatch.same(seen, [{ stream: BrokerNats.streamOf(topic), sequence: 1 }]);
         } finally {
           await sub.stop();
           await broker.close();
@@ -69,7 +70,7 @@ describe.skipIf(servers === undefined)(
     });
 
     describe('[2.5] connection', () => {
-      it('[2.5.1] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
+      test('[2.5.1] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
         const prefix = `r${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerNats.create(prefix)
@@ -77,10 +78,11 @@ describe.skipIf(servers === undefined)(
           .attach();
         await broker.connect();
         const first = broker.native;
-        expect(
+        assert.equal(
           (first as unknown as { options: { maxReconnectAttempts?: number } }).options
             .maxReconnectAttempts,
-        ).toBe(-1);
+          -1,
+        );
         const got: unknown[] = [];
         const sub = await broker.subscribe({
           topics: topic,
@@ -93,18 +95,18 @@ describe.skipIf(servers === undefined)(
         try {
           // The connection closes for good, as when the server refuses its credentials.
           await first.close();
-          expect(broker.isConnected).toBe(false);
+          assert.equal(broker.isConnected, false);
           await vi.waitFor(
             () => {
-              expect(broker.isConnected).toBe(true);
+              assert.equal(broker.isConnected, true);
             },
             { timeout: 10_000, interval: 50 },
           );
-          expect(broker.native).not.toBe(first);
+          assert.notEqual(broker.native, first);
           await vi.waitFor(
             async () => {
               await broker.publish(topic, { data: got.length });
-              expect(got.length).toBeGreaterThan(0);
+              assert.ok(got.length > 0);
             },
             { timeout: 15_000, interval: 500 },
           );
@@ -115,10 +117,10 @@ describe.skipIf(servers === undefined)(
         }
       }, 40_000);
 
-      it('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application 7 days', async () => {
-        expect(BrokerNats.maxAgeOf('orders.order-placed')).toBe(7 * 24 * 3600_000);
-        expect(BrokerNats.maxAgeOf('leyyo.sql.opened')).toBe(24 * 3600_000);
-        expect(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply')).toBe(3600_000);
+      test('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application 7 days', async () => {
+        assert.equal(BrokerNats.maxAgeOf('orders.order-placed'), 7 * 24 * 3600_000);
+        assert.equal(BrokerNats.maxAgeOf('leyyo.sql.opened'), 24 * 3600_000);
+        assert.equal(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply'), 3600_000);
         const prefix = `a${String(process.pid)}x${String(Date.now())}`;
         const broker = BrokerNats.create(prefix)
           .configure({ servers: (servers ?? '').split(';') })
@@ -132,7 +134,7 @@ describe.skipIf(servers === undefined)(
           await jsm.streams.add({ name: BrokerNats.streamOf(reply), subjects: [reply] });
           await broker.$leyyo.publish(reply, { data: 1 });
           const info = await jsm.streams.info(BrokerNats.streamOf(reply));
-          expect(info.config.max_age).toBe(3600 * 1e9);
+          assert.equal(info.config.max_age, 3600 * 1e9);
         } finally {
           await broker.close();
           await jsm.streams.delete(BrokerNats.streamOf(reply)).catch(() => false);

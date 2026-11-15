@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import {
   config,
   DeveloperError,
@@ -27,46 +29,47 @@ afterEach(() => {
 });
 
 describe('[3.1] setup without AWS', () => {
-  it('[3.1.1] the clients do not exist before connecting', () => {
+  test('[3.1.1] the clients do not exist before connecting', () => {
     const broker = BrokerAws.create('early').configure({}).attach();
-    expect(broker.isConnected).toBe(false);
-    expect(() => broker.native).toThrow(
-      expect.objectContaining({ code: 'leyyo.broker.not-open' }) as DeveloperError,
-    );
+    assert.equal(broker.isConnected, false);
+    assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  it('[3.1.2] each setup method is called once', () => {
+  test('[3.1.2] each setup method is called once', () => {
     const setup = BrokerAws.create('twice').configure({ region: 'eu-central-1' });
-    expect(() => setup.configure({ region: 'us-east-1' })).toThrow(DeveloperError);
+    assert.throws(() => setup.configure({ region: 'us-east-1' }), DeveloperError);
   });
 });
 
 describe('[3.2] names', () => {
-  it('[3.2.1] topic and queue names use _ for the dots and end with .fifo by default', () => {
-    expect(BrokerAws.topicNameOf('orders.order-created.dlq')).toBe('orders_order-created_dlq.fifo');
-    expect(BrokerAws.queueNameOf('orders-service.billing', false)).toBe('orders-service_billing');
-    expect(BrokerAws.topicOf('orders_order-created_dlq.fifo')).toBe('orders.order-created.dlq');
+  test('[3.2.1] topic and queue names use _ for the dots and end with .fifo by default', () => {
+    assert.equal(
+      BrokerAws.topicNameOf('orders.order-created.dlq'),
+      'orders_order-created_dlq.fifo',
+    );
+    assert.equal(BrokerAws.queueNameOf('orders-service.billing', false), 'orders-service_billing');
+    assert.equal(BrokerAws.topicOf('orders_order-created_dlq.fifo'), 'orders.order-created.dlq');
   });
 
-  it('[3.2.2] a long queue name ends with a hash and stays within 80', () => {
+  test('[3.2.2] a long queue name ends with a hash and stays within 80', () => {
     const group = `orders-service.billing.${'pod-'.repeat(20)}x`;
     const name = BrokerAws.queueNameOf(group);
-    expect(name).toHaveLength(80);
-    expect(name).toMatch(/_[0-9a-f]{8}\.fifo$/);
-    expect(BrokerAws.queueNameOf(group)).toBe(name);
+    assert.equal(name.length, 80);
+    assert.match(name, /_[0-9a-f]{8}\.fifo$/);
+    assert.equal(BrokerAws.queueNameOf(group), name);
   });
 });
 
 describe('[3.3] stereotype', () => {
-  it('[3.3.1] an attached AWS broker is a `broker:aws-sns`', () => {
+  test('[3.3.1] an attached AWS broker is a `broker:aws-sns`', () => {
     const broker = BrokerAws.create('typed').configure({}).attach();
-    expect(stereotypes.of(broker)?.kind).toBe('broker');
-    expect(stereotypes.of(broker)?.sub).toBe('aws-sns');
+    assert.equal(stereotypes.of(broker)?.kind, 'broker');
+    assert.equal(stereotypes.of(broker)?.sub, 'aws-sns');
   });
 });
 
 describe('[3.4] config', () => {
-  it('[3.4.1] BROKER_AWS_* wins over the SDK variables, which are aliases', () => {
+  test('[3.4.1] BROKER_AWS_* wins over the SDK variables, which are aliases', () => {
     // The key itself would win over its alias.
     vi.stubEnv('BROKER_AWS_ENDPOINT', undefined);
     vi.stubEnv('AWS_REGION', 'eu-west-1');
@@ -75,7 +78,7 @@ describe('[3.4] config', () => {
     vi.stubEnv('BROKER_AWS_FIFO', 'false');
     const main = BrokerAws.create().configure(BROKER_AWS_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options()).toMatchObject({
+    testMatch.like(main.$leyyo.options(), {
       region: 'eu-central-1',
       endpoint: 'http://aws:4566',
       fifo: false,
@@ -84,7 +87,7 @@ describe('[3.4] config', () => {
 });
 
 describe('[3.5] queue policy', () => {
-  it('[3.5.1] only the topics of the group may write to a queue; new ones are added', async () => {
+  test('[3.5.1] only the topics of the group may write to a queue; new ones are added', async () => {
     const account = 'arn:aws:sns:eu-central-1:123456789012';
     const policies = new Map<string, string>();
     let writes = 0;
@@ -135,27 +138,27 @@ describe('[3.5] queue policy', () => {
     const policy = JSON.parse(policies.get(queue) ?? '{}') as {
       Statement: { Condition: Record<string, Record<string, unknown>> }[];
     };
-    expect(policy.Statement).toHaveLength(1);
-    expect(policy.Statement[0]?.Condition).toEqual({
+    assert.equal(policy.Statement.length, 1);
+    testMatch.same(policy.Statement[0]?.Condition, {
       ArnEquals: {
         'aws:SourceArn': [`${account}:${BrokerAws.topicNameOf('orders.order-created.dlq')}`, other],
       },
     });
-    expect(policies.get(queue)).not.toContain('*');
+    assert.ok(!policies.get(queue)?.includes('*'));
     // The same topics again leave the policy as it is.
     await broker.ensureTopics(['orders.order-created.dlq']);
-    expect(writes).toBe(1);
+    assert.equal(writes, 1);
     await broker.close();
   });
 });
 
 describe('[3.6] sealed fields', () => {
-  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerAwsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    expect(sealed).toEqual(['endpoint', 'fifo', 'region']);
+    testMatch.same(sealed, ['endpoint', 'fifo', 'region']);
   });
 });
 
@@ -213,7 +216,7 @@ interface Consuming {
 }
 
 describe('[3.7] a body that is not an SNS envelope', () => {
-  it('[3.7.1] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
+  test('[3.7.1] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
     const aws = fakeAws([{ Body: 'not json', ReceiptHandle: 'r1', MessageId: 'm1' }]);
     const broker = BrokerAws.create('raw').configure({ region: 'eu-central-1' }).attach();
     await broker.connect();
@@ -226,12 +229,15 @@ describe('[3.7] a body that is not an SNS envelope', () => {
       onMessage,
     });
     await vi.waitFor(() => {
-      expect(aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand)).toBe(true);
+      assert.equal(
+        aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand),
+        true,
+      );
     });
     await consumer.stop();
     await broker.close();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(aws.published).toEqual([
+    assert.equal(onMessage.mock.calls.length, 0);
+    testMatch.same(aws.published, [
       {
         topicArn: `${aws.account}:${BrokerAws.topicNameOf('orders.order-created.dlq')}`,
         message: 'not json',
@@ -245,10 +251,10 @@ describe('[3.7] a body that is not an SNS envelope', () => {
     const shownAgain = aws.sqsCommands.filter(
       (c) => c instanceof sqs.ChangeMessageVisibilityCommand && c.input.VisibilityTimeout === 0,
     );
-    expect(shownAgain).toEqual([]);
+    testMatch.same(shownAgain, []);
   });
 
-  it('[3.7.2] an envelope with broken headers goes to the dead letters of its own topic', async () => {
+  test('[3.7.2] an envelope with broken headers goes to the dead letters of its own topic', async () => {
     const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-paid')}`;
     const body = JSON.stringify({
       TopicArn: arn,
@@ -267,19 +273,23 @@ describe('[3.7] a body that is not an SNS envelope', () => {
       onMessage,
     });
     await vi.waitFor(() => {
-      expect(aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand)).toBe(true);
+      assert.equal(
+        aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand),
+        true,
+      );
     });
     await consumer.stop();
     await broker.close();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(aws.published.map((p) => [p.topicArn, p.message, p.headers['dlq-topic']])).toEqual([
-      [`${arn.slice(0, -'.fifo'.length)}_dlq.fifo`, body, 'orders.order-paid'],
-    ]);
+    assert.equal(onMessage.mock.calls.length, 0);
+    testMatch.same(
+      aws.published.map((p) => [p.topicArn, p.message, p.headers['dlq-topic']]),
+      [[`${arn.slice(0, -'.fifo'.length)}_dlq.fifo`, body, 'orders.order-paid']],
+    );
   });
 });
 
 describe('[3.8] a batch of messages', () => {
-  it('[3.8.1] every message of a batch stays hidden from its receipt until it is settled', async () => {
+  test('[3.8.1] every message of a batch stays hidden from its receipt until it is settled', async () => {
     const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-created')}`;
     const envelope = (id: string) => ({
       Body: JSON.stringify({ TopicArn: arn, Message: '{}', MessageId: id }),
@@ -308,13 +318,13 @@ describe('[3.8] a batch of messages', () => {
         onMessage: () => new Promise<void>((resolve) => setTimeout(resolve, 50_000)),
       });
       await vi.advanceTimersByTimeAsync(31_000);
-      expect(kept().sort()).toEqual(['r-1', 'r-2', 'r-3']);
+      testMatch.same(kept().sort(), ['r-1', 'r-2', 'r-3']);
       await vi.advanceTimersByTimeAsync(120_000);
       const settled = kept().length;
       await vi.advanceTimersByTimeAsync(120_000);
       // All three are deleted and none is kept any longer.
-      expect(kept()).toHaveLength(settled);
-      expect(aws.sqsCommands.filter((c) => c instanceof sqs.DeleteMessageCommand)).toHaveLength(3);
+      assert.equal(kept().length, settled);
+      assert.equal(aws.sqsCommands.filter((c) => c instanceof sqs.DeleteMessageCommand).length, 3);
       await consumer.stop();
       await broker.close();
     } finally {
@@ -324,11 +334,11 @@ describe('[3.8] a batch of messages', () => {
 });
 
 describe('[3.9] en texts', () => {
-  it('[3.9.1] every error class has a text', () => {
+  test('[3.9.1] every error class has a text', () => {
     const errors = (en as Record<string, Record<string, string> | undefined>)[
       'leyyo.broker.aws.error'
     ];
-    expect(errors?.[BrokerEnvelopeInvalidError.name]).toBeTypeOf('string');
+    assert.equal(typeof errors?.[BrokerEnvelopeInvalidError.name], 'string');
   });
 });
 
@@ -511,7 +521,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     logger.$testReset();
   });
 
-  it('[3.10.1] a broadcast queue is tagged with its group, instance and heartbeat, and keeps messages an hour', async () => {
+  test('[3.10.1] a broadcast queue is tagged with its group, instance and heartbeat, and keeps messages an hour', async () => {
     const aws = fakeAccount();
     const broker = BrokerAws.create('tagged').configure({ region: 'eu-central-1' }).attach();
     await broker.connect();
@@ -519,23 +529,23 @@ describe('[3.10] broadcast queues of gone instances', () => {
     const broadcast = await broadcastOf(broker);
     const shared = await broadcastOf(broker, false);
     const own = aws.queues.get(aws.urlOf('billing_cache-clear_pod-a.fifo'));
-    expect(own?.tags).toMatchObject({
+    testMatch.like(own?.tags, {
       'leyyo:broadcast': 'true',
       'leyyo:group': 'billing.cache-clear',
       'leyyo:instance': 'pod-a',
     });
-    expect(Number(own?.tags['leyyo:seen'])).toBeGreaterThanOrEqual(before);
-    expect(own?.attributes['MessageRetentionPeriod']).toBe('3600');
+    assert.ok(Number(own?.tags['leyyo:seen']) >= before);
+    assert.equal(own?.attributes['MessageRetentionPeriod'], '3600');
     const group = aws.queues.get(aws.urlOf('billing_invoices.fifo'));
-    expect(group?.tags).toEqual({});
-    expect(group?.attributes['MessageRetentionPeriod']).toBe('1209600');
+    testMatch.same(group?.tags, {});
+    assert.equal(group?.attributes['MessageRetentionPeriod'], '1209600');
     await broadcast.stop();
     await shared.stop();
     await broker.close();
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo'))).toBe(false);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo')), false);
   });
 
-  it('[3.10.2] the heartbeat renews the seen tag of the running queues, and stops with them', async () => {
+  test('[3.10.2] the heartbeat renews the seen tag of the running queues, and stops with them', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     const broker = BrokerAws.create('beat').configure({ region: 'eu-central-1' }).attach();
@@ -544,17 +554,15 @@ describe('[3.10] broadcast queues of gone instances', () => {
     const url = aws.urlOf('billing_cache-clear_pod-a.fifo');
     const first = Number(aws.queues.get(url)?.tags['leyyo:seen']);
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000);
-    expect(Number(aws.queues.get(url)?.tags['leyyo:seen'])).toBeGreaterThanOrEqual(
-      first + 5 * 60_000,
-    );
+    assert.ok(Number(aws.queues.get(url)?.tags['leyyo:seen']) >= first + 5 * 60_000);
     await consumer.stop();
     await broker.close();
     const tags = aws.calls.filter((c) => c.name === 'TagQueueCommand').length;
     await vi.advanceTimersByTimeAsync(HOUR);
-    expect(aws.calls.filter((c) => c.name === 'TagQueueCommand')).toHaveLength(tags);
+    assert.equal(aws.calls.filter((c) => c.name === 'TagQueueCommand').length, tags);
   });
 
-  it('[3.10.3] a stale queue of another instance is removed with its subscription; fresh, own, untagged and foreign ones stay', async () => {
+  test('[3.10.3] a stale queue of another instance is removed with its subscription; fresh, own, untagged and foreign ones stay', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     const topics = ['orders.order-created'];
@@ -570,7 +578,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     // The first run comes within a minute of the start.
     await vi.advanceTimersByTimeAsync(61_000);
     const names = [...aws.queues.keys()].map((u) => u.slice(u.lastIndexOf('/') + 1)).sort();
-    expect(names).toEqual([
+    testMatch.same(names, [
       'billing_cache-clear_pod-a.fifo',
       'billing_cache-clear_pod-c.fifo',
       'billing_cache-clear_pod-d.fifo',
@@ -578,19 +586,20 @@ describe('[3.10] broadcast queues of gone instances', () => {
       'orders_cache-clear_pod-e.fifo',
     ]);
     const endpoints = [...aws.subscriptions.values()].map((s) => s.endpoint);
-    expect(endpoints).not.toContain(aws.queueArnOf('billing_cache-clear_pod-b.fifo'));
-    expect(endpoints).toContain(aws.queueArnOf('billing_cache-clear_pod-c.fifo'));
+    assert.ok(!endpoints.includes(aws.queueArnOf('billing_cache-clear_pod-b.fifo')));
+    assert.ok(endpoints.includes(aws.queueArnOf('billing_cache-clear_pod-c.fifo')));
     const removed = lines.filter(
       (l) => l.message === 'a broadcast queue of a gone instance is removed',
     );
-    expect(removed.map((l) => [l.level, l.fields?.['queue']])).toEqual([
-      ['info', 'billing_cache-clear_pod-b.fifo'],
-    ]);
+    testMatch.same(
+      removed.map((l) => [l.level, l.fields?.['queue']]),
+      [['info', 'billing_cache-clear_pod-b.fifo']],
+    );
     await consumer.stop();
     await broker.close();
   });
 
-  it('[3.10.4] missing permissions are logged and never break the consumer', async () => {
+  test('[3.10.4] missing permissions are logged and never break the consumer', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount(
       new Set(['TagQueueCommand', 'ListQueueTagsCommand', 'ListQueuesCommand']),
@@ -601,19 +610,19 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.connect();
     const consumer = await broadcastOf(broker);
     await vi.advanceTimersByTimeAsync(61_000);
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(true);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo')), true);
     const warned = lines.filter((l) => l.level === 'warn').map((l) => l.message);
-    expect(warned).toContain('a broadcast queue could not be marked as alive');
-    expect(warned).toContain('the broadcast queues of gone instances could not be listed');
+    assert.ok(warned.includes('a broadcast queue could not be marked as alive'));
+    assert.ok(warned.includes('the broadcast queues of gone instances could not be listed'));
     // The consumer still reads its queue.
     const receives = aws.calls.filter((c) => c.name === 'ReceiveMessageCommand');
-    expect(receives.length).toBeGreaterThan(0);
+    assert.ok(receives.length > 0);
     await consumer.stop();
     await broker.close();
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo'))).toBe(false);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo')), false);
   });
 
-  it('[3.10.5] a run looks at broadcastReapMax queues at most, and the next run goes on from there', async () => {
+  test('[3.10.5] a run looks at broadcastReapMax queues at most, and the next run goes on from there', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     for (let index = 0; index < 150; index++) {
@@ -630,16 +639,19 @@ describe('[3.10] broadcast queues of gone instances', () => {
     const stale = () => aws.queues.size - 1;
     await vi.advanceTimersByTimeAsync(61_000);
     // The own queue comes first and counts.
-    expect(stale()).toBe(150 - 39);
+    assert.equal(stale(), 150 - 39);
     const lists = aws.calls.filter((c) => c.name === 'ListQueuesCommand');
-    expect(lists.every((c) => (c.input['MaxResults'] as number) <= 40)).toBe(true);
+    assert.equal(
+      lists.every((c) => (c.input['MaxResults'] as number) <= 40),
+      true,
+    );
     await vi.advanceTimersByTimeAsync(38 * 60_000);
-    expect(stale()).toBe(150 - 39 - 40);
+    assert.equal(stale(), 150 - 39 - 40);
     await consumer.stop();
     await broker.close();
   });
 
-  it('[3.10.6] a stale time not above twice the heartbeat stops the connect', async () => {
+  test('[3.10.6] a stale time not above twice the heartbeat stops the connect', async () => {
     fakeAccount();
     const broker = BrokerAws.create('short')
       .configure({
@@ -648,27 +660,28 @@ describe('[3.10] broadcast queues of gone instances', () => {
         broadcastStaleMs: 15 * 60_000,
       })
       .attach();
-    await expect(broker.connect()).rejects.toThrow(
-      expect.objectContaining({
+    await assert.rejects(
+      broker.connect(),
+      testMatch.error({
         code: 'leyyo.broker.aws.broadcast-stale-too-short',
-      }) as DeveloperError,
+      }),
     );
   });
 
-  it('[3.10.7] a queue that exists with other attributes is taken over and set to the new ones', async () => {
+  test('[3.10.7] a queue that exists with other attributes is taken over and set to the new ones', async () => {
     const aws = fakeAccount();
     aws.add('billing_cache-clear_pod-a.fifo', {});
     const broker = BrokerAws.create('reused').configure({ region: 'eu-central-1' }).attach();
     await broker.connect();
     const consumer = await broadcastOf(broker);
     const own = aws.queues.get(aws.urlOf('billing_cache-clear_pod-a.fifo'));
-    expect(own?.attributes['MessageRetentionPeriod']).toBe('3600');
-    expect(own?.tags['leyyo:instance']).toBe('pod-a');
+    assert.equal(own?.attributes['MessageRetentionPeriod'], '3600');
+    assert.equal(own.tags['leyyo:instance'], 'pod-a');
     await consumer.stop();
     await broker.close();
   });
 
-  it('[3.10.8] broadcastReapIntervalMs 0 turns the reaper off', async () => {
+  test('[3.10.8] broadcastReapIntervalMs 0 turns the reaper off', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR));
@@ -678,13 +691,16 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.connect();
     const consumer = await broadcastOf(broker);
     await vi.advanceTimersByTimeAsync(2 * HOUR);
-    expect(aws.calls.some((c) => c.name === 'ListQueuesCommand')).toBe(false);
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(true);
+    assert.equal(
+      aws.calls.some((c) => c.name === 'ListQueuesCommand'),
+      false,
+    );
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo')), true);
     await consumer.stop();
     await broker.close();
   });
 
-  it('[3.10.9] a queue that may not be removed is logged, and the run goes on with the next', async () => {
+  test('[3.10.9] a queue that may not be removed is logged, and the run goes on with the next', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount(new Set(['UnsubscribeCommand']));
     const topics = ['orders.order-created'];
@@ -695,12 +711,12 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.connect();
     const consumer = await broadcastOf(broker);
     await vi.advanceTimersByTimeAsync(61_000);
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(false);
-    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-c.fifo'))).toBe(false);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo')), false);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-c.fifo')), false);
     const warned = lines.filter(
       (l) => l.message === 'a subscription of a removed broadcast queue could not be removed',
     );
-    expect(warned).toHaveLength(2);
+    assert.equal(warned.length, 2);
     await consumer.stop();
     await broker.close();
   });

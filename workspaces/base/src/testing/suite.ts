@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import {
   brokerHookReplier,
@@ -69,7 +71,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
   });
 
   describe(`[${n}.1] publish and consume`, () => {
-    it(`[${n}.1.1] delivers the data, key, version and correlation id`, async () => {
+    test(`[${n}.1.1] delivers the data, key, version and correlation id`, async () => {
       const name = topic('order-created');
       used.push(name);
       const got: BrokerMessage<{ orderId: number }>[] = [];
@@ -92,19 +94,19 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       );
       await until(() => got.length === 1, waitMs);
-      expect(got[0]).toMatchObject({
+      testMatch.like(got[0], {
         topic: name,
         key: 'o1',
         data: { orderId: 1 },
         dataVersion: 2,
       });
-      expect(got[0]?.headers['correlation-id']).toBe('corr-1');
-      expect(correlations).toEqual(['corr-1']);
-      expect(sub.group.endsWith(`.${prefix}-roundtrip`)).toBe(true);
+      assert.equal(got[0]?.headers['correlation-id'], 'corr-1');
+      testMatch.same(correlations, ['corr-1']);
+      assert.equal(sub.group.endsWith(`.${prefix}-roundtrip`), true);
       await sub.stop();
     });
 
-    it(`[${n}.1.2] every group gets every message`, async () => {
+    test(`[${n}.1.2] every group gets every message`, async () => {
       const name = topic('order-paid');
       used.push(name);
       const a: number[] = [];
@@ -129,13 +131,13 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       });
       await broker.publishMany(name, [{ data: 1 }, { data: 2 }, { data: 3 }]);
       await until(() => a.length === 3 && b.length === 3, waitMs);
-      expect(a).toEqual([1, 2, 3]);
-      expect(b).toEqual([1, 2, 3]);
+      testMatch.same(a, [1, 2, 3]);
+      testMatch.same(b, [1, 2, 3]);
       await subA.stop();
       await subB.stop();
     });
 
-    it(`[${n}.1.3] writes the messaging fields of every attempt`, async () => {
+    test(`[${n}.1.3] writes the messaging fields of every attempt`, async () => {
       const name = topic('order-shipped');
       used.push(name);
       const seen: Record<string, string | number | undefined>[] = [];
@@ -156,7 +158,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await broker.publish(name, { data: 1 });
       await until(() => seen.length === 2, waitMs);
       const fields = { system: broker.tech, destination: name, group: sub.group };
-      expect(seen).toEqual([
+      testMatch.same(seen, [
         { ...fields, attempt: 1 },
         { ...fields, attempt: 2 },
       ]);
@@ -165,7 +167,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
   });
 
   describe(`[${n}.2] failures`, () => {
-    it(`[${n}.2.1] tries a failed message again`, async () => {
+    test(`[${n}.2.1] tries a failed message again`, async () => {
       const name = topic('retry-once');
       used.push(name);
       let calls = 0;
@@ -185,7 +187,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await sub.stop();
     });
 
-    it(`[${n}.2.2] moves a message to the dead letters after its tries`, async () => {
+    test(`[${n}.2.2] moves a message to the dead letters after its tries`, async () => {
       const name = topic('always-fails');
       used.push(name);
       const dead: BrokerMessage[] = [];
@@ -208,8 +210,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       });
       await broker.publish(name, { key: 'k', data: { a: 1 } });
       await until(() => dead.length === 1, waitMs);
-      expect(dead[0]).toMatchObject({ key: 'k', data: { a: 1 } });
-      expect(dead[0]?.headers).toMatchObject({
+      testMatch.like(dead[0], { key: 'k', data: { a: 1 } });
+      testMatch.like(dead[0]?.headers, {
         'dlq-error': 'Error',
         'dlq-attempts': '2',
         'dlq-topic': name,
@@ -218,7 +220,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await deadSub.stop();
     });
 
-    it(`[${n}.2.3] replays the dead letters to their topic, without the dlq headers`, async () => {
+    test(`[${n}.2.3] replays the dead letters to their topic, without the dlq headers`, async () => {
       const name = topic('replayed');
       used.push(name);
       let isBroken = true;
@@ -248,33 +250,38 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       while (moved < 2 && Date.now() < until2) {
         moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 3000) })).moved;
       }
-      expect(moved).toBe(2);
+      assert.equal(moved, 2);
       await until(() => handled.length === 2, waitMs);
-      expect(handled.map((m) => m.data).sort()).toEqual([1, 2]);
-      expect(handled.map((m) => m.key).sort()).toEqual(['a', 'b']);
+      testMatch.same(handled.map((m) => m.data).sort(), [1, 2]);
+      testMatch.same(handled.map((m) => m.key).sort(), ['a', 'b']);
       for (const m of handled) {
-        expect(Object.keys(m.headers).filter((h) => h.startsWith('dlq-'))).toEqual([]);
+        testMatch.same(
+          Object.keys(m.headers).filter((h) => h.startsWith('dlq-')),
+          [],
+        );
       }
       // Nothing is left: a replay moves nothing more.
-      expect((await broker.replay(name, { idleMs: 500 })).moved).toBe(0);
+      assert.equal((await broker.replay(name, { idleMs: 500 })).moved, 0);
       await sub.stop();
     });
   });
 
   describe(`[${n}.3] checks`, () => {
-    it(`[${n}.3.1] refuses bad topics, purposes and reserved headers`, async () => {
-      await expect(broker.publish('Orders', { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(broker.publish('orders', { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(broker.publish(topic('x.dlq'), { data: 1 })).rejects.toThrow(DeveloperError);
-      await expect(
+    test(`[${n}.3.1] refuses bad topics, purposes and reserved headers`, async () => {
+      await assert.rejects(broker.publish('Orders', { data: 1 }), DeveloperError);
+      await assert.rejects(broker.publish('orders', { data: 1 }), DeveloperError);
+      await assert.rejects(broker.publish(topic('x.dlq'), { data: 1 }), DeveloperError);
+      await assert.rejects(
         broker.publish(topic('x'), { data: 1, headers: { 'correlation-id': 'mine' } }),
-      ).rejects.toThrow(DeveloperError);
-      await expect(
+        DeveloperError,
+      );
+      await assert.rejects(
         broker.subscribe({ topics: topic('x'), purpose: 'Bad', handler: () => Promise.resolve() }),
-      ).rejects.toThrow(DeveloperError);
+        DeveloperError,
+      );
     });
 
-    it(`[${n}.3.2] a broadcast group carries the instance`, async () => {
+    test(`[${n}.3.2] a broadcast group carries the instance`, async () => {
       const name = topic('cache-cleared');
       used.push(name);
       const sub = await broker.subscribe({
@@ -283,21 +290,19 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         isBroadcast: true,
         handler: () => Promise.resolve(),
       });
-      expect(sub.group.split('.').length).toBe(3);
+      assert.equal(sub.group.split('.').length, 3);
       await sub.stop();
     });
 
-    it(`[${n}.3.3] fails with BrokerUnavailableError once closed`, async () => {
+    test(`[${n}.3.3] fails with BrokerUnavailableError once closed`, async () => {
       await broker.close();
-      await expect(broker.publish(topic('late'), { data: 1 })).rejects.toThrow(
-        BrokerUnavailableError,
-      );
+      await assert.rejects(broker.publish(topic('late'), { data: 1 }), BrokerUnavailableError);
       await broker.connect();
     });
   });
 
   describe(`[${n}.6] hook transport`, () => {
-    it(`[${n}.6.1] the first request of a channel gets its answer, also when it comes back at once`, async () => {
+    test(`[${n}.6.1] the first request of a channel gets its answer, also when it comes back at once`, async () => {
       // A channel of this run only: leyyo.<prefix>.ping and its .reply.
       const channel = `${prefix}.ping`;
       used.push(`leyyo.${channel}`, `leyyo.${channel}.reply`);
@@ -309,8 +314,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         instance: 'pod-a',
         timeoutMs: waitMs,
       });
-      expect(await transport.request(channel, { n: 1 })).toEqual({ pong: 1 });
-      expect(await transport.request(channel, { n: 2 })).toEqual({ pong: 2 });
+      testMatch.same(await transport.request(channel, { n: 1 }), { pong: 1 });
+      testMatch.same(await transport.request(channel, { n: 2 }), { pong: 2 });
     });
   });
 }

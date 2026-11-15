@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   BaseError,
   Config,
@@ -16,7 +17,7 @@ import {
   type SourceClosed,
   type SourceOpened,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BrokerSetup,
   brokerHookReplier,
@@ -72,7 +73,7 @@ afterEach(() => {
 });
 
 describe('[10.1] broker hooks', () => {
-  it('[10.1.1] an attached hook hears a broker open and close, the secret digested', async () => {
+  test('[10.1.1] an attached hook hears a broker open and close, the secret digested', async () => {
     const opened: SourceOpened[] = [];
     const closed: SourceClosed[] = [];
     const hook: BrokerHook = {
@@ -89,29 +90,29 @@ describe('[10.1] broker hooks', () => {
       .attach();
     await broker.connect();
     await testTool.settle();
-    expect(opened).toHaveLength(1);
+    assert.equal(opened.length, 1);
     const event = opened[0];
-    expect(event?.area).toBe('broker');
-    expect(event?.tech).toBe('memory');
-    expect(event?.name).toBe('events');
-    expect(event?.driver).toBe('SecretMemory');
-    expect(event?.given).toBe('options');
-    expect(event?.hasNative).toBe(false);
-    expect(event?.fields).toEqual({
+    assert.equal(event?.area, 'broker');
+    assert.equal(event.tech, 'memory');
+    assert.equal(event.name, 'events');
+    assert.equal(event.driver, 'SecretMemory');
+    assert.equal(event.given, 'options');
+    assert.equal(event.hasNative, false);
+    testMatch.same(event.fields, {
       user: 'yelmer',
       password: sourceHookTool.digest('Fener77!!', KEY),
       retries: 2,
     });
-    expect(JSON.stringify(event)).not.toContain('Fener77');
-    expect(event?.omitted).toEqual([]);
+    assert.ok(!JSON.stringify(event).includes('Fener77'));
+    testMatch.same(event.omitted, []);
     await broker.close();
     await testTool.settle();
-    expect(closed).toHaveLength(1);
-    expect(closed[0]?.name).toBe('events');
-    expect(closed[0]?.openMs).toBeGreaterThanOrEqual(0);
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0]?.name, 'events');
+    assert.ok(closed[0].openMs >= 0);
   });
 
-  it('[10.1.2] without a digest key a secret is left out', async () => {
+  test('[10.1.2] without a digest key a secret is left out', async () => {
     const opened: SourceOpened[] = [];
     brokers.hook({
       opened: (e) => {
@@ -121,11 +122,11 @@ describe('[10.1] broker hooks', () => {
     const broker = SecretMemory.createSecret().configure({ password: 'Fener77!!' }).attach();
     await broker.connect();
     await testTool.settle();
-    expect(opened[0]?.fields).toEqual({});
-    expect(opened[0]?.omitted).toEqual(['password']);
+    testMatch.same(opened[0]?.fields, {});
+    testMatch.same(opened[0]?.omitted, ['password']);
   });
 
-  it('[10.1.3] opens once, and a broker never opened tells no close', async () => {
+  test('[10.1.3] opens once, and a broker never opened tells no close', async () => {
     const events: string[] = [];
     brokers.hook({
       opened: () => {
@@ -141,10 +142,10 @@ describe('[10.1] broker hooks', () => {
     await broker.close();
     await BrokerMemory.create('never').configure({}).attach().close();
     await testTool.settle();
-    expect(events).toEqual(['opened', 'closed']);
+    testMatch.same(events, ['opened', 'closed']);
   });
 
-  it('[10.1.5] a transport attached as a hook takes broker.opened on leyyo.broker.opened', async () => {
+  test('[10.1.5] a transport attached as a hook takes broker.opened on leyyo.broker.opened', async () => {
     const bus = await openMemory('bus');
     brokers.hook(brokerHookTransport(bus));
     const got: BrokerMessage[] = [];
@@ -159,31 +160,31 @@ describe('[10.1] broker hooks', () => {
     const other = await openMemory('other');
     await testTool.settle();
     await bus.drain();
-    expect(got).toHaveLength(1);
-    expect(got[0]?.key).toBe('broker:other');
-    expect((got[0]?.data as SourceOpened).name).toBe('other');
+    assert.equal(got.length, 1);
+    assert.equal(got[0]?.key, 'broker:other');
+    assert.equal((got[0].data as SourceOpened).name, 'other');
     await other.close();
   });
 });
 
 describe('[10.2] brokerHookTransport', () => {
-  it('[10.2.1] send publishes to leyyo.{channel}, keyed by area and name', async () => {
+  test('[10.2.1] send publishes to leyyo.{channel}, keyed by area and name', async () => {
     const broker = await openMemory();
     const transport = brokerHookTransport(broker);
     await transport.send('sql.opened', { area: 'sql', name: 'main', tech: 'postgres' });
     await transport.send('scheduler.beat', { pod: 'p1' });
     const messages = broker.native.get('leyyo.sql.opened') ?? [];
-    expect(messages).toHaveLength(1);
-    expect(messages[0]?.key).toBe('sql:main');
-    expect(JSON.parse(messages[0]?.value ?? '')).toEqual({
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.key, 'sql:main');
+    testMatch.same(JSON.parse(messages[0].value), {
       area: 'sql',
       name: 'main',
       tech: 'postgres',
     });
-    expect(broker.native.get('leyyo.scheduler.beat')?.[0]?.key).toBeUndefined();
+    assert.equal(broker.native.get('leyyo.scheduler.beat')?.[0]?.key, undefined);
   });
 
-  it('[10.2.2] consume reads leyyo.{channel} in a group of the service until stopped', async () => {
+  test('[10.2.2] consume reads leyyo.{channel} in a group of the service until stopped', async () => {
     const broker = await openMemory();
     const got: unknown[] = [];
     const transport = brokerHookTransport(broker, { group: 'billing-service' });
@@ -194,14 +195,14 @@ describe('[10.2] brokerHookTransport', () => {
     const sender = brokerHookTransport(broker);
     await sender.send('scheduler.pause-job', { job: 'a' });
     await broker.drain();
-    expect(got).toEqual([{ job: 'a' }]);
+    testMatch.same(got, [{ job: 'a' }]);
     await stop();
     await sender.send('scheduler.pause-job', { job: 'b' });
     await broker.drain();
-    expect(got).toEqual([{ job: 'a' }]);
+    testMatch.same(got, [{ job: 'a' }]);
   });
 
-  it('[10.2.3] request waits for the answer with its id on leyyo.{channel}.reply', async () => {
+  test('[10.2.3] request waits for the answer with its id on leyyo.{channel}.reply', async () => {
     const broker = await openMemory();
     // The other side: answers each request on its reply topic, with its id.
     await broker.$leyyo.subscribe(
@@ -229,40 +230,41 @@ describe('[10.2] brokerHookTransport', () => {
       transport.request<{ jobs: string[] }>('scheduler.jobs', { prefix: 'a-' }),
       transport.request<{ jobs: string[] }>('scheduler.jobs', { prefix: 'b-' }),
     ]);
-    expect(one).toEqual({ jobs: ['a-job'] });
-    expect(two).toEqual({ jobs: ['b-job'] });
+    testMatch.same(one, { jobs: ['a-job'] });
+    testMatch.same(two, { jobs: ['b-job'] });
     const request = broker.native.get('leyyo.scheduler.jobs')?.[0];
-    expect(request?.headers[HOOK_REPLY_TO_HEADER]).toBe('leyyo.scheduler.jobs.reply');
-    expect([...broker.native.keys()]).toContain('leyyo.scheduler.jobs.reply');
+    assert.equal(request?.headers[HOOK_REPLY_TO_HEADER], 'leyyo.scheduler.jobs.reply');
+    assert.ok([...broker.native.keys()].includes('leyyo.scheduler.jobs.reply'));
   });
 
-  it('[10.2.4] request fails with HookRequestTimeoutError when nobody answers', async () => {
+  test('[10.2.4] request fails with HookRequestTimeoutError when nobody answers', async () => {
     const broker = await openMemory();
     const transport = brokerHookTransport(broker, { timeoutMs: 20 });
     const error = await transport.request('scheduler.state', { job: 'a' }).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HookRequestTimeoutError);
-    expect((error as HookRequestTimeoutError).params).toMatchObject({
+    assert.ok(error instanceof HookRequestTimeoutError);
+    testMatch.like(error.params, {
       channel: 'scheduler.state',
       timeoutMs: 20,
     });
   });
 
-  it('[10.2.5] checks the timeout', async () => {
+  test('[10.2.5] checks the timeout', async () => {
     const broker = await openMemory();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         Promise.resolve(brokerHookTransport(broker, { timeoutMs: 0 })),
       ),
-    ).toBe('leyyo.broker.invalid-options');
+      'leyyo.broker.invalid-options',
+    );
   });
 
-  it('[10.2.6] a request on a closed broker fails at once and leaves no timer', async () => {
+  test('[10.2.6] a request on a closed broker fails at once and leaves no timer', async () => {
     const broker = BrokerMemory.create().configure({}).attach();
     const transport: HookTransport = brokerHookTransport(broker, { timeoutMs: 20 });
-    await expect(transport.request('scheduler.state')).rejects.toThrow();
+    await assert.rejects(transport.request('scheduler.state'));
   });
 
-  it('[10.2.7] shared: two instances of a service share one group, one takes each message', async () => {
+  test('[10.2.7] shared: two instances of a service share one group, one takes each message', async () => {
     const broker = await openMemory();
     const got: string[] = [];
     for (const instance of ['pod-a', 'pod-b']) {
@@ -280,10 +282,13 @@ describe('[10.2] brokerHookTransport', () => {
     await sender.send('scheduler.trigger-job', { job: 'a' });
     await sender.send('scheduler.trigger-job', { job: 'b' });
     await broker.drain();
-    expect(got.map((g) => g.split(':')[1])).toEqual(['a', 'b']);
+    testMatch.same(
+      got.map((g) => g.split(':')[1]),
+      ['a', 'b'],
+    );
   });
 
-  it('[10.2.8] broadcast: every instance of a service takes every message', async () => {
+  test('[10.2.8] broadcast: every instance of a service takes every message', async () => {
     const broker = await openMemory();
     const got: string[] = [];
     const stops: (() => Promise<void>)[] = [];
@@ -303,20 +308,20 @@ describe('[10.2] brokerHookTransport', () => {
     const sender = brokerHookTransport(broker);
     await sender.send('scheduler.pause-job', { job: 'a' });
     await broker.drain();
-    expect(got.sort()).toEqual(['pod-a:a', 'pod-b:a']);
+    testMatch.same(got.sort(), ['pod-a:a', 'pod-b:a']);
     await stops[0]?.();
     await sender.send('scheduler.pause-job', { job: 'b' });
     await broker.drain();
-    expect(got.sort()).toEqual(['pod-a:a', 'pod-b:a', 'pod-b:b']);
+    testMatch.same(got.sort(), ['pod-a:a', 'pod-b:a', 'pod-b:b']);
   });
 
-  it('[10.2.9] brokerHookReplier answers a request with an ok HookReply', async () => {
+  test('[10.2.9] brokerHookReplier answers a request with an ok HookReply', async () => {
     const broker = await openMemory();
     await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', (q) =>
       Promise.resolve({ jobs: [(q as { prefix: string }).prefix + 'job'] }),
     );
     const transport = brokerHookTransport(broker, { instance: 'pod-a' });
-    expect(await transport.request('scheduler.jobs', { prefix: 'a-' })).toEqual({
+    testMatch.same(await transport.request('scheduler.jobs', { prefix: 'a-' }), {
       jobs: ['a-job'],
     });
     // The answer of the request, among the probes the transport sent first (`_probe`).
@@ -324,10 +329,10 @@ describe('[10.2] brokerHookTransport', () => {
     const reply = broker.native
       .get('leyyo.scheduler.jobs.reply')
       ?.find((m) => m.headers[HOOK_REQUEST_ID_HEADER] === id);
-    expect(JSON.parse(reply?.value ?? '')).toEqual({ isOk: true, data: { jobs: ['a-job'] } });
+    testMatch.same(JSON.parse(reply?.value ?? ''), { isOk: true, data: { jobs: ['a-job'] } });
   });
 
-  it('[10.2.10] a refusal of a registered class rejects with that class', async () => {
+  test('[10.2.10] a refusal of a registered class rejects with that class', async () => {
     const broker = await openMemory();
     await brokerHookReplier(broker, { group: 'scheduler-server' }).answer(
       'scheduler.pause-job',
@@ -337,11 +342,11 @@ describe('[10.2] brokerHookTransport', () => {
     const error = await transport
       .request('scheduler.pause-job', { job: 'a' })
       .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(ConflictError);
-    expect((error as ConflictError).params).toMatchObject({ job: 'a' });
+    assert.ok(error instanceof ConflictError);
+    testMatch.like(error.params, { job: 'a' });
   });
 
-  it('[10.2.11] a refusal of an unknown name rejects with a BaseError carrying the name', async () => {
+  test('[10.2.11] a refusal of an unknown name rejects with a BaseError carrying the name', async () => {
     const broker = await openMemory();
     // The other side is not Leyyo's and refuses with a class this process does not know.
     await broker.$leyyo.subscribe(
@@ -363,11 +368,11 @@ describe('[10.2] brokerHookTransport', () => {
     const error = await transport
       .request('scheduler.pause-job', { job: 'a' })
       .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(BaseError);
-    expect((error as BaseError).name).toBe('JobFrozenError');
+    assert.ok(error instanceof BaseError);
+    assert.equal(error.name, 'JobFrozenError');
   });
 
-  it('[10.2.12] an answer that is not a HookReply rejects with HookReplyInvalidError', async () => {
+  test('[10.2.12] an answer that is not a HookReply rejects with HookReplyInvalidError', async () => {
     const broker = await openMemory();
     await broker.$leyyo.subscribe(
       {
@@ -383,23 +388,23 @@ describe('[10.2] brokerHookTransport', () => {
     );
     const transport = brokerHookTransport(broker);
     const error = await transport.request('scheduler.jobs').catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HookReplyInvalidError);
-    expect((error as HookReplyInvalidError).params).toMatchObject({ channel: 'scheduler.jobs' });
+    assert.ok(error instanceof HookReplyInvalidError);
+    testMatch.like(error.params, { channel: 'scheduler.jobs' });
   });
 
-  it('[10.2.13] a foreign error of the replier goes as an InternalServerError', async () => {
+  test('[10.2.13] a foreign error of the replier goes as an InternalServerError', async () => {
     const broker = await openMemory();
     await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', () =>
       Promise.reject(new TypeError('secret detail')),
     );
     const transport = brokerHookTransport(broker);
     const error = await transport.request('scheduler.jobs').catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(InternalServerError);
+    assert.ok(error instanceof InternalServerError);
     const reply = broker.native.get('leyyo.scheduler.jobs.reply')?.[0]?.value ?? '';
-    expect(reply).not.toContain('secret detail');
+    assert.ok(!reply.includes('secret detail'));
   });
 
-  it('[10.2.14] the replier drops a message without a request id', async () => {
+  test('[10.2.14] the replier drops a message without a request id', async () => {
     const broker = await openMemory();
     let calls = 0;
     await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', () => {
@@ -408,13 +413,13 @@ describe('[10.2] brokerHookTransport', () => {
     });
     await brokerHookTransport(broker).send('scheduler.jobs', { job: 'a' });
     await broker.drain();
-    expect(calls).toBe(0);
-    expect(broker.native.get('leyyo.scheduler.jobs.reply')).toBeUndefined();
+    assert.equal(calls, 0);
+    assert.equal(broker.native.get('leyyo.scheduler.jobs.reply'), undefined);
   });
 
-  it('[10.2.15] an instance that is not kebab-case is refused', async () => {
+  test('[10.2.15] an instance that is not kebab-case is refused', async () => {
     const broker = await openMemory();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         brokerHookTransport(broker, { instance: 'Pod_A' }).consume(
           'sql.opened',
@@ -422,17 +427,19 @@ describe('[10.2] brokerHookTransport', () => {
           { mode: 'broadcast' },
         ),
       ),
-    ).toBe('leyyo.broker.invalid-instance');
+      'leyyo.broker.invalid-instance',
+    );
   });
 });
 
 describe('[10.3] leyyo. topics', () => {
-  it('[10.3.1] an application cannot publish to, subscribe to or create a leyyo. topic', async () => {
+  test('[10.3.1] an application cannot publish to, subscribe to or create a leyyo. topic', async () => {
     const broker = await openMemory();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() => broker.publish('leyyo.sql.opened', { data: {} })),
-    ).toBe('leyyo.broker.invalid-topic');
-    expect(
+      'leyyo.broker.invalid-topic',
+    );
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         broker.subscribe({
           topics: 'leyyo.sql.opened',
@@ -440,26 +447,29 @@ describe('[10.3] leyyo. topics', () => {
           handler: () => Promise.resolve(),
         }),
       ),
-    ).toBe('leyyo.broker.invalid-topic');
-    expect(await testTool.rejectionCodeOf(() => broker.ensureTopics(['leyyo.sql.opened']))).toBe(
+      'leyyo.broker.invalid-topic',
+    );
+    assert.equal(
+      await testTool.rejectionCodeOf(() => broker.ensureTopics(['leyyo.sql.opened'])),
       'leyyo.broker.invalid-topic',
     );
   });
 
-  it('[10.3.2] a group service that is not kebab-case is refused', async () => {
+  test('[10.3.2] a group service that is not kebab-case is refused', async () => {
     const broker = await openMemory();
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         brokerHookTransport(broker, { group: 'Billing' }).consume('sql.opened', () =>
           Promise.resolve(),
         ),
       ),
-    ).toBe('leyyo.broker.invalid-group');
+      'leyyo.broker.invalid-group',
+    );
   });
 });
 
 describe('[10.4] endpoints', () => {
-  it('[10.4.1] a consumer is declared at subscribe and observed at its first message; a producer at its first publish', async () => {
+  test('[10.4.1] a consumer is declared at subscribe and observed at its first message; a producer at its first publish', async () => {
     const declared: object[] = [];
     const observed: object[] = [];
     const hook: BrokerHook = {
@@ -478,25 +488,25 @@ describe('[10.4] endpoints', () => {
     await broker.publish('orders.order-created', { data: { id: 2 } });
     await broker.drain();
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({
+    testMatch.like(declared, [
+      {
         area: 'broker',
         tech: 'memory',
         source: 'endpoints',
         role: 'reader',
         target: 'orders.order-created',
-        group: expect.stringMatching(/\.invoice-generator$/) as unknown,
+        group: testMatch.text(/\.invoice-generator$/),
         mode: 'shared',
         reason: 'bills every order',
         kind: 'declared',
-      }),
+      },
     ]);
-    expect(observed.map((e) => (e as { role: string }).role).sort()).toEqual(['reader', 'writer']);
+    testMatch.same(observed.map((e) => (e as { role: string }).role).sort(), ['reader', 'writer']);
     await subscription.stop();
     await broker.close();
   });
 
-  it('[10.4.2] a topic given by its policy: readers outside it are refused, the endpoints carry it', async () => {
+  test('[10.4.2] a topic given by its policy: readers outside it are refused, the endpoints carry it', async () => {
     const declared: object[] = [];
     brokers.hook({ endpointDeclared: (e) => void declared.push(e) });
     const self = systemInfo.serviceName ?? 'unknown';
@@ -507,17 +517,19 @@ describe('[10.4] endpoints', () => {
     };
     const mine: MessagingPolicy = { target: 'orders.order-paid', owner: self, category: 'order' };
     const broker = await openMemory('policies');
-    expect(
+    assert.equal(
       await testTool.rejectionCodeOf(() =>
         broker.subscribe({ topics: closed, purpose: 'billing', handler: () => Promise.resolve() }),
       ),
-    ).toBe('leyyo.core.messaging.not-allowed');
-    expect(
+      'leyyo.core.messaging.not-allowed',
+    );
+    assert.equal(
       await testTool.rejectionCodeOf(() => {
         broker.declare(closed);
         return Promise.resolve();
       }),
-    ).toBe('leyyo.core.messaging.not-allowed');
+      'leyyo.core.messaging.not-allowed',
+    );
     broker.declare(mine);
     const subscription = await broker.subscribe({
       topics: [mine],
@@ -527,16 +539,16 @@ describe('[10.4] endpoints', () => {
     await broker.publish(closed, { data: { id: 1 } });
     await broker.drain();
     await testTool.settle();
-    expect(declared).toEqual([
-      expect.objectContaining({ role: 'writer', target: 'orders.order-paid', policy: mine }),
-      expect.objectContaining({ role: 'reader', target: 'orders.order-paid', policy: mine }),
+    testMatch.like(declared, [
+      { role: 'writer', target: 'orders.order-paid', policy: mine },
+      { role: 'reader', target: 'orders.order-paid', policy: mine },
     ]);
     await subscription.stop();
     await broker.close();
     messagingHookTool.$testReset();
   });
 
-  it('[10.4.4] a command of the hub pauses a reader and a resume starts it again', async () => {
+  test('[10.4.4] a command of the hub pauses a reader and a resume starts it again', async () => {
     const changes: string[] = [];
     brokers.hook({
       endpointPaused: (e) => void changes.push(`paused ${e.target} ${e.change?.reason ?? ''}`),
@@ -561,9 +573,9 @@ describe('[10.4] endpoints', () => {
     await broker.publish('orders.order-created', { data: { id: 2 } });
     await broker.drain();
     await testTool.settle();
-    expect(got).not.toContain(1);
-    expect(got).toContain(2);
-    expect(changes).toEqual([
+    assert.ok(!got.includes(1));
+    assert.ok(got.includes(2));
+    testMatch.same(changes, [
       'paused orders.order-created downstream is down',
       'paused orders.order-paid downstream is down',
       'resumed orders.order-created',

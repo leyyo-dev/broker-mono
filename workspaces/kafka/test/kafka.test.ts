@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { testTool } from '@leyyo/core/testing';
+import { describe, test } from 'vitest';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
@@ -40,7 +40,7 @@ describe.skipIf(brokers === undefined)(
     );
 
     describe('[2.4] kafka call fields', () => {
-      it('[2.4.1] a received message has its partition and offset in the context', async () => {
+      test('[2.4.1] a received message has its partition and offset in the context', async () => {
         const prefix = `f${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerKafka.create(prefix)
@@ -63,7 +63,7 @@ describe.skipIf(brokers === undefined)(
           while (seen.length === 0 && Date.now() < end) {
             await testTool.settle(50);
           }
-          expect(seen).toEqual([{ partition: 0, offset: '0' }]);
+          testMatch.same(seen, [{ partition: 0, offset: '0' }]);
         } finally {
           await sub.stop();
           const admin = broker.native.admin();
@@ -80,7 +80,7 @@ describe.skipIf(brokers === undefined)(
     });
 
     describe('[2.5] endpoints', () => {
-      it('[2.5.1] the partitions of the instance go up after the rebalance', async () => {
+      test('[2.5.1] the partitions of the instance go up after the rebalance', async () => {
         const prefix = `a${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const assigned: unknown[] = [];
@@ -99,7 +99,7 @@ describe.skipIf(brokers === undefined)(
           while (assigned.length === 0 && Date.now() < end) {
             await testTool.settle(100);
           }
-          expect(assigned.at(-1)).toEqual({ partitions: [0, 1] });
+          testMatch.same(assigned.at(-1), { partitions: [0, 1] });
         } finally {
           await sub.stop();
           const admin = broker.native.admin();

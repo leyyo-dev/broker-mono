@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config, connections, tasks } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
@@ -29,7 +30,7 @@ afterEach(async () => {
 
 describe('[7.1] health checks', () => {
   // Last: its listener and producer stay in the registry, bound to the broker `events`.
-  it('[7.1.3] an optional broker that cannot open lets the start go on, fails fast, comes back and subscribes its listeners', async () => {
+  test('[7.1.3] an optional broker that cannot open lets the start go on, fails fast, comes back and subscribes its listeners', async () => {
     vi.useFakeTimers();
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
@@ -52,30 +53,31 @@ describe('[7.1] health checks', () => {
     events.failOpen = new BrokerUnavailableError({ broker: 'events', op: 'connect' });
     const host = new BrokerHost();
     await host.connect();
-    expect(listeners.list()).toHaveLength(0);
-    expect((await health.check()).components['broker-events']).toMatchObject({
+    assert.equal(listeners.list().length, 0);
+    testMatch.like((await health.check()).components['broker-events'], {
       status: 'DOWN',
       critical: false,
       required: false,
       usedBy: [AuditProducer.name, AuditListener.name],
     });
-    await expect(events.publish('audits.entry-written', { data: 1 })).rejects.toBeInstanceOf(
+    await assert.rejects(
+      events.publish('audits.entry-written', { data: 1 }),
       BrokerUnavailableError,
     );
     events.failOpen = undefined;
     await vi.advanceTimersByTimeAsync(1000);
-    expect(connections.find('broker', 'events')?.isUp).toBe(true);
-    expect(listeners.list()).toHaveLength(1);
+    assert.equal(connections.find('broker', 'events')?.isUp, true);
+    assert.equal(listeners.list().length, 1);
     await events.publish('audits.entry-written', { data: 2 });
     await events.drain();
-    expect(got).toEqual([2]);
+    testMatch.same(got, [2]);
     await host.close();
   });
 });
 
 describe('[7.2] tasks of leyyo run', () => {
   // After [7.1.3]: its listener and producer stay in the registry, bound to the broker `events`.
-  it('[7.2.1] a task run opens the broker and declares the producers but subscribes no listener', async () => {
+  test('[7.2.1] a task run opens the broker and declares the producers but subscribes no listener', async () => {
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Listener({ broker: 'events', purpose: 'report' })
@@ -86,19 +88,19 @@ describe('[7.2] tasks of leyyo run', () => {
         return Promise.resolve();
       }
     }
-    expect(ReportListener.name).toBe('ReportListener');
+    assert.equal(ReportListener.name, 'ReportListener');
     const events = BrokerMemory.create('events').configure({}).attach();
     const declare = vi.spyOn(events, 'declare');
     tasks.$testRequest('broker.replay');
     try {
       const host = new BrokerHost();
       await host.connect();
-      expect(events.isConnected).toBe(true);
-      expect(declare).toHaveBeenCalledWith('audits.entry-written');
-      expect(listeners.list()).toHaveLength(0);
+      assert.equal(events.isConnected, true);
+      testMatch.same(declare.mock.calls, testMatch.someOf([['audits.entry-written']]));
+      assert.equal(listeners.list().length, 0);
       await events.publish('reports.report-made', { data: 1 });
       await events.drain();
-      expect(got).toEqual([]);
+      testMatch.same(got, []);
       await host.close();
     } finally {
       tasks.$testReset();

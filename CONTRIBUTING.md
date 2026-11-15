@@ -67,6 +67,10 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
 ## Tests
 
 - Vitest; tests live in each package's `test/` folder as `*.test.ts`, with hierarchical ids.
+- `describe`/`test` are imported from `vitest` (never `it`); assertions use `node:assert`
+  (`import { strict as assert } from 'node:assert'`), and `testMatch` of `@leyyo/core/testing`
+  where it has no form (`same`, `like`, `error`, `anyOf`, `text`, `someOf`). Never Vitest's
+  `expect`; ESLint asks for `test` and for an assertion in every test.
 - Every driver runs the shared suite of `@leyyo/broker/testing` (`brokerSuite`) against a real
   server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
   them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.

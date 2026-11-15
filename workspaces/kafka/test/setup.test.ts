@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import {
   asl,
   config,
@@ -9,7 +10,7 @@ import {
   Sealed,
   stereotypes,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import {
   BROKER_KAFKA_CONFIG,
@@ -24,61 +25,62 @@ afterEach(() => {
 });
 
 describe('[3.1] setup without a cluster', () => {
-  it('[3.1.1] the client does not exist before connecting', () => {
+  test('[3.1.1] the client does not exist before connecting', () => {
     const broker = BrokerKafka.create('early')
       .configure({ brokers: ['localhost:1'] })
       .attach();
-    expect(broker.isConnected).toBe(false);
-    expect(() => broker.native).toThrow(
-      expect.objectContaining({ code: 'leyyo.broker.not-open' }) as DeveloperError,
-    );
+    assert.equal(broker.isConnected, false);
+    assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  it('[3.1.2] connecting without the brokers of the config fails on the config', async () => {
+  test('[3.1.2] connecting without the brokers of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const broker = BrokerKafka.create('none').configure(BROKER_KAFKA_CONFIG).attach();
-    await expect(broker.connect()).rejects.toBeInstanceOf(ConfigLoadError);
+    await assert.rejects(broker.connect(), ConfigLoadError);
   });
 
-  it('[3.1.3] an empty list of brokers is a developer error', async () => {
+  test('[3.1.3] an empty list of brokers is a developer error', async () => {
     const broker = BrokerKafka.create('empty').configure({ brokers: [] }).attach();
-    await expect(broker.connect()).rejects.toMatchObject({
-      code: 'leyyo.broker.kafka.missing-brokers',
-    });
+    await assert.rejects(
+      broker.connect(),
+      testMatch.error({
+        code: 'leyyo.broker.kafka.missing-brokers',
+      }),
+    );
   });
 });
 
 describe('[3.2] stereotype', () => {
-  it('[3.2.1] an attached Kafka broker is a `broker:kafka`', () => {
+  test('[3.2.1] an attached Kafka broker is a `broker:kafka`', () => {
     const broker = BrokerKafka.create('typed')
       .configure({ brokers: ['localhost:1'] })
       .attach();
-    expect(stereotypes.of(broker)?.kind).toBe('broker');
-    expect(stereotypes.of(broker)?.sub).toBe('kafka');
+    assert.equal(stereotypes.of(broker)?.kind, 'broker');
+    assert.equal(stereotypes.of(broker)?.sub, 'kafka');
   });
 });
 
 describe('[3.3] call fields', () => {
-  it('[3.3.1] kafkaCall holds the partition and the offset of an event', async () => {
+  test('[3.3.1] kafkaCall holds the partition and the offset of an event', async () => {
     await asl.$test({ kind: 'event' }, () => {
       kafkaCall.setAll({ partition: 2, offset: '40' });
-      expect([kafkaCall.partition, kafkaCall.offset]).toEqual([2, '40']);
+      testMatch.same([kafkaCall.partition, kafkaCall.offset], [2, '40']);
       return Promise.resolve();
     });
   });
 
-  it('[3.3.2] kafkaCall is only for event contexts', async () => {
+  test('[3.3.2] kafkaCall is only for event contexts', async () => {
     await asl.$test({ kind: 'http' }, () => {
-      expect(() => {
+      assert.throws(() => {
         kafkaCall.setAll({ partition: 0, offset: '0' });
-      }).toThrow(DeveloperError);
+      }, DeveloperError);
       return Promise.resolve();
     });
   });
 });
 
 describe('[3.4] config', () => {
-  it('[3.4.1] the main broker reads BROKER_KAFKA_*, another name its own keys', () => {
+  test('[3.4.1] the main broker reads BROKER_KAFKA_*, another name its own keys', () => {
     process.env['BROKER_KAFKA_BROKERS'] = 'a:1;b:2';
     process.env['BROKER_KAFKA_EVENTS_BROKERS'] = 'c:3';
     process.env['BROKER_KAFKA_EVENTS_PARTITIONS'] = '1';
@@ -86,8 +88,8 @@ describe('[3.4] config', () => {
       const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
       const events = BrokerKafka.create('events').configure(BROKER_KAFKA_CONFIG).attach();
       config.load({ sources: [envSource()] });
-      expect(main.$leyyo.options().brokers).toEqual(['a:1', 'b:2']);
-      expect(events.$leyyo.options()).toMatchObject({ brokers: ['c:3'], partitions: 1 });
+      testMatch.same(main.$leyyo.options().brokers, ['a:1', 'b:2']);
+      testMatch.like(events.$leyyo.options(), { brokers: ['c:3'], partitions: 1 });
     } finally {
       delete process.env['BROKER_KAFKA_BROKERS'];
       delete process.env['BROKER_KAFKA_EVENTS_BROKERS'];
@@ -95,14 +97,15 @@ describe('[3.4] config', () => {
     }
   });
 
-  it('[3.4.2] the retries of the config are checked when they are read', () => {
+  test('[3.4.2] the retries of the config are checked when they are read', () => {
     process.env['BROKER_KAFKA_BROKERS'] = 'a:1';
     process.env['BROKER_KAFKA_RETRIES'] = '-1';
     try {
       const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
       config.load({ sources: [envSource()] });
-      expect(() => main.$leyyo.options()).toThrow(
-        expect.objectContaining({ code: 'leyyo.broker.invalid-options' }) as DeveloperError,
+      assert.throws(
+        () => main.$leyyo.options(),
+        testMatch.error({ code: 'leyyo.broker.invalid-options' }),
       );
     } finally {
       delete process.env['BROKER_KAFKA_BROKERS'];
@@ -112,12 +115,12 @@ describe('[3.4] config', () => {
 });
 
 describe('[3.5] sealed fields', () => {
-  it('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+  test('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerKafkaConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    expect(sealed).toEqual(['brokers', 'clientId', 'ssl']);
+    testMatch.same(sealed, ['brokers', 'clientId', 'ssl']);
   });
 });
 
@@ -146,22 +149,23 @@ describe('[3.6] tries that outlast the poll interval', () => {
     return settings;
   };
 
-  it('[3.6.1] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
+  test('[3.6.1] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
     const broker = BrokerKafka.create('evicted')
       .configure({ brokers: ['localhost:1'], retries: 100, handlerTimeoutMs: 3_600_000 })
       .attach();
     const settings = fakeKafka(broker);
-    await expect(
+    await assert.rejects(
       broker.subscribe({
         topics: 'orders.order-created',
         purpose: 'billing',
         handler: () => Promise.resolve(),
       }),
-    ).rejects.toMatchObject({ code: 'leyyo.broker.kafka.handling-too-long' });
-    expect(settings).toHaveLength(0);
+      testMatch.error({ code: 'leyyo.broker.kafka.handling-too-long' }),
+    );
+    assert.equal(settings.length, 0);
   });
 
-  it('[3.6.2] the poll interval of a consumer outlasts its tries; the defaults keep the library one', async () => {
+  test('[3.6.2] the poll interval of a consumer outlasts its tries; the defaults keep the library one', async () => {
     const broker = BrokerKafka.create('patient')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -181,8 +185,8 @@ describe('[3.6] tries that outlast the poll interval', () => {
       handlerTimeoutMs: 600_000,
       handler: () => Promise.resolve(),
     });
-    expect(settings[0]?.kafkaJS['rebalanceTimeout']).toBeUndefined();
-    expect(settings[1]?.kafkaJS['rebalanceTimeout']).toBe(6 * 630_000 + 31_000 + 30_000);
+    assert.equal(settings[0]?.kafkaJS['rebalanceTimeout'], undefined);
+    assert.equal(settings[1]?.kafkaJS['rebalanceTimeout'], 6 * 630_000 + 31_000 + 30_000);
     await plain.stop();
     await slow.stop();
   });

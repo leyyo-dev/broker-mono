@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import {
   asl,
   CALL_REQUEST,
@@ -105,7 +107,7 @@ afterEach(async () => {
 });
 
 describe('[5.1] listener', () => {
-  it('[5.1.1] handles a message with its input, message and correlation id', async () => {
+  test('[5.1.1] handles a message with its input, message and correlation id', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await asl.run(
@@ -115,51 +117,51 @@ describe('[5.1] listener', () => {
       { correlationId: 'c-1' },
     );
     await broker.drain();
-    expect(got).toHaveLength(1);
-    expect(got[0]?.data).toBeInstanceOf(OrderCreated);
-    expect(got[0]?.message.key).toBe('o-1');
-    expect(got[0]?.correlationId).toBe('c-1');
+    assert.equal(got.length, 1);
+    assert.ok(got[0]?.data instanceof OrderCreated);
+    assert.equal(got[0].message.key, 'o-1');
+    assert.equal(got[0].correlationId, 'c-1');
   });
 
-  it('[5.1.2] one group per class, the purpose from the options or the class name', async () => {
+  test('[5.1.2] one group per class, the purpose from the options or the class name', async () => {
     await openMemory();
     await listeners.mount({ listeners: [OrderListener, AuditTrailListener] });
     const service = systemInfo.serviceName ?? 'service';
-    expect(listeners.list().map((s) => s.group)).toEqual([
-      `${service}.billing`,
-      `${service}.audit-trail`,
-    ]);
+    testMatch.same(
+      listeners.list().map((s) => s.group),
+      [`${service}.billing`, `${service}.audit-trail`],
+    );
   });
 
-  it('[5.1.3] a failing method is tried again, then its message goes to the dead letters', async () => {
+  test('[5.1.3] a failing method is tried again, then its message goes to the dead letters', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-failed', { data: {} });
     await broker.drain();
-    expect(failures).toBe(2);
-    expect(broker.native.get('orders.order-failed.dlq')).toHaveLength(1);
+    assert.equal(failures, 2);
+    assert.equal(broker.native.get('orders.order-failed.dlq')?.length, 1);
   });
 
-  it('[5.1.4] data that does not pass its input goes to the dead letters without retries', async () => {
+  test('[5.1.4] data that does not pass its input goes to the dead letters without retries', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-created', { data: { orderId: 'o-3', amount: 'many' } });
     await broker.drain();
-    expect(got).toHaveLength(0);
+    assert.equal(got.length, 0);
     const [dead] = broker.native.get('orders.order-created.dlq') ?? [];
-    expect(dead?.headers['dlq-attempts']).toBe('1');
+    assert.equal(dead?.headers['dlq-attempts'], '1');
   });
 
-  it('[5.1.5] a listener class is a `listener` and is injectable', () => {
-    expect(stereotypes.of(OrderListener)?.kind).toBe('listener');
-    expect(container.get(OrderListener)).toBeInstanceOf(OrderListener);
+  test('[5.1.5] a listener class is a `listener` and is injectable', () => {
+    assert.equal(stereotypes.of(OrderListener)?.kind, 'listener');
+    assert.ok(container.get(OrderListener) instanceof OrderListener);
   });
 
-  it('[5.1.6] a missing broker stops the mount', async () => {
-    await expect(listeners.mount({ listeners: [OrderListener] })).rejects.toThrow(DeveloperError);
+  test('[5.1.6] a missing broker stops the mount', async () => {
+    await assert.rejects(listeners.mount({ listeners: [OrderListener] }), DeveloperError);
   });
 
-  it('[5.1.7] runs in the event context with its call fields, the message only in ctx', async () => {
+  test('[5.1.7] runs in the event context with its call fields, the message only in ctx', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await asl.run('test', () => broker.publish('orders.order-shipped', { data: {} }), {
@@ -167,14 +169,14 @@ describe('[5.1] listener', () => {
     });
     await broker.drain();
     const [group] = listeners.list().map((i) => i.group);
-    expect(calls).toEqual([
+    testMatch.same(calls, [
       {
         system: 'memory',
         destination: 'orders.order-shipped',
         group,
         messageId: 'orders.order-shipped:0',
         attempt: 1,
-        handler: expect.stringContaining('ShipmentListener.shipped') as unknown,
+        handler: testMatch.text('ShipmentListener.shipped'),
         inContext: false,
         inHandler: 'orders.order-shipped',
         correlationId: 'c-7',
@@ -182,7 +184,7 @@ describe('[5.1] listener', () => {
     ]);
   });
 
-  it('[5.1.8] the headers of a message are the request of its caller, names in lower case', async () => {
+  test('[5.1.8] the headers of a message are the request of its caller, names in lower case', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await broker.publish('orders.order-shipped', {
@@ -190,45 +192,46 @@ describe('[5.1] listener', () => {
       headers: { Authorization: 'Bearer t-1' },
     });
     await broker.drain();
-    expect(calls[0]?.['authorization']).toBe('Bearer t-1');
+    assert.equal(calls[0]?.['authorization'], 'Bearer t-1');
   });
 });
 
 describe('[5.2] producer', () => {
-  it('[5.2.1] publishes its data with the version, key and headers', async () => {
+  test('[5.2.1] publishes its data with the version, key and headers', async () => {
     const broker = await openMemory();
     await broker.ensureTopics(['orders.order-created']);
     await container
       .get(OrderProducer)
       .created({ orderId: 'o-2', amount: 2 }, { key: 'o-2', headers: { tenant: 't-1' } });
     const [sent] = broker.native.get('orders.order-created') ?? [];
-    expect(JSON.parse(sent?.value ?? '')).toEqual({ orderId: 'o-2', amount: 2 });
-    expect(sent?.key).toBe('o-2');
-    expect(sent?.headers['data-version']).toBe('2');
-    expect(sent?.headers['tenant']).toBe('t-1');
+    testMatch.same(JSON.parse(sent?.value ?? ''), { orderId: 'o-2', amount: 2 });
+    assert.equal(sent?.key, 'o-2');
+    assert.equal(sent.headers['data-version'], '2');
+    assert.equal(sent.headers['tenant'], 't-1');
   });
 
-  it('[5.2.2] data that does not pass its input is not sent', async () => {
+  test('[5.2.2] data that does not pass its input is not sent', async () => {
     const broker = await openMemory();
-    await expect(
+    await assert.rejects(
       container
         .get(OrderProducer)
         .created({ orderId: 'o-4', amount: 'many' } as unknown as OrderCreated),
-    ).rejects.toThrow(ValidationError);
-    expect(broker.native.get('orders.order-created')).toBeUndefined();
+      ValidationError,
+    );
+    assert.equal(broker.native.get('orders.order-created'), undefined);
   });
 
-  it('[5.2.3] a producer class is a `producer`', () => {
-    expect(stereotypes.of(OrderProducer)?.kind).toBe('producer');
+  test('[5.2.3] a producer class is a `producer`', () => {
+    assert.equal(stereotypes.of(OrderProducer)?.kind, 'producer');
   });
 
-  it('[5.2.4] a @Publish method outside a producer throws', () => {
-    expect(() => published()).toThrow(DeveloperError);
+  test('[5.2.4] a @Publish method outside a producer throws', () => {
+    assert.throws(() => published(), DeveloperError);
   });
 });
 
 describe('[5.3] propagation', () => {
-  it('[5.3.1] the propagated context fields reach the listener, in the baggage header', async () => {
+  test('[5.3.1] the propagated context fields reach the listener, in the baggage header', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
       tenantId: { type: 'text', propagate: true },
     });
@@ -249,12 +252,12 @@ describe('[5.3] propagation', () => {
       await broker.publish('tenants.tenant-seen', { data: 1 });
     });
     await broker.drain();
-    expect(seen).toEqual(['t-9']);
+    testMatch.same(seen, ['t-9']);
     const [sent] = broker.native.get('tenants.tenant-seen') ?? [];
-    expect(sent?.headers['baggage']).toBe('test.broker.Tenant.tenantId=%22t-9%22');
+    assert.equal(sent?.headers['baggage'], 'test.broker.Tenant.tenantId=%22t-9%22');
   });
 
-  it('[5.3.2] a broker that does not trust baggage (the default) leaves its fields out', async () => {
+  test('[5.3.2] a broker that does not trust baggage (the default) leaves its fields out', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.UntrustedTenant', {
       tenantId: { type: 'text', propagate: true },
     });
@@ -275,7 +278,7 @@ describe('[5.3] propagation', () => {
     });
     await broker.drain();
     const [sent] = broker.native.get('tenants.tenant-forged') ?? [];
-    expect(sent?.headers['baggage']).toBe('test.broker.UntrustedTenant.tenantId=%22t-9%22');
-    expect(seen).toEqual([undefined]);
+    assert.equal(sent?.headers['baggage'], 'test.broker.UntrustedTenant.tenantId=%22t-9%22');
+    testMatch.same(seen, [undefined]);
   });
 });

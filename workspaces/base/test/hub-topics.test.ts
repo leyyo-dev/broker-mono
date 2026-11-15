@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config, hub, testResets } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokerHubTopics } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
@@ -12,7 +13,7 @@ afterAll(async () => {
 });
 
 describe('[12.1] domain topics of the hub', () => {
-  it('[12.1.1] the needs of the hub are one broadcast consumer of the pod', async () => {
+  test('[12.1.1] the needs of the hub are one broadcast consumer of the pod', async () => {
     config.load({ sources: [source] });
     const broker = BrokerMemory.create('topics').configure({}).attach();
     await broker.connect();
@@ -22,17 +23,17 @@ describe('[12.1] domain topics of the hub', () => {
       heard.push(`${String(key)}:${JSON.stringify(data)}`);
     });
     await hub.start();
-    expect(hub.topics).toEqual(['com.acme.brand.pair-changed']);
+    testMatch.same(hub.topics, ['com.acme.brand.pair-changed']);
     await broker.publish('com.acme.brand.pair-changed', { key: 'b1', data: { id: 'b1' } });
     await vi.waitFor(() => {
-      expect(heard).toEqual(['b1:{"id":"b1"}']);
+      testMatch.same(heard, ['b1:{"id":"b1"}']);
     });
     await hub.stop();
-    expect(hub.topics).toEqual([]);
+    testMatch.same(hub.topics, []);
     await broker.close();
   });
 
-  it('[12.1.2] a shared need is one consumer of the service; its failure comes again', async () => {
+  test('[12.1.2] a shared need is one consumer of the service; its failure comes again', async () => {
     const broker = BrokerMemory.create('shared-topics')
       .configure({ retries: 1, retryDelayMs: 1 })
       .attach();
@@ -54,7 +55,7 @@ describe('[12.1] domain topics of the hub', () => {
     await hub.start();
     await broker.publish('com.acme.brand.portion-changed', { data: { id: 'b1' } });
     await vi.waitFor(() => {
-      expect(tries).toBe(2);
+      assert.equal(tries, 2);
     });
     await hub.stop();
     await broker.close();

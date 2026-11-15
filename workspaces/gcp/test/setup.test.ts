@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_GCP_CONFIG, BrokerGcp, BrokerGcpConfig } from '@leyyo/broker-gcp';
 
@@ -11,44 +12,43 @@ afterEach(() => {
 });
 
 describe('[3.1] setup without Google Cloud', () => {
-  it('[3.1.1] the client does not exist before connecting', () => {
+  test('[3.1.1] the client does not exist before connecting', () => {
     const broker = BrokerGcp.create('early').configure({}).attach();
-    expect(broker.isConnected).toBe(false);
-    expect(() => broker.native).toThrow(
-      expect.objectContaining({ code: 'leyyo.broker.not-open' }) as DeveloperError,
-    );
+    assert.equal(broker.isConnected, false);
+    assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  it('[3.1.2] each setup method is called once', () => {
+  test('[3.1.2] each setup method is called once', () => {
     const setup = BrokerGcp.create('twice').configure({ projectId: 'acme' });
-    expect(() => setup.configure({ projectId: 'other' })).toThrow(DeveloperError);
+    assert.throws(() => setup.configure({ projectId: 'other' }), DeveloperError);
   });
 });
 
 describe('[3.2] names', () => {
-  it('[3.2.1] a subscription is named after its group and topic', () => {
-    expect(BrokerGcp.subscriptionOf('orders-service.billing', 'orders.order-created')).toBe(
+  test('[3.2.1] a subscription is named after its group and topic', () => {
+    assert.equal(
+      BrokerGcp.subscriptionOf('orders-service.billing', 'orders.order-created'),
       'orders-service.billing--orders.order-created',
     );
   });
 
-  it('[3.2.2] a long subscription name ends with a hash and stays within 255', () => {
+  test('[3.2.2] a long subscription name ends with a hash and stays within 255', () => {
     const name = BrokerGcp.subscriptionOf(`svc.${'p'.repeat(200)}`, `a.${'b'.repeat(100)}`);
-    expect(name).toHaveLength(255);
-    expect(name).toMatch(/-[0-9a-f]{8}$/);
+    assert.equal(name.length, 255);
+    assert.match(name, /-[0-9a-f]{8}$/);
   });
 });
 
 describe('[3.3] stereotype', () => {
-  it('[3.3.1] an attached Pub/Sub broker is a `broker:gcp-pubsub`', () => {
+  test('[3.3.1] an attached Pub/Sub broker is a `broker:gcp-pubsub`', () => {
     const broker = BrokerGcp.create('typed').configure({}).attach();
-    expect(stereotypes.of(broker)?.kind).toBe('broker');
-    expect(stereotypes.of(broker)?.sub).toBe('gcp-pubsub');
+    assert.equal(stereotypes.of(broker)?.kind, 'broker');
+    assert.equal(stereotypes.of(broker)?.sub, 'gcp-pubsub');
   });
 });
 
 describe('[3.4] config', () => {
-  it('[3.4.1] the client variables are aliases of BROKER_GCP_*', () => {
+  test('[3.4.1] the client variables are aliases of BROKER_GCP_*', () => {
     // The key itself would win over its alias.
     vi.stubEnv('BROKER_GCP_EMULATOR_HOST', undefined);
     vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'from-alias');
@@ -56,7 +56,7 @@ describe('[3.4] config', () => {
     vi.stubEnv('BROKER_GCP_PROJECT_ID', 'acme');
     const main = BrokerGcp.create().configure(BROKER_GCP_CONFIG).attach();
     config.load({ sources: [envSource()] });
-    expect(main.$leyyo.options()).toMatchObject({
+    testMatch.like(main.$leyyo.options(), {
       projectId: 'acme',
       emulatorHost: 'localhost:1',
     });
@@ -64,7 +64,7 @@ describe('[3.4] config', () => {
 });
 
 describe('[3.5] stopping', () => {
-  it('[3.5.1] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
+  test('[3.5.1] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
     const broker = BrokerGcp.create('stopping').configure({ projectId: 'local' }).attach();
     const events = new Map<string, (value: unknown) => void>();
     const acks: string[] = [];
@@ -81,7 +81,7 @@ describe('[3.5] stopping', () => {
           return;
         }
         await vi.waitFor(() => {
-          expect(isHandled).toBe(true);
+          assert.equal(isHandled, true);
         });
       },
     };
@@ -118,18 +118,18 @@ describe('[3.5] stopping', () => {
     } finally {
       inner._client = undefined;
     }
-    expect(closeOptions?.behavior).toBe('WAIT');
-    expect(acks).toEqual(['ack']);
+    assert.equal(closeOptions?.behavior, 'WAIT');
+    testMatch.same(acks, ['ack']);
   });
 });
 
 describe('[3.6] sealed fields', () => {
-  it('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerGcpConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    expect(sealed).toEqual(['emulatorHost', 'ordering', 'projectId']);
+    testMatch.same(sealed, ['emulatorHost', 'ordering', 'projectId']);
   });
 });
 
@@ -159,7 +159,7 @@ describe('[3.7] a subscription that closes', () => {
     };
   };
 
-  it('[3.7.1] a subscription the server ended (deleted, expired, denied) is created and opened again', async () => {
+  test('[3.7.1] a subscription the server ended (deleted, expired, denied) is created and opened again', async () => {
     vi.useFakeTimers();
     const broker = BrokerGcp.create('reopening').configure({ projectId: 'local' }).attach();
     const fake = fakeSubscription();
@@ -183,22 +183,22 @@ describe('[3.7] a subscription that closes', () => {
         isBroadcast: true,
         onMessage: () => Promise.resolve(),
       });
-      expect(created).toHaveLength(1);
+      assert.equal(created.length, 1);
       // The stream ended with NOT_FOUND: the library reports it, then closes the subscription.
       fake.events.get('error')?.(Object.assign(new Error('NOT_FOUND'), { code: 5 }));
       fake.events.get('close')?.();
-      expect(fake.counts.open).toBe(0);
+      assert.equal(fake.counts.open, 0);
       await vi.advanceTimersByTimeAsync(1000);
-      expect(created).toHaveLength(2);
-      expect(created[1]?.name).toBe('billing.invoices.pod-1--orders.order-created');
-      expect(created[1]?.settings.expirationPolicy).toBeDefined();
-      expect(fake.counts.open).toBe(1);
+      assert.equal(created.length, 2);
+      assert.equal(created[1]?.name, 'billing.invoices.pod-1--orders.order-created');
+      assert.notEqual(created[1].settings.expirationPolicy, undefined);
+      assert.equal(fake.counts.open, 1);
       // Closed again before a message came: the wait grows (2 s).
       fake.events.get('close')?.();
       await vi.advanceTimersByTimeAsync(1000);
-      expect(fake.counts.open).toBe(1);
+      assert.equal(fake.counts.open, 1);
       await vi.advanceTimersByTimeAsync(1000);
-      expect(fake.counts.open).toBe(2);
+      assert.equal(fake.counts.open, 2);
       await consumer.stop();
     } finally {
       inner._client = undefined;
@@ -206,7 +206,7 @@ describe('[3.7] a subscription that closes', () => {
     }
   });
 
-  it('[3.7.2] the close of a stop opens nothing again', async () => {
+  test('[3.7.2] the close of a stop opens nothing again', async () => {
     vi.useFakeTimers();
     const broker = BrokerGcp.create('stopped').configure({ projectId: 'local' }).attach();
     const fake = fakeSubscription();
@@ -232,9 +232,9 @@ describe('[3.7] a subscription that closes', () => {
       });
       await consumer.stop();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(fake.counts.close).toBe(1);
-      expect(fake.counts.open).toBe(0);
-      expect(creates).toBe(1);
+      assert.equal(fake.counts.close, 1);
+      assert.equal(fake.counts.open, 0);
+      assert.equal(creates, 1);
     } finally {
       inner._client = undefined;
       vi.useRealTimers();

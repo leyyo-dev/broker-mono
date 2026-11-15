@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BrokerSetup,
   brokerHookReplier,
@@ -88,7 +89,7 @@ afterEach(() => {
 });
 
 describe('[14.1] pause, resume and close while a consumer starts', () => {
-  it('[14.1.1] a pause while a resume starts the consumer leaves the reader stopped', async () => {
+  test('[14.1.1] a pause while a resume starts the consumer leaves the reader stopped', async () => {
     const broker = GatedMemory.createGated('race-pause').configure({}).attach();
     await broker.connect();
     const got: number[] = [];
@@ -109,12 +110,12 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     await Promise.all([resumed, paused]);
     await broker.publish('orders.order-raced', { data: 1 });
     await broker.drain();
-    expect(broker.running).toBe(0);
-    expect(got).toEqual([]);
+    assert.equal(broker.running, 0);
+    testMatch.same(got, []);
     await broker.close();
   });
 
-  it('[14.1.2] a close while subscribe starts the consumer stops it', async () => {
+  test('[14.1.2] a close while subscribe starts the consumer stops it', async () => {
     const broker = GatedMemory.createGated('race-close').configure({}).attach();
     await broker.connect();
     broker.hold();
@@ -127,10 +128,10 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     const closed = broker.close();
     broker.release();
     await Promise.allSettled([subscribed, closed]);
-    expect(broker.running).toBe(0);
+    assert.equal(broker.running, 0);
   });
 
-  it('[14.1.3] a resume that cannot start keeps the reader paused, and a later resume starts it', async () => {
+  test('[14.1.3] a resume that cannot start keeps the reader paused, and a later resume starts it', async () => {
     const broker = GatedMemory.createGated('race-fail').configure({}).attach();
     await broker.connect();
     await broker.subscribe({
@@ -155,15 +156,15 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     // Topics known already are not created again; forget them so the start creates them.
     (broker as unknown as { _brokerTopics: Set<string> })._brokerTopics.clear();
     await broker.$leyyo.resumeReaders({ target: 'orders.order-raced' });
-    expect(broker.running).toBe(0);
+    assert.equal(broker.running, 0);
     await broker.$leyyo.resumeReaders({ target: 'orders.order-raced' });
-    expect(broker.running).toBe(1);
+    assert.equal(broker.running, 1);
     await broker.close();
   });
 });
 
 describe('[14.2] handler timeout, limits and data versions', () => {
-  it('[14.2.1] a handler that takes longer than handlerTimeoutMs fails and goes to the dead letters', async () => {
+  test('[14.2.1] a handler that takes longer than handlerTimeoutMs fails and goes to the dead letters', async () => {
     const broker = BrokerMemory.create('slow')
       .configure({ retries: 0, handlerTimeoutMs: 30 })
       .attach();
@@ -182,37 +183,39 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.publish('orders.order-slow', { data: 1 });
     await broker.drain();
     const dead = broker.native.get('orders.order-slow.dlq') ?? [];
-    expect(dead).toHaveLength(1);
-    expect(dead[0]?.headers['dlq-error']).toBe('HandlerTimeoutError');
+    assert.equal(dead.length, 1);
+    assert.equal(dead[0]?.headers['dlq-error'], 'HandlerTimeoutError');
     await broker.close();
   });
 
-  it('[14.2.2] retries, waits and the timeout out of their limits are refused', async () => {
+  test('[14.2.2] retries, waits and the timeout out of their limits are refused', async () => {
     for (const options of [
       { retries: 101 },
       { retryDelayMs: 300_001 },
       { retryMaxDelayMs: 3_600_000 },
       { handlerTimeoutMs: 0 },
     ]) {
-      expect(() => BrokerMemory.create('limits').configure(options).attach()).toThrow(
+      assert.throws(
+        () => BrokerMemory.create('limits').configure(options).attach(),
         DeveloperError,
       );
       brokers.$testReset();
     }
     const broker = BrokerMemory.create('limits').configure({}).attach();
     await broker.connect();
-    await expect(
+    await assert.rejects(
       broker.subscribe({
         topics: 'orders.order-limited',
         purpose: 'billing',
         retries: 1000,
         handler: () => Promise.resolve(),
       }),
-    ).rejects.toThrow(DeveloperError);
+      DeveloperError,
+    );
     await broker.close();
   });
 
-  it('[14.2.3] a stop ends the wait between two tries; the message is not dead-lettered', async () => {
+  test('[14.2.3] a stop ends the wait between two tries; the message is not dead-lettered', async () => {
     const broker = GatedMemory.createGated('stopping').configure({}).attach();
     await broker.connect();
     let tries = 0;
@@ -230,13 +233,13 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await testTool.settle(10);
     const startedAt = performance.now();
     await subscription.stop();
-    expect(performance.now() - startedAt).toBeLessThan(1000);
-    expect(tries).toBe(1);
-    expect(broker.native.get('orders.order-stopped.dlq')).toEqual([]);
+    assert.ok(performance.now() - startedAt < 1000);
+    assert.equal(tries, 1);
+    testMatch.same(broker.native.get('orders.order-stopped.dlq'), []);
     await broker.close();
   });
 
-  it('[14.2.4] a message with an invalid data-version is dropped; a missing one is 1', async () => {
+  test('[14.2.4] a message with an invalid data-version is dropped; a missing one is 1', async () => {
     const broker = GatedMemory.createGated('versions').configure({ retries: 0 }).attach();
     await broker.connect();
     const got: BrokerMessage[] = [];
@@ -257,20 +260,24 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     );
     await broker.sendRaw('orders.order-versioned', [{ value: '"none"', headers: {} }]);
     await broker.drain();
-    expect(got.map((m) => [m.data, m.dataVersion])).toEqual([
-      ['2', 2],
-      ['none', 1],
-    ]);
-    expect(broker.native.get('orders.order-versioned.dlq')).toEqual([]);
-    await expect(
+    testMatch.same(
+      got.map((m) => [m.data, m.dataVersion]),
+      [
+        ['2', 2],
+        ['none', 1],
+      ],
+    );
+    testMatch.same(broker.native.get('orders.order-versioned.dlq'), []);
+    await assert.rejects(
       broker.publish('orders.order-versioned', { data: 1, dataVersion: 0 }),
-    ).rejects.toThrow(DeveloperError);
+      DeveloperError,
+    );
     await broker.close();
   });
 });
 
 describe('[14.3] hook requests', () => {
-  it('[14.3.1] the answers of a new transport are read from the newest, never the past ones', async () => {
+  test('[14.3.1] the answers of a new transport are read from the newest, never the past ones', async () => {
     const broker = GatedMemory.createGated('replies').configure({}).attach();
     await broker.connect();
     const stop = await brokerHookReplier(broker).answer('test.ping', (data) =>
@@ -282,14 +289,14 @@ describe('[14.3] hook requests', () => {
       headers: { 'request-id': 'gone' },
     });
     const transport = brokerHookTransport(broker, { instance: 'pod-1' });
-    expect(await transport.request('test.ping', { n: 1 })).toEqual({ n: 1 });
+    testMatch.same(await transport.request('test.ping', { n: 1 }), { n: 1 });
     const replies = broker.started.find((o) => o.topics.includes('leyyo.test.ping.reply'));
-    expect(replies?.fromBeginning).toBe(false);
+    assert.equal(replies?.fromBeginning, false);
     await stop();
     await broker.close();
   });
 
-  it('[14.3.2] a request waits until its answers are read, also when a new group starts late', async () => {
+  test('[14.3.2] a request waits until its answers are read, also when a new group starts late', async () => {
     const broker = GatedMemory.createGated('late-replies').configure({}).attach();
     broker.replyBlindMs = 300;
     await broker.connect();
@@ -297,7 +304,7 @@ describe('[14.3] hook requests', () => {
       Promise.resolve(data),
     );
     const transport = brokerHookTransport(broker, { instance: 'pod-2', timeoutMs: 3000 });
-    expect(await transport.request('test.late', { n: 2 })).toEqual({ n: 2 });
+    testMatch.same(await transport.request('test.late', { n: 2 }), { n: 2 });
     await stop();
     await broker.close();
   });
@@ -309,7 +316,7 @@ describe('[14.4] timed-out handlers', () => {
     logger.$testReset();
   });
 
-  it('[14.4.1] a handler that ignores its signal is never tried again next to itself', async () => {
+  test('[14.4.1] a handler that ignores its signal is never tried again next to itself', async () => {
     vi.useFakeTimers();
     const lines = logger.$testCapture();
     const broker = BrokerMemory.create('overrun')
@@ -339,20 +346,21 @@ describe('[14.4] timed-out handlers', () => {
     });
     await broker.publish('orders.order-stuck', { data: 1 });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(tries).toBe(1);
-    expect(most).toBe(1);
-    expect(signals[0]?.aborted).toBe(true);
-    expect(signals[0]?.reason).toBeInstanceOf(HandlerTimeoutError);
+    assert.equal(tries, 1);
+    assert.equal(most, 1);
+    assert.equal(signals[0]?.aborted, true);
+    assert.ok(signals[0].reason instanceof HandlerTimeoutError);
     // Not dead-lettered: it failed back to the driver, whose redelivery decides.
-    expect(broker.native.get('orders.order-stuck.dlq')).toEqual([]);
-    expect(
+    testMatch.same(broker.native.get('orders.order-stuck.dlq'), []);
+    assert.equal(
       lines.some((l) => l.message.startsWith('a timed-out handler did not end within its grace')),
-    ).toBe(true);
+      true,
+    );
     finish();
     await broker.close();
   });
 
-  it('[14.4.2] a handler that honours its signal ends within the grace and is tried again', async () => {
+  test('[14.4.2] a handler that honours its signal ends within the grace and is tried again', async () => {
     vi.useFakeTimers();
     const broker = BrokerMemory.create('honoured')
       .configure({ retries: 1, retryDelayMs: 0, handlerTimeoutMs: 1000 })
@@ -381,17 +389,18 @@ describe('[14.4] timed-out handlers', () => {
     });
     await broker.publish('orders.order-honoured', { data: 1 });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(tries).toBe(2);
-    expect(most).toBe(1);
+    assert.equal(tries, 2);
+    assert.equal(most, 1);
     const dead = broker.native.get('orders.order-honoured.dlq') ?? [];
-    expect(dead).toHaveLength(1);
-    expect(dead[0]?.headers['dlq-error']).toBe('HandlerTimeoutError');
+    assert.equal(dead.length, 1);
+    assert.equal(dead[0]?.headers['dlq-error'], 'HandlerTimeoutError');
     await broker.close();
   });
 
-  it('[14.4.3] a handlerGraceMs out of its limits is refused', () => {
+  test('[14.4.3] a handlerGraceMs out of its limits is refused', () => {
     for (const handlerGraceMs of [-1, 600_001, 1.5]) {
-      expect(() => BrokerMemory.create('grace').configure({ handlerGraceMs }).attach()).toThrow(
+      assert.throws(
+        () => BrokerMemory.create('grace').configure({ handlerGraceMs }).attach(),
         DeveloperError,
       );
       brokers.$testReset();
@@ -400,7 +409,7 @@ describe('[14.4] timed-out handlers', () => {
 });
 
 describe('[14.5] writers of many topics', () => {
-  it('[14.5.1] the producer markers of topics are bounded; publishing to many topics never grows them without end', async () => {
+  test('[14.5.1] the producer markers of topics are bounded; publishing to many topics never grows them without end', async () => {
     const broker = BrokerMemory.create('many-topics').configure({}).attach();
     await broker.connect();
     for (let index = 0; index < 1_010; index++) {
@@ -408,6 +417,6 @@ describe('[14.5] writers of many topics', () => {
     }
     // Read only: the marker map is private state of the base.
     const writers = (broker as unknown as { _brokerWriters: Map<string, unknown> })._brokerWriters;
-    expect(writers.size).toBeLessThanOrEqual(1_000);
+    assert.ok(writers.size <= 1_000);
   });
 });
