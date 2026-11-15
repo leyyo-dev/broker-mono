@@ -3,6 +3,7 @@ import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -101,6 +102,12 @@ const log = logger.named('leyyo.broker.nats');
 const QUOTA_CODES = new Set([10023, 10026, 10027, 10028, 10047]);
 /** The `err_code` of JetStream for a message over the stream's `max_msg_size` (10054). */
 const TOO_LARGE_CODE = 10054;
+/** The names of the client's errors for refused credentials or a subject the user may not use. */
+const AUTH_NAMES = new Set([
+  'AuthorizationError',
+  'PermissionViolationError',
+  'UserAuthenticationExpiredError',
+]);
 /** The text of JetStream when a stream that discards new messages is full. */
 const FULL_TEXT = /maximum (messages|bytes|messages per subject) exceeded/i;
 
@@ -255,19 +262,24 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
           connections.find('broker', this.name)?.report();
           log.info('the connection is open again', { broker: this.name });
         } catch (e) {
-          log.warn('the connection could not open again; trying later', {
+          log.warn('the connection could not open again; trying later', e, {
             broker: this.name,
-            cause: e,
           });
         }
       }
     })();
   }
 
+  /** The health check's question: a PING to the server, answered with a PONG (`flush`). */
+  protected override async pingServer(): Promise<void> {
+    await this._ready().client.flush();
+  }
+
   /**
    * Timeouts of the client are `BrokerTimeoutError`; a message over the server's `max_payload` or
    * the stream's `max_msg_size` `BrokerMessageTooLargeError`; a full stream or a used-up limit of
-   * JetStream `BrokerQuotaError`. The rest is `BrokerUnavailableError`.
+   * JetStream `BrokerQuotaError`; refused credentials and a subject the user may not use
+   * `BrokerAuthenticationError`. The rest is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (!(e instanceof Error)) {
@@ -275,6 +287,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     }
     if (e.name === 'TimeoutError') {
       return BrokerTimeoutError;
+    }
+    if (AUTH_NAMES.has(e.name)) {
+      return BrokerAuthenticationError;
     }
     if (e.name === 'InvalidArgumentError' && e.message.includes('max_payload')) {
       return BrokerMessageTooLargeError;
@@ -463,10 +478,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
         }
         return run;
       } catch (e) {
-        log.warn('a consumer could not start again; trying later', {
+        log.warn('a consumer could not start again; trying later', e, {
           topic,
           group: options.group,
-          cause: e,
         });
       }
     }
@@ -586,8 +600,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
         },
       });
       message.ack();
-    } catch (e) {
-      log.error('a message comes again', e, { topic, group: options.group });
+    } catch {
+      // The base logged why (`onMessage`); the error is not logged twice.
+      log.debug('a message comes again', { topic, group: options.group });
       message.nak();
     } finally {
       clearInterval(working);

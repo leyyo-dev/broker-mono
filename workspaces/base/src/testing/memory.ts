@@ -1,3 +1,4 @@
+import { DeveloperError } from '@leyyo/core';
 import {
   BrokerBase,
   BrokerSetup,
@@ -79,7 +80,14 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
   protected send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const list = this._topics.get(topic);
     if (list === undefined) {
-      return Promise.reject(new Error(`unknown topic ${topic}`));
+      return Promise.reject(
+        new DeveloperError('leyyo.broker.memory.unknown-topic', 'The topic was never created', {
+          broker: this.name,
+          topic,
+          hint: 'The base creates a topic before its first publish; a driver that sends to a topic it never created skipped createTopics.',
+          fix: 'Publish through BrokerBase.publish, or call ensureTopics([topic]) before a send of your own.',
+        }),
+      );
     }
     list.push(...messages);
     for (const group of this._groups.values()) {

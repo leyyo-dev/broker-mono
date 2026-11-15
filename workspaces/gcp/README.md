@@ -70,7 +70,8 @@ BrokerGcp.named('events').configure({ projectId: 'acme', concurrency: 10 });
   subscription again when it is missing (a broadcast one with its expiry) and opens it again, with
   a wait that grows from 1 s to 30 s while it keeps closing; the broker is up again once it opened.
 - `concurrency` (1 by default) is how many messages a consumer takes at once; they are handled one
-  after the other. The library extends the deadline of a message while its handler runs.
+  after the other. The library extends the deadline of a message while its handler runs:
+  60 minutes at least, longer when the tries of one message may take longer.
 - The headers travel as attributes, the key as `message-key`; the Pub/Sub message id is
   `messaging.messageId`. `emulatorHost` points the client at the emulator.
 - `RESOURCE_EXHAUSTED` (a quota, the publisher's flow limit) is `BrokerQuotaError` (429),

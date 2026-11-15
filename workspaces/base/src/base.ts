@@ -22,24 +22,31 @@ import {
   type HookSet,
   type SourceSettings,
 } from '@leyyo/core';
+import { retryTool } from '@leyyo/util-retry';
 import { createHash } from 'node:crypto';
+import type { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
-import type { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
+import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import { brokerMetrics } from './metrics.ts';
+import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
 
 /** The error classes a driver maps an error of its library to (`BrokerBase.errorClassOf`). */
 export type BrokerErrorClass =
   | typeof BrokerUnavailableError
   | typeof BrokerQuotaError
   | typeof BrokerTimeoutError
-  | typeof BrokerMessageTooLargeError;
+  | typeof BrokerMessageTooLargeError
+  | typeof BrokerAuthenticationError;
 
-/** The options every broker driver's options extend: how consumers retry. */
+/**
+ * The options every broker driver's options extend: how consumers retry, how long a call may take
+ * and how many topics the broker keeps clients and markers for.
+ */
 export interface BrokerOptions {
   /** How many times a failed message is tried again before it goes to the dead letters; 3 by default. */
   readonly retries?: number | undefined;
@@ -63,9 +70,27 @@ export interface BrokerOptions {
   readonly handlerTimeoutMs?: number | undefined;
   /**
    * How long the base waits, after a try timed out and its signal was aborted, for the handler to
-   * end, in milliseconds (0 to 600000); 5 % of the handler's timeout by default, at least 1000.
+   * end, in milliseconds (0 to 600000); 5 % of the handler's timeout by default, at least 1000
+   * (the same rule in every messaging area of Leyyo).
    */
   readonly handlerGraceMs?: number | undefined;
+  /**
+   * The longest one call of the broker may take, in milliseconds (0 to 3600000): connecting, a
+   * publish with the creation of its topic, starting a consumer, a dead letter's publish, a replay's
+   * move, a health check (`dsr.10.3`). 120000 by default: a ceiling that only ends a call that
+   * would wait forever, never a slow one; `0` turns it off. A call past it fails with
+   * `BrokerTimeoutError` (504), which never marks the connection down; what it still makes later
+   * (a consumer that started) is stopped. The library's own timeouts (`.native(...)`) still apply
+   * within it.
+   */
+  readonly callTimeoutMs?: number | undefined;
+  /**
+   * The most topics the broker keeps something for (1 to 1000000): the topics it created, the
+   * markers of the topics it wrote to, and per driver the clients of a topic (a publisher of Pub/Sub,
+   * a sender of Service Bus, an ARN of SNS). 1000 by default; past it the least recently used is
+   * dropped (its client closed) with a warning, and made again on its next use (`prd.6.1`).
+   */
+  readonly maxTopics?: number | undefined;
   /**
    * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
    * marked `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can publish
@@ -140,6 +165,8 @@ const LIMITED_OPTIONS = {
   retryMaxDelayMs: [0, 300_000],
   handlerTimeoutMs: [1, 3_600_000],
   handlerGraceMs: [0, 600_000],
+  callTimeoutMs: [0, 3_600_000],
+  maxTopics: [1, 1_000_000],
 } as const;
 
 /** A message to publish. */
@@ -237,7 +264,10 @@ export interface WireConsumerOptions {
   readonly fromBeginning: boolean;
   /** One group per instance (`isBroadcast`); a driver may drop its queue when the instance goes. */
   readonly isBroadcast: boolean;
-  /** Handles one message; a rejection means it was not handled and must come again. */
+  /**
+   * Handles one message; a rejection means it was not handled and must come again. The base has
+   * logged why before it rejects (`log.5.3`), so a driver logs the rejection without the error.
+   */
   readonly onMessage: (topic: string, message: WireMessage) => Promise<void>;
   /**
    * Tells what the driver assigned to this instance for a topic, when it changed: the Kafka
@@ -288,11 +318,14 @@ export const BROKER_KEY_HEADER = 'message-key';
 /** The end of a dead letter topic's name: `<topic>.dlq` (`nam.9.4`). */
 export const BROKER_DLQ_SUFFIX = '.dlq';
 
-/** The longest wait of `retryDelayOf`. */
-const MAX_RETRY_DELAY_MS = 30_000;
+/** The waits of `retryDelayOf`: 1 s doubled up to 30 s, spread by ±20 %. */
+const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0.2 } as const;
 
-/** The most producer markers a broker keeps, one per topic it published to (`_writerOf`). */
-const MAX_WRITER_MARKERS = 1_000;
+/** The longest a call of the broker takes without `callTimeoutMs`. */
+const CALL_TIMEOUT_MS = 120_000;
+
+/** The most topics a broker keeps something for without `maxTopics`. */
+const MAX_TOPICS = 1000;
 
 /** Headers the broker writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
@@ -317,9 +350,9 @@ interface RetryPolicy {
 }
 
 /**
- * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s. The
- * defaults (4 tries of 60 s, 3 s of grace each, 7 s of waits) stay within Kafka's poll interval of
- * 300 s (`maxHandlingMsOf`).
+ * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s, as
+ * in every messaging area of Leyyo. The defaults (4 tries of 60 s, 3 s of grace each, 7 s of waits)
+ * stay within Kafka's poll interval of 300 s (`maxHandlingMsOf`); 10 % would not.
  */
 const graceOf = (timeoutMs: number): number => Math.max(1000, Math.ceil(timeoutMs / 20));
 
@@ -327,6 +360,8 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const DLQ = BROKER_DLQ_SUFFIX;
+/** A segment of a topic name that is a version (`v1`, `v2`), which topics never carry (`nam.9.2`). */
+const VERSION_SEGMENT = /^v[0-9]+$/;
 /** How long a replay waits for the next dead letter before it ends. */
 const REPLAY_IDLE_MS = 5000;
 /** The longest wait of `subscribe` for the assignment (`SubscribeOptions.waitsForAssignment`). */
@@ -338,21 +373,8 @@ const LEYYO_TOPIC = 'leyyo.';
 
 const log = logger.named('leyyo.broker');
 
-/** Waits `ms`, or less when `signal` aborts meanwhile. */
-const wait = (ms: number, signal: AbortSignal): Promise<void> =>
-  new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const done = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done, { once: true });
-  });
+/** What `bounded` races a call with. */
+const LATE = Symbol('late');
 
 /**
  * A named connection to a message broker. Drivers extend it and implement the protected methods;
@@ -393,15 +415,24 @@ export abstract class BrokerBase<
   private readonly _libraryGiven: unknown;
   private _resolved: O | undefined;
   private _leyyo: BrokerBaseLeyyo<O> | undefined;
-  private readonly _brokerTopics = new Set<string>();
+  /** The topics known to exist, so they are created once (`_ensure`). */
+  private readonly _brokerTopics: BrokerTopicCache<true>;
   /** The running consumers, with what aborts the waits between the tries of their messages. */
   private readonly _brokerConsumers = new Map<WireConsumer, AbortController>();
   /** Grows with every close: a consumer that started across a close stops at once. */
   private _brokerEpoch = 0;
   private readonly _brokerReaders = new Set<BrokerReader>();
   private _brokerOpenedAt: number | undefined;
-  private readonly _brokerWriters = new Map<string, () => void>();
+  /** The markers of the topics the broker wrote to (`_writerOf`). */
+  private readonly _brokerWriters: BrokerTopicCache<() => void>;
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
+  /**
+   * The topics with a version segment warned about once (`_checkTopic`); at most `MAX_TOPICS`, the
+   * later ones are not warned about.
+   */
+  private readonly _brokerVersioned = new Set<string>();
+  /** The open under way, shared by the callers of `connect` meanwhile. */
+  private _brokerOpening: Promise<void> | undefined;
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -424,6 +455,8 @@ export abstract class BrokerBase<
     }
     this.tech = tech;
     this.name = given;
+    this._brokerTopics = this.topicCache('created topics');
+    this._brokerWriters = this.topicCache('writer markers');
     this._sourceSettings = settings;
     this._libraryGiven = library;
     if ('options' in settings) {
@@ -517,14 +550,85 @@ export abstract class BrokerBase<
     }
   }
 
-  /** Waits `ms`, or less when `signal` aborts meanwhile; never rejects. */
+  /** Waits `ms`, or less when `signal` aborts meanwhile; never rejects (`retryTool.wait`). */
   protected wait(ms: number, signal: AbortSignal): Promise<void> {
-    return wait(ms, signal);
+    return retryTool.wait(ms, signal);
   }
 
-  /** The wait after the `failures`-th failure in a row: 1 s, doubled every time, up to 30 s. */
+  /**
+   * The wait after the `failures`-th failure in a row of a reconnect or a restart: 1 s, doubled
+   * every time up to 30 s, spread by ±20 % so the pods that lost the broker together do not come
+   * back together (`retryTool.delayOf` of `@leyyo/util-retry`).
+   */
   protected retryDelayOf(failures: number): number {
-    return Math.min(1000 * 2 ** Math.min(failures - 1, 5), MAX_RETRY_DELAY_MS);
+    return retryTool.delayOf(RECONNECT_RETRY, failures);
+  }
+
+  /**
+   * A cache per topic with the bound of `maxTopics` (`BrokerTopicCache`), for what a driver keeps
+   * per topic. `onEvict` releases an evicted entry (closes a sender, flushes a publisher).
+   * @param what what is cached, for the logs (`senders`).
+   */
+  protected topicCache<V>(
+    what: string,
+    onEvict?: (value: V, topic: string) => Promise<void> | void,
+  ): BrokerTopicCache<V> {
+    return new TopicCacheImpl<V>(
+      { broker: this.name, cache: what },
+      () => this.resolved().maxTopics ?? MAX_TOPICS,
+      onEvict,
+    );
+  }
+
+  /**
+   * Runs one call of the driver within `callTimeoutMs` (`dsr.10.3`). Past it the call's `signal`
+   * is aborted (for a library that takes one) and the call fails with `BrokerTimeoutError`; what it
+   * still answers later goes to `onLate` (a consumer that started is stopped there), and a late
+   * failure is dropped.
+   * @param op the name of the call, for the error.
+   * @throws {BrokerTimeoutError} When the call took longer.
+   */
+  protected async bounded<T>(
+    op: string,
+    work: (signal: AbortSignal) => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
+    const timeoutMs = this.resolved().callTimeoutMs ?? CALL_TIMEOUT_MS;
+    const controller = new AbortController();
+    const running = Promise.resolve().then(() => work(controller.signal));
+    if (timeoutMs === 0) {
+      return running;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const first = await Promise.race([
+        running.then((value) => ({ value })),
+        new Promise<typeof LATE>((resolve) => {
+          timer = setTimeout(() => {
+            resolve(LATE);
+          }, timeoutMs);
+        }),
+      ]);
+      if (first !== LATE) {
+        return first.value;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    const error = new BrokerTimeoutError({ broker: this.name, op, timeoutMs });
+    controller.abort(error);
+    running
+      .then(
+        (value) => onLate?.(value),
+        () => undefined,
+      )
+      .catch((e: unknown) => {
+        log.warn('what a timed-out call made later could not be released', e, {
+          broker: this.name,
+          op,
+        });
+      });
+    throw error;
   }
 
   /**
@@ -581,9 +685,14 @@ export abstract class BrokerBase<
     if (this.isConnected) {
       return;
     }
-    await this.open();
-    this._brokerOpenedAt = Date.now();
-    this._brokerTellOpened();
+    const epoch = this._brokerEpoch;
+    // A late open (past `callTimeoutMs`) still ends as an open broker, told to the hooks.
+    await this.bounded('connect', () => {
+      this._brokerOpening ??= this._brokerOpen(epoch).finally(() => {
+        this._brokerOpening = undefined;
+      });
+      return this._brokerOpening;
+    });
   }
 
   /**
@@ -621,14 +730,25 @@ export abstract class BrokerBase<
   }
 
   /**
-   * The health check of the broker: whether its connection is open. It asks the server nothing,
-   * so a broker that went away counts only once the driver notices.
-   * @throws {BrokerUnavailableError} When the connection is not open.
+   * The health check of the broker (`inf.8.2`): the connection is open and the server answers one
+   * cheap question of the driver (`pingServer`: a metadata call, a round trip), within
+   * `callTimeoutMs`. A driver whose library has no such question only checks the connection.
+   * @throws {BrokerUnavailableError} When the connection is not open or the server does not answer.
+   * @throws {BrokerTimeoutError}, {BrokerQuotaError}, {BrokerAuthenticationError} as the driver
+   * maps the error of the question.
    */
-  ping(): Promise<void> {
-    return this.isConnected
-      ? Promise.resolve()
-      : Promise.reject(new BrokerUnavailableError({ broker: this.name, op: 'ping' }));
+  async ping(): Promise<void> {
+    if (!this.isConnected) {
+      throw new BrokerUnavailableError({ broker: this.name, op: 'ping' });
+    }
+    if (this.pingServer === undefined) {
+      return;
+    }
+    try {
+      await this.bounded('ping', (signal) => this.pingServer?.(signal) ?? Promise.resolve());
+    } catch (e) {
+      throw this.mapError(e, 'ping');
+    }
   }
 
   /**
@@ -718,39 +838,58 @@ export abstract class BrokerBase<
       }
       timer = setTimeout(finish, idleMs);
     };
-    const consumer = await this._run('replay', async () => {
-      await this._ensure([topic, dlq]);
-      return this.consume({
-        group: `${owner}.dlq-replay`,
-        topics: [dlq],
-        fromBeginning: true,
-        isBroadcast: false,
-        isKept: true,
-        // The wait for the next dead letter starts once the partitions are there.
-        onAssigned: () => {
-          idle();
-        },
-        onMessage: async (_topic, wire) => {
-          if (moved >= limit) {
-            // Not handled: it stays among the dead letters for the next replay.
-            throw new BrokerReplayEndedError({ broker: this.name, topic });
-          }
-          moved++;
-          idle();
-          const headers = Object.fromEntries(
-            Object.entries(this._storedHeaders(wire.headers)).filter(
-              ([name]) => !name.startsWith('dlq-'),
-            ),
-          );
-          await this.send(topic, [
-            { ...(wire.key === undefined ? {} : { key: wire.key }), value: wire.value, headers },
-          ]);
-          if (moved >= limit) {
-            finish();
-          }
-        },
-      });
-    });
+    const consumer = await this._run(
+      'replay',
+      async () => {
+        await this._ensure([topic, dlq]);
+        return this.consume({
+          group: `${owner}.dlq-replay`,
+          topics: [dlq],
+          fromBeginning: true,
+          isBroadcast: false,
+          isKept: true,
+          // The wait for the next dead letter starts once the partitions are there.
+          onAssigned: () => {
+            idle();
+          },
+          onMessage: async (_topic, wire) => {
+            if (moved >= limit) {
+              // Not handled: it stays among the dead letters for the next replay.
+              throw new BrokerReplayEndedError({ broker: this.name, topic });
+            }
+            moved++;
+            idle();
+            const headers = Object.fromEntries(
+              Object.entries(this._storedHeaders(wire.headers)).filter(
+                ([name]) => !name.startsWith('dlq-'),
+              ),
+            );
+            try {
+              await this.bounded('replay', () =>
+                this.send(topic, [
+                  {
+                    ...(wire.key === undefined ? {} : { key: wire.key }),
+                    value: wire.value,
+                    headers,
+                  },
+                ]),
+              );
+            } catch (e) {
+              moved--;
+              log.error('a dead letter could not be moved back; it stays', e, {
+                broker: this.name,
+                topic,
+              });
+              throw e;
+            }
+            if (moved >= limit) {
+              finish();
+            }
+          },
+        });
+      },
+      (late) => late.stop(),
+    );
     if (this.canAssignPartitions) {
       // A group joins before it reads: give the join its time, then wait idleMs from it.
       timer = setTimeout(finish, Math.max(idleMs, REPLAY_ASSIGN_MS));
@@ -830,6 +969,13 @@ export abstract class BrokerBase<
     return cls.from(e, { broker: this.name, op });
   }
 
+  /**
+   * Asks the server one cheap question for the health check (`ping`): a metadata call or a round
+   * trip that reads and writes no data (`inf.3.4`); `signal` aborts it past `callTimeoutMs`. A
+   * driver whose library has no such call leaves it out.
+   */
+  protected pingServer?(signal: AbortSignal): Promise<void>;
+
   /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
   protected abstract open(): Promise<void>;
   /** Sends messages to a topic that exists. */
@@ -842,6 +988,20 @@ export abstract class BrokerBase<
   protected abstract disconnect(): Promise<void>;
 
   /**
+   * Opens the driver, then tells the hooks. A broker closed meanwhile (`epoch`) is closed again:
+   * a late open must not leave a connection behind.
+   */
+  private async _brokerOpen(epoch: number): Promise<void> {
+    await this.open();
+    if (epoch !== this._brokerEpoch) {
+      await this.disconnect();
+      throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+    }
+    this._brokerOpenedAt = Date.now();
+    this._brokerTellOpened();
+  }
+
+  /**
    * Tells the hooks that the broker opened: its own when it has any, else those of
    * `brokers.hook(...)` and of every data source; `sourceHookTool` builds nothing without a hook.
    */
@@ -850,7 +1010,7 @@ export abstract class BrokerBase<
     try {
       options = this.resolved();
     } catch (e) {
-      log.warn('the opened hook of a broker could not be told', { broker: this.name, cause: e });
+      log.warn('the opened hook of a broker could not be told', e, { broker: this.name });
       return;
     }
     sourceHookTool.opened(brokerHooks, {
@@ -890,25 +1050,16 @@ export abstract class BrokerBase<
   }
 
   /**
-   * The marker of the producer side of a topic, made on its first publish. At most
-   * `MAX_WRITER_MARKERS` are kept, the least recently used dropped first: topics per tenant or per
-   * device would grow the map without end; a dropped marker is made again on the next publish.
+   * The marker of the producer side of a topic, made on its first publish. At most `maxTopics`
+   * are kept, the least recently used dropped first: topics per tenant or per device would grow
+   * the map without end; a dropped marker is made again on the next publish.
    */
   private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
     let marker = this._brokerWriters.get(topic);
     if (marker === undefined) {
       marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
-      if (this._brokerWriters.size >= MAX_WRITER_MARKERS) {
-        const oldest = this._brokerWriters.keys().next().value;
-        if (oldest !== undefined) {
-          this._brokerWriters.delete(oldest);
-        }
-      }
-    } else {
-      // Kept in the order of use, so the oldest key is the least recently used.
-      this._brokerWriters.delete(topic);
+      this._brokerWriters.set(topic, marker);
     }
-    this._brokerWriters.set(topic, marker);
     return marker;
   }
 
@@ -1023,30 +1174,35 @@ export abstract class BrokerBase<
           })
         : undefined;
     const start = (signal: AbortSignal): Promise<WireConsumer> =>
-      this._run('subscribe', async () => {
-        await this._ensure([
-          ...topics,
-          ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
-        ]);
-        return this.consume({
-          group,
-          topics,
-          fromBeginning: options.fromBeginning === true,
-          isBroadcast: options.isBroadcast === true,
-          maxHandlingMs,
-          onMessage: (topic, wire) => {
-            readers.get(topic)?.();
-            return this._handle(topic, group, wire, options.handler, retry, signal);
-          },
-          onAssigned: (topic, details) => {
-            assigned();
-            const endpoint = endpoints.get(topic);
-            if (endpoint !== undefined) {
-              messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
-            }
-          },
-        });
-      });
+      this._run(
+        'subscribe',
+        async () => {
+          await this._ensure([
+            ...topics,
+            ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
+          ]);
+          return this.consume({
+            group,
+            topics,
+            fromBeginning: options.fromBeginning === true,
+            isBroadcast: options.isBroadcast === true,
+            maxHandlingMs,
+            onMessage: (topic, wire) => {
+              readers.get(topic)?.();
+              return this._handle(topic, group, wire, options.handler, retry, signal);
+            },
+            onAssigned: (topic, details) => {
+              assigned();
+              const endpoint = endpoints.get(topic);
+              if (endpoint !== undefined) {
+                messagingHookTool.assigned(brokerHooks, { ...endpoint, details });
+              }
+            },
+          });
+        },
+        // A consumer that started after its call timed out must not keep reading.
+        (late) => late.stop(),
+      );
     if (isLeyyo) {
       const epoch = this._brokerEpoch;
       const controller = new AbortController();
@@ -1224,7 +1380,9 @@ export abstract class BrokerBase<
     const missing = topics.filter((t) => !this._brokerTopics.has(t));
     if (missing.length > 0) {
       await this.createTopics(missing);
-      missing.forEach((t) => this._brokerTopics.add(t));
+      missing.forEach((t) => {
+        this._brokerTopics.set(t, true);
+      });
     }
   }
 
@@ -1381,9 +1539,26 @@ export abstract class BrokerBase<
         }
         if (attempts <= retries) {
           // Doubled every try, up to the longest wait: a dependency that is down gets time to come back.
-          await wait(Math.min(retry.delayMs * 2 ** (attempts - 1), retry.maxDelayMs), signal);
+          await retryTool.wait(
+            retryTool.delayOf(
+              {
+                times: retries,
+                delayMs: retry.delayMs,
+                maxDelayMs: retry.maxDelayMs,
+                jitter: 'none',
+              },
+              attempts,
+            ),
+            signal,
+          );
           if (signal.aborted) {
             // The consumer stops: the message is not handled and comes again.
+            log.warn('a consumer stops between two tries; the message comes again', e, {
+              broker: this.name,
+              topic,
+              group,
+              attempt,
+            });
             throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
           }
         }
@@ -1395,18 +1570,29 @@ export abstract class BrokerBase<
     }
     log.error('a message goes to the dead letters', lastError, { topic, attempts });
     const name = lastError instanceof Error ? lastError.name : typeof lastError;
-    await this.send(topic + DLQ, [
-      {
-        ...(wire.key === undefined ? {} : { key: wire.key }),
-        value: wire.value,
-        headers: {
-          ...this._storedHeaders(wire.headers),
-          'dlq-error': name,
-          'dlq-attempts': String(attempts),
-          'dlq-topic': topic,
-        },
-      },
-    ]);
+    try {
+      await this.bounded('dead-letter', () =>
+        this.send(topic + DLQ, [
+          {
+            ...(wire.key === undefined ? {} : { key: wire.key }),
+            value: wire.value,
+            headers: {
+              ...this._storedHeaders(wire.headers),
+              'dlq-error': name,
+              'dlq-attempts': String(attempts),
+              'dlq-topic': topic,
+            },
+          },
+        ]),
+      );
+    } catch (e) {
+      log.error('a message could not go to the dead letters; it comes again', e, {
+        broker: this.name,
+        topic,
+        group,
+      });
+      throw e;
+    }
     return 'dead-letter';
   }
 
@@ -1508,6 +1694,22 @@ export abstract class BrokerBase<
         },
       );
     }
+    const version = base.split('.').find((s) => VERSION_SEGMENT.test(s));
+    if (
+      version !== undefined &&
+      !this._brokerVersioned.has(base) &&
+      this._brokerVersioned.size < MAX_TOPICS
+    ) {
+      // A warning, not an error: a topic in use today keeps working (`nam.9.2`).
+      this._brokerVersioned.add(base);
+      log.warn('a topic name carries a version; the version belongs in dataVersion', {
+        broker: this.name,
+        topic: base,
+        segment: version,
+        hint: 'Topic names never carry a version (nam.9.2): a breaking change of the payload raises dataVersion on the same topic, and consumers handle each version.',
+        fix: `Publish to the topic without "${version}" and give the version as dataVersion: publish('orders.order-created', { data, dataVersion: 2 }).`,
+      });
+    }
     if (!isLeyyoAllowed && topic.startsWith(LEYYO_TOPIC)) {
       throw new DeveloperError(
         'leyyo.broker.invalid-topic',
@@ -1564,18 +1766,23 @@ export abstract class BrokerBase<
   }
 
   /**
-   * Runs a call of the broker: an optional broker known to be down fails at once, and the result
-   * of the call tells its state (`connections` of `@leyyo/core`). An error of the library becomes
+   * Runs a call of the broker: an optional broker known to be down fails at once, the call ends
+   * within `callTimeoutMs` (`bounded`, with `onLate` for what it makes later), and the result of
+   * the call tells its state (`connections` of `@leyyo/core`). An error of the library becomes
    * the class of `errorClassOf`; only `BrokerUnavailableError` marks the connection down.
    */
-  private async _run<T>(op: string, call: () => Promise<T>): Promise<T> {
+  private async _run<T>(
+    op: string,
+    call: () => Promise<T>,
+    onLate?: (value: T) => Promise<void> | void,
+  ): Promise<T> {
     const connection = connections.find('broker', this.name);
     connection?.assertUp();
     try {
       if (!this.isConnected) {
         throw new BrokerUnavailableError({ broker: this.name, op });
       }
-      const result = await call();
+      const result = await this.bounded(op, call, onLate);
       connection?.report();
       return result;
     } catch (e) {

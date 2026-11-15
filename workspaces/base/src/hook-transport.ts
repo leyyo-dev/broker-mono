@@ -323,7 +323,8 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
   /**
    * Runs the handler for one request and publishes its reply. The reply goes to
    * `leyyo.{channel}.reply`, never to the request's `reply-to`, so a request cannot send it
-   * elsewhere. A reply that cannot be published fails the message, which the broker tries again.
+   * elsewhere. A reply that cannot be published is logged and dropped: trying the message again
+   * would run the handler again (a pause, a config change), and the requester times out anyway.
    */
   private async _reply<R>(
     channel: string,
@@ -341,15 +342,21 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
     } catch (e) {
       if (!(e instanceof BaseError)) {
         // Only an InternalServerError leaves; the cause stays in this log.
-        log.error('a hook request failed', { channel, cause: e });
+        log.error('a hook request failed', e, { channel });
       }
       reply = hookReplyTool.fail(e);
     }
-    await this._broker.$leyyo.publish(replyTopicOf(channel), {
-      key: id,
-      data: reply,
-      headers: { [HOOK_REQUEST_ID_HEADER]: id },
-    });
+    try {
+      await this._broker.$leyyo.publish(replyTopicOf(channel), {
+        key: id,
+        data: reply,
+        headers: { [HOOK_REQUEST_ID_HEADER]: id },
+      });
+    } catch (e) {
+      log.error('the reply of a hook request could not be published; it is dropped', e, {
+        channel,
+      });
+    }
   }
 }
 

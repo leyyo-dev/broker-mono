@@ -65,7 +65,9 @@ BrokerAzure.create('events')
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to
   replay.
 - `concurrency` (1 by default) is how many sessions a consumer works on at once. Message locks are
-  renewed while a handler runs.
+  renewed while a handler runs: 30 minutes at least, longer when the tries of one message
+  (`retries`, `handlerTimeoutMs`, `handlerGraceMs` and the waits) may take longer, so Service Bus
+  never hands a message to another consumer while the tries in the process go on.
 - The headers travel as application properties, the key as `message-key`; every message gets a
   `messageId`, which is `messaging.messageId`.
 - The emulator answers management calls on another port: give it as `adminConnectionString`.

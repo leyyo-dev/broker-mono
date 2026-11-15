@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -194,16 +195,17 @@ describe('[3.7] a subscription that closes', () => {
       fake.events.get('error')?.(Object.assign(new Error('NOT_FOUND'), { code: 5 }));
       fake.events.get('close')?.();
       assert.equal(fake.counts.open, 0);
-      await vi.advanceTimersByTimeAsync(1000);
+      // 1 s, spread by 20 % at most.
+      await vi.advanceTimersByTimeAsync(1200);
       assert.equal(created.length, 2);
       assert.equal(created[1]?.name, 'billing.invoices.pod-1--orders.order-created');
       assert.notEqual(created[1].settings.expirationPolicy, undefined);
       assert.equal(fake.counts.open, 1);
-      // Closed again before a message came: the wait grows (2 s).
+      // Closed again before a message came: the wait grows (2 s, spread by 20 % at most).
       fake.events.get('close')?.();
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(1500);
       assert.equal(fake.counts.open, 1);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(900);
       assert.equal(fake.counts.open, 2);
       await consumer.stop();
     } finally {
@@ -265,5 +267,93 @@ describe('[3.8] failures of Pub/Sub', () => {
     );
     assert.ok(map(failure(3, 'Invalid resource name')) instanceof BrokerUnavailableError);
     assert.ok(map(failure(14)) instanceof BrokerUnavailableError);
+  });
+});
+
+describe('[3.9] the health check and refused grants', () => {
+  test('[3.9.1] the health check asks for one topic; PERMISSION_DENIED and UNAUTHENTICATED are BrokerAuthenticationError', async () => {
+    const broker = BrokerGcp.create('pinged').configure({}).attach();
+    const inner = broker as unknown as { _client: unknown };
+    const asked: unknown[] = [];
+    inner._client = {
+      getTopics: (options: unknown) => {
+        asked.push(options);
+        return Promise.resolve([[]]);
+      },
+    };
+    try {
+      await broker.ping();
+      testMatch.same(asked, [{ pageSize: 1, autoPaginate: false }]);
+    } finally {
+      inner._client = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const code of [7, 16]) {
+      assert.ok(
+        map(Object.assign(new Error('refused'), { code })) instanceof BrokerAuthenticationError,
+        String(code),
+      );
+    }
+  });
+
+  test('[3.9.2] the publishers of the topics are bounded by maxTopics; an evicted one is flushed', async () => {
+    const broker = BrokerGcp.create('bounded').configure({ maxTopics: 2 }).attach();
+    const inner = broker as unknown as { _client: unknown; _topicOf(topic: string): unknown };
+    const flushed: string[] = [];
+    inner._client = {
+      topic: (name: string) => ({
+        name,
+        flush: () => {
+          flushed.push(name);
+          return Promise.resolve();
+        },
+      }),
+    };
+    try {
+      inner._topicOf('orders.order-created');
+      inner._topicOf('orders.order-paid');
+      inner._topicOf('orders.order-created');
+      inner._topicOf('orders.order-sent');
+      await testTool.settle(5);
+      testMatch.same(flushed, ['orders.order-paid']);
+    } finally {
+      inner._client = undefined;
+    }
+  });
+});
+
+describe('[3.10] long tries', () => {
+  test('[3.10.1] the deadline of a message is extended past every try of it; the defaults keep 60 minutes', async () => {
+    const broker = BrokerGcp.create('patient').configure({ projectId: 'local' }).attach();
+    const given: { maxExtensionTime?: { totalOf(unit: 'millisecond'): number } }[] = [];
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: () => Promise.resolve(),
+      subscription: (_name: string, options: (typeof given)[number]) => {
+        given.push(options);
+        return { on: () => undefined, close: () => Promise.resolve() };
+      },
+    };
+    try {
+      for (const maxHandlingMs of [259_000, 6 * 3_600_000]) {
+        const consumer = await inner.consume({
+          group: 'billing.invoices',
+          topics: ['orders.order-created'],
+          fromBeginning: false,
+          isBroadcast: false,
+          maxHandlingMs,
+          onMessage: () => Promise.resolve(),
+        });
+        await consumer.stop();
+      }
+      assert.equal(given[0]?.maxExtensionTime?.totalOf('millisecond'), 3_600_000);
+      assert.equal(given[1]?.maxExtensionTime?.totalOf('millisecond'), 6 * 3_600_000 + 60_000);
+    } finally {
+      inner._client = undefined;
+    }
   });
 });

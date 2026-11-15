@@ -39,4 +39,19 @@ describe('[8.1] back-off', () => {
   test('[8.1.2] the broker rejects a negative longest wait', () => {
     assert.throws(() => BrokerMemory.create('bad').configure({ retryMaxDelayMs: -1 }).attach());
   });
+
+  test('[8.1.3] the waits of a reconnect double from 1 s up to 30 s, spread by 20 % at most', () => {
+    const broker = BrokerMemory.create('reconnect').configure({}).attach();
+    const delayOf = (failures: number): number =>
+      (broker as unknown as { retryDelayOf(failures: number): number }).retryDelayOf(failures);
+    [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000].forEach((base, index) => {
+      for (let round = 0; round < 20; round++) {
+        const wait = delayOf(index + 1);
+        assert.ok(
+          wait >= base * 0.8 && wait <= base * 1.2,
+          `${String(index + 1)}: ${String(wait)}`,
+        );
+      }
+    });
+  });
 });

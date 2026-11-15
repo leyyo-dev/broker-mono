@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   config,
+  connections,
   DeveloperError,
   envSource,
   logger,
@@ -11,6 +12,7 @@ import {
   stereotypes,
 } from '@leyyo/core';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -818,5 +820,169 @@ describe('[3.12] a consumer whose loop fails', () => {
       inner._client = undefined;
     }
     testMatch.same(unhandled, []);
+  });
+});
+
+describe('[3.13] the health check, refused grants and failed receives', () => {
+  test('[3.13.1] the health check asks SNS for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
+    const broker = BrokerAws.create('pinged').configure({}).attach();
+    const inner = broker as unknown as { _client: unknown };
+    const asked: unknown[] = [];
+    inner._client = {
+      sqs: {},
+      sns: {
+        send: (command: unknown) => {
+          asked.push(command);
+          return Promise.resolve({});
+        },
+      },
+    };
+    try {
+      await broker.ping();
+      assert.equal(asked.length, 1);
+      assert.ok(asked[0] instanceof sns.ListTopicsCommand);
+    } finally {
+      inner._client = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const name of ['AccessDenied', 'AuthorizationError', 'InvalidClientTokenId']) {
+      assert.ok(
+        map(Object.assign(new Error('refused'), { name })) instanceof BrokerAuthenticationError,
+        name,
+      );
+    }
+  });
+
+  test('[3.13.2] a failed receive reports the broker down; the next receive that works reports it up', async () => {
+    connections.markOptional('broker', 'receiving');
+    const broker = BrokerAws.create('receiving').configure({}).attach();
+    await connections.open({
+      area: 'broker',
+      name: 'receiving',
+      open: () => Promise.resolve(),
+      unavailable: () => new BrokerUnavailableError({ broker: 'receiving', op: 'down' }),
+    });
+    const inner = broker as unknown as {
+      _client: unknown;
+      retryDelayOf(failures: number): number;
+      _loop(
+        url: string,
+        rebind: () => Promise<string>,
+        options: object,
+        signal: AbortSignal,
+      ): Promise<void>;
+    };
+    const states: boolean[] = [];
+    const stop = new AbortController();
+    let receives = 0;
+    inner.retryDelayOf = () => 1;
+    inner._client = {
+      sns: {},
+      sqs: {
+        send: () => {
+          receives++;
+          if (receives === 1) {
+            return Promise.reject(Object.assign(new Error('socket hang up'), { name: 'Error' }));
+          }
+          states.push(connections.find('broker', 'receiving')?.isUp ?? true);
+          if (receives === 2) {
+            return Promise.resolve({ Messages: [] });
+          }
+          states.push(connections.find('broker', 'receiving')?.isUp ?? false);
+          stop.abort();
+          return Promise.resolve({ Messages: [] });
+        },
+      },
+    };
+    try {
+      await inner._loop(
+        'https://sqs/q',
+        () => Promise.resolve('https://sqs/q'),
+        { group: 'billing.invoices', topics: ['orders.order-created'] },
+        stop.signal,
+      );
+      testMatch.same(states, [false, true, true]);
+    } finally {
+      inner._client = undefined;
+      connections.$testReset();
+    }
+  });
+});
+
+describe('[3.14] FIFO order within a batch', () => {
+  test('[3.14.1] a message that fails back holds back the later messages of its group in the batch; other groups go on', async () => {
+    const broker = BrokerAws.create('ordered').configure({}).attach();
+    const envelope = (data: string): string =>
+      JSON.stringify({
+        TopicArn: 'arn:aws:sns:us-east-1:1:orders_order-created.fifo',
+        Message: JSON.stringify(data),
+        MessageAttributes: { headers: { Value: '{}' } },
+      });
+    const batch = [
+      { ReceiptHandle: 'a1', Body: envelope('a1'), Attributes: { MessageGroupId: 'a' } },
+      { ReceiptHandle: 'b1', Body: envelope('b1'), Attributes: { MessageGroupId: 'b' } },
+      { ReceiptHandle: 'a2', Body: envelope('a2'), Attributes: { MessageGroupId: 'a' } },
+    ];
+    const released: string[] = [];
+    const deleted: string[] = [];
+    const handled: string[] = [];
+    const stop = new AbortController();
+    const inner = broker as unknown as {
+      _client: unknown;
+      _loop(
+        url: string,
+        rebind: () => Promise<string>,
+        options: object,
+        signal: AbortSignal,
+      ): Promise<void>;
+    };
+    let receives = 0;
+    inner._client = {
+      sns: {},
+      sqs: {
+        send: (command: { input: { ReceiptHandle?: string; VisibilityTimeout?: number } }) => {
+          if (command instanceof sqs.ReceiveMessageCommand) {
+            receives++;
+            if (receives > 1) {
+              stop.abort();
+              return Promise.resolve({ Messages: [] });
+            }
+            return Promise.resolve({ Messages: batch });
+          }
+          if (command instanceof sqs.DeleteMessageCommand) {
+            deleted.push(command.input.ReceiptHandle ?? '');
+          }
+          if (
+            command instanceof sqs.ChangeMessageVisibilityCommand &&
+            command.input.VisibilityTimeout === 0
+          ) {
+            released.push(command.input.ReceiptHandle ?? '');
+          }
+          return Promise.resolve({});
+        },
+      },
+    };
+    try {
+      await inner._loop(
+        'https://sqs/q.fifo',
+        () => Promise.resolve('https://sqs/q.fifo'),
+        {
+          group: 'billing.invoices',
+          topics: ['orders.order-created'],
+          onMessage: (_topic: string, wire: { value: string }) => {
+            const data = JSON.parse(wire.value) as string;
+            handled.push(data);
+            return data === 'a1' ? Promise.reject(new Error('not now')) : Promise.resolve();
+          },
+        },
+        stop.signal,
+      );
+      testMatch.same(handled, ['a1', 'b1']);
+      testMatch.same(deleted, ['b1']);
+      testMatch.same(released, ['a1', 'a2']);
+    } finally {
+      inner._client = undefined;
+    }
   });
 });

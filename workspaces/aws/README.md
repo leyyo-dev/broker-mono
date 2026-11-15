@@ -56,7 +56,8 @@ BrokerAws.create('local')
   group. Every group gets every message; the instances of a group share them.
 - Topics and queues are FIFO by default: a message's key is its message group (the topic without
   a key), so messages of one key keep their order, as with Kafka. `fifo: false` gives standard
-  topics and queues: more throughput, no order.
+  topics and queues: more throughput, no order. A message that fails back holds back the later
+  messages of its group in the same batch: they are shown again unhandled and come after it.
 - SNS names cannot have dots: the names use `_` for them and FIFO ones end with `.fifo`
   (`orders.order-created` → `orders_order-created.fifo`, `BrokerAws.topicNameOf`,
   `BrokerAws.queueNameOf`). A queue name longer than 80 characters ends with a hash.
@@ -64,6 +65,10 @@ BrokerAws.create('local')
   own, `<service>_<purpose>_<instance>` with the pod's `HOSTNAME`, removed with its subscriptions
   when it stops. See "Broadcast queues of gone instances" for the pods that die without stopping.
 - `<topic>.dlq` has a queue of its own, so dead letters are kept (14 days, the most SQS allows).
+- A failed receive is logged and reported to the connection, like the other drivers: a
+  `BrokerUnavailableError` marks the broker down until a probe opens it again, a throttled or
+  timed-out receive does not. The loop tries again after a growing wait (1 s doubled up to 30 s);
+  the first receive that works reports the broker up again.
 - A queue gets the messages published after it subscribed: `fromBeginning` has nothing to replay.
 - `concurrency` (1 to 10, 1 by default) is how many messages a consumer receives at once; they are
   handled in order. `visibilitySeconds` (60 by default) is how long a received message is hidden

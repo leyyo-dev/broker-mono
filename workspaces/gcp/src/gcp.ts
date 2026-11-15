@@ -2,6 +2,7 @@ import { connections, logger } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -10,11 +11,13 @@ import {
   BrokerTimeoutError,
   BrokerUnavailableError,
   type BrokerSettings,
+  type BrokerTopicCache,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
 import {
+  Duration,
   PubSub,
   type ClientConfig,
   type CreateSubscriptionOptions,
@@ -49,6 +52,10 @@ const RETENTION_SECONDS = 7 * 24 * 3600;
 /** A broadcast subscription of an instance that is gone is removed after a day, the least allowed. */
 const BROADCAST_TTL_SECONDS = 24 * 3600;
 const ACK_DEADLINE_SECONDS = 60;
+/** How long the library extends the deadline of a message by default: 60 minutes. */
+const MAX_EXTENSION_MS = 60 * 60_000;
+/** Time beyond the tries of a message for its dead letter's publish and its acknowledgement. */
+const EXTENSION_MARGIN_MS = 60_000;
 
 const log = logger.named('leyyo.broker.gcp');
 
@@ -58,6 +65,8 @@ const DEADLINE_EXCEEDED = 4;
 const RESOURCE_EXHAUSTED = 8;
 /** The gRPC status of a refused request (`INVALID_ARGUMENT`), a message too large among them. */
 const INVALID_ARGUMENT = 3;
+/** The gRPC codes of refused credentials or a grant: `PERMISSION_DENIED` (7), `UNAUTHENTICATED` (16). */
+const AUTH_CODES = new Set([7, 16]);
 /** The text of Pub/Sub when it refuses a message or a request as too large. */
 const TOO_LARGE_TEXT = /too large|size exceeds|exceeds the (maximum|limit)/i;
 
@@ -79,7 +88,10 @@ const isAlreadyThere = (e: unknown): boolean =>
 export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> {
   private readonly _library: BrokerGcpNative;
   private _client: PubSub | undefined;
-  private readonly _topics = new Map<string, Topic>();
+  /** The publishers of the topics (`maxTopics` of them); an evicted one is flushed. */
+  private readonly _topics: BrokerTopicCache<Topic> = this.topicCache('publishers', (topic) =>
+    topic.flush(),
+  );
 
   /** The setup of a Google Cloud Pub/Sub broker. */
   static create(name?: string): BrokerGcpSetup {
@@ -146,8 +158,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   protected async disconnect(): Promise<void> {
     const client = this._client;
     this._client = undefined;
-    const topics = [...this._topics.values()];
-    this._topics.clear();
+    const topics = this._topics.clear();
     await Promise.allSettled(topics.map((t) => t.flush()));
     await client?.close();
   }
@@ -155,20 +166,28 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   /**
    * `RESOURCE_EXHAUSTED` (a quota, the publisher's flow limit) is `BrokerQuotaError`,
    * `DEADLINE_EXCEEDED` `BrokerTimeoutError`, an `INVALID_ARGUMENT` for a message too large
-   * `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   * `BrokerMessageTooLargeError`, `PERMISSION_DENIED` and `UNAUTHENTICATED`
+   * `BrokerAuthenticationError`. The rest is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (typeof e !== 'object' || e === null) {
       return undefined;
     }
     const { code, message } = e as { readonly code?: unknown; readonly message?: unknown };
-    return code === RESOURCE_EXHAUSTED
-      ? BrokerQuotaError
-      : code === DEADLINE_EXCEEDED
-        ? BrokerTimeoutError
-        : code === INVALID_ARGUMENT && typeof message === 'string' && TOO_LARGE_TEXT.test(message)
-          ? BrokerMessageTooLargeError
-          : undefined;
+    return typeof code === 'number' && AUTH_CODES.has(code)
+      ? BrokerAuthenticationError
+      : code === RESOURCE_EXHAUSTED
+        ? BrokerQuotaError
+        : code === DEADLINE_EXCEEDED
+          ? BrokerTimeoutError
+          : code === INVALID_ARGUMENT && typeof message === 'string' && TOO_LARGE_TEXT.test(message)
+            ? BrokerMessageTooLargeError
+            : undefined;
+  }
+
+  /** The health check's question: one topic of the project, as `open` asks. */
+  protected override async pingServer(): Promise<void> {
+    await this._ready().getTopics({ pageSize: 1, autoPaginate: false });
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -222,6 +241,14 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     const subscriptions = names.map((name) =>
       client.subscription(name, {
         flowControl: { maxMessages: this.resolved().concurrency ?? 1, allowExcessMessages: false },
+        // The deadline is extended past every try of a message (`maxHandlingMs`), so Pub/Sub never
+        // gives it to another consumer while the tries in the process go on.
+        maxExtensionTime: Duration.from({
+          milliseconds: Math.max(
+            MAX_EXTENSION_MS,
+            (options.maxHandlingMs ?? 0) + EXTENSION_MARGIN_MS,
+          ),
+        }),
         // A stop lets the messages in hand finish and be acknowledged; the library's default
         // (NACK) would hand them to another consumer while they are still being handled.
         closeOptions: { behavior: 'WAIT' },
@@ -378,8 +405,9 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
         messageId: message.id,
       });
       message.ack();
-    } catch (e) {
-      log.error('a message comes again', e, { topic, group: options.group });
+    } catch {
+      // The base logged why (`onMessage`); the error is not logged twice.
+      log.debug('a message comes again', { topic, group: options.group });
       message.nack();
     }
   }

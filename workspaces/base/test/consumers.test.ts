@@ -420,3 +420,88 @@ describe('[14.5] writers of many topics', () => {
     assert.ok(writers.size <= 1_000);
   });
 });
+
+describe('[14.6] topics the broker keeps', () => {
+  test('[14.6.1] maxTopics bounds the created topics and the producer markers; an evicted topic is created again on its next use', async () => {
+    const broker = BrokerMemory.create('few-topics').configure({ maxTopics: 2 }).attach();
+    await broker.connect();
+    for (const topic of ['devices.reading-a', 'devices.reading-b', 'devices.reading-c']) {
+      await broker.publish(topic, { data: 1 });
+    }
+    // Read only: the caches are private state of the base.
+    const inner = broker as unknown as {
+      _brokerTopics: { size: number };
+      _brokerWriters: { size: number };
+    };
+    assert.equal(inner._brokerTopics.size, 2);
+    assert.equal(inner._brokerWriters.size, 2);
+    await broker.publish('devices.reading-a', { data: 2 });
+    assert.equal(broker.native.get('devices.reading-a')?.length, 2);
+    await broker.close();
+  });
+
+  test('[14.6.2] a maxTopics out of its range is refused', () => {
+    for (const maxTopics of [0, 1_000_001, 2.5]) {
+      assert.throws(
+        () => BrokerMemory.create('bad-topics').configure({ maxTopics }).attach(),
+        DeveloperError,
+      );
+      brokers.$testReset();
+    }
+  });
+});
+
+describe('[14.7] wave 4 leftovers', () => {
+  afterEach(() => {
+    logger.$testReset();
+  });
+
+  test('[14.7.1] a hook reply that cannot be published is logged and dropped; the handler runs once', async () => {
+    const lines = logger.$testCapture();
+    const broker = BrokerMemory.create('lost-replies').configure({}).attach();
+    await broker.connect();
+    let runs = 0;
+    const stop = await brokerHookReplier(broker).answer('test.once', () => {
+      runs++;
+      return Promise.resolve(runs);
+    });
+    const leyyo = broker.$leyyo;
+    const publish = leyyo.publish.bind(leyyo);
+    vi.spyOn(leyyo, 'publish').mockImplementation((topic, input) =>
+      topic.endsWith('.reply') ? Promise.reject(new Error('broker down')) : publish(topic, input),
+    );
+    await publish('leyyo.test.once', { data: {}, headers: { 'request-id': 'r1' } });
+    await broker.drain();
+    assert.equal(runs, 1);
+    assert.ok(lines.some((l) => l.message.startsWith('the reply of a hook request could not be')));
+    await stop();
+    await broker.close();
+  });
+
+  test('[14.7.2] a topic with a version segment still works and is warned about once', async () => {
+    const lines = logger.$testCapture();
+    const broker = BrokerMemory.create('versioned').configure({}).attach();
+    await broker.connect();
+    await broker.publish('orders.order-created.v2', { data: 1 });
+    await broker.publish('orders.order-created.v2', { data: 2 });
+    const warned = lines.filter((l) => l.message.startsWith('a topic name carries a version'));
+    assert.equal(warned.length, 1);
+    assert.equal(broker.native.get('orders.order-created.v2')?.length, 2);
+    await broker.close();
+  });
+
+  test('[14.7.3] the memory driver refuses a send to a topic it never created with a DeveloperError', async () => {
+    const broker = BrokerMemory.create('unknown-topic').configure({}).attach();
+    await broker.connect();
+    const send = (
+      broker as unknown as {
+        send(topic: string, messages: readonly WireMessage[]): Promise<void>;
+      }
+    ).send.bind(broker);
+    await assert.rejects(
+      send('orders.never-made', []),
+      testMatch.error({ code: 'leyyo.broker.memory.unknown-topic' }),
+    );
+    await broker.close();
+  });
+});

@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -273,5 +274,39 @@ describe('[3.8] failures of the server', () => {
         BrokerUnavailableError,
     );
     assert.ok(map(failure('CH_CLOSE', 'channel is closed')) instanceof BrokerUnavailableError);
+  });
+});
+
+describe('[3.9] the health check and refused grants', () => {
+  test('[3.9.1] the health check declares amq.fanout passively; ACCESS_REFUSED and NOT_ALLOWED are BrokerAuthenticationError', async () => {
+    const broker = BrokerRabbitmq.create('pinged')
+      .configure({ url: 'amqp://localhost:1' })
+      .attach();
+    const inner = broker as unknown as { _connected: unknown };
+    const asked: unknown[] = [];
+    inner._connected = {
+      publisher: {},
+      client: {
+        ready: true,
+        exchangeDeclare: (params: unknown) => {
+          asked.push(params);
+          return Promise.resolve();
+        },
+      },
+    };
+    try {
+      await broker.ping();
+      testMatch.same(asked, [{ exchange: 'amq.fanout', passive: true }]);
+    } finally {
+      inner._connected = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const code of ['ACCESS_REFUSED', 'NOT_ALLOWED']) {
+      assert.ok(
+        map(Object.assign(new Error('refused'), { code })) instanceof BrokerAuthenticationError,
+        code,
+      );
+    }
   });
 });

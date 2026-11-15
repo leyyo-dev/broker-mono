@@ -3,6 +3,7 @@ import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -50,6 +51,11 @@ const TIMEOUT_CODES = new Set(['TIMEOUT', 'RPC_TIMEOUT']);
  * with `overflow: reject-publish`), `RESOURCE_ERROR` (506).
  */
 const QUOTA_CODES = new Set(['NACK', 'RESOURCE_ERROR']);
+/**
+ * The reply codes of refused credentials or grants: `ACCESS_REFUSED` (403, a login or a resource the
+ * user may not use), `NOT_ALLOWED` (530, a virtual host the user may not open).
+ */
+const AUTH_CODES = new Set(['ACCESS_REFUSED', 'NOT_ALLOWED']);
 /** The text of RabbitMQ and of the client when a message is over the size it takes. */
 const TOO_LARGE_TEXT = /larger than configured max size|exceeds maximum/i;
 
@@ -170,9 +176,18 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
+   * The health check's question: a passive declare of `amq.fanout`, which every virtual host has;
+   * a round trip that changes nothing on the server.
+   */
+  protected override async pingServer(): Promise<void> {
+    await this._ready().client.exchangeDeclare({ exchange: 'amq.fanout', passive: true });
+  }
+
+  /**
    * Timeouts of the client are `BrokerTimeoutError`; a nack of a publish or `RESOURCE_ERROR`
    * `BrokerQuotaError`; a message over the server's `max_message_size` (`PRECONDITION_FAILED`) or a
-   * frame over its size `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   * frame over its size `BrokerMessageTooLargeError`; `ACCESS_REFUSED` and `NOT_ALLOWED`
+   * `BrokerAuthenticationError`. The rest is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (!(e instanceof Error)) {
@@ -182,13 +197,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     if (typeof code !== 'string') {
       return undefined;
     }
-    return TIMEOUT_CODES.has(code)
-      ? BrokerTimeoutError
-      : QUOTA_CODES.has(code)
-        ? BrokerQuotaError
-        : (code === 'PRECONDITION_FAILED' || code === 'CODEC') && TOO_LARGE_TEXT.test(e.message)
-          ? BrokerMessageTooLargeError
-          : undefined;
+    return AUTH_CODES.has(code)
+      ? BrokerAuthenticationError
+      : TIMEOUT_CODES.has(code)
+        ? BrokerTimeoutError
+        : QUOTA_CODES.has(code)
+          ? BrokerQuotaError
+          : (code === 'PRECONDITION_FAILED' || code === 'CODEC') && TOO_LARGE_TEXT.test(e.message)
+            ? BrokerMessageTooLargeError
+            : undefined;
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -282,14 +299,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
-   * The health check: whether the connection is open and the client is connected now, so a
-   * connection lost while the client reconnects counts as down.
-   * @throws {BrokerUnavailableError} When it is not.
+   * The health check: the client is connected now, so a connection lost while the client
+   * reconnects counts as down, and the server answers a passive declare (`pingServer`).
+   * @throws {BrokerUnavailableError} When it is not connected or the server does not answer.
    */
-  override ping(): Promise<void> {
-    return this._connected?.client.ready === true
-      ? Promise.resolve()
-      : Promise.reject(new BrokerUnavailableError({ broker: this.name, op: 'ping' }));
+  override async ping(): Promise<void> {
+    if (this._connected?.client.ready !== true) {
+      throw new BrokerUnavailableError({ broker: this.name, op: 'ping' });
+    }
+    await super.ping();
   }
 
   /**
@@ -362,11 +380,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     try {
       if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
         await this._keep(queue, message);
-        log.warn(
-          'a dead letter reached the delivery limit; it is put back as a new message',
-          error,
-          context,
-        );
+        // The base logged the error itself (`onMessage`).
+        log.warn('a dead letter reached the delivery limit; it is put back as a new message', {
+          ...context,
+          failure: error instanceof Error ? error.name : typeof error,
+        });
         return;
       }
       await this.send(topic + BROKER_DLQ_SUFFIX, [
@@ -381,19 +399,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           },
         },
       ]);
-      log.error(
-        'a message reached the delivery limit; it goes to the dead letters',
-        error,
-        context,
-      );
+      log.error('a message reached the delivery limit; it goes to the dead letters', {
+        ...context,
+        failure: error instanceof Error ? error.name : typeof error,
+      });
     } catch (e) {
       log.error(
         'a message reached the delivery limit and could not be kept; the queue drops it',
         e,
-        {
-          ...context,
-          cause: error,
-        },
+        { ...context, failure: error instanceof Error ? error.name : typeof error },
       );
       throw error;
     }

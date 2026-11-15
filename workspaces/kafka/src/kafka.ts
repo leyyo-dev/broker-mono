@@ -1,5 +1,6 @@
 import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -72,6 +73,12 @@ const QUOTA_CODES = new Set([-184, 89]);
  * (`ERR_REQUEST_TIMED_OUT`, 7).
  */
 const TIMEOUT_CODES = new Set([-192, -185, 7]);
+/**
+ * librdkafka's codes of refused credentials or grants: `ERR__AUTHENTICATION` (-169), the topic,
+ * group, cluster, transactional id or delegation token not authorized (29, 30, 31, 53, 65),
+ * `ERR_SASL_AUTHENTICATION_FAILED` (58).
+ */
+const AUTH_CODES = new Set([-169, 29, 30, 31, 53, 58, 65]);
 /** The names of the library's own timeout errors. */
 const TIMEOUT_NAMES = new Set(['KafkaJSTimeout', 'KafkaJSRequestTimeoutError']);
 
@@ -172,9 +179,17 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   /**
+   * The health check's question: the names of the topics, a metadata request to the cluster.
+   */
+  protected override async pingServer(): Promise<void> {
+    await this._ready().admin.listTopics();
+  }
+
+  /**
    * A message too large is `BrokerMessageTooLargeError`, a full producer queue or a quota of the
-   * cluster `BrokerQuotaError`, a timed-out request or delivery `BrokerTimeoutError`, by
-   * librdkafka's code. The rest is `BrokerUnavailableError`.
+   * cluster `BrokerQuotaError`, a timed-out request or delivery `BrokerTimeoutError`, refused
+   * credentials or a grant missing on a topic, a group or the cluster `BrokerAuthenticationError`,
+   * by librdkafka's code. The rest is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (typeof e !== 'object' || e === null) {
@@ -190,6 +205,9 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       }
       if (TIMEOUT_CODES.has(code)) {
         return BrokerTimeoutError;
+      }
+      if (AUTH_CODES.has(code)) {
+        return BrokerAuthenticationError;
       }
     }
     return typeof name === 'string' && TIMEOUT_NAMES.has(name) ? BrokerTimeoutError : undefined;

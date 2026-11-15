@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { DeveloperError, logger } from '@leyyo/core';
+import { connections, DeveloperError, logger } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -10,6 +11,7 @@ import {
   BrokerSetup,
   BrokerTimeoutError,
   type BrokerSettings,
+  type BrokerTopicCache,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -111,6 +113,23 @@ const QUOTA_NAMES = new Set([
   'Throttling',
   'ThrottlingException',
 ]);
+/** The names of the SDK's errors for refused credentials, signatures or grants. */
+const AUTH_NAMES = new Set([
+  'AccessDenied',
+  'AccessDeniedException',
+  'AuthorizationError',
+  'AuthorizationErrorException',
+  'ExpiredToken',
+  'ExpiredTokenException',
+  'IncompleteSignature',
+  'InvalidClientTokenId',
+  'InvalidSecurity',
+  'InvalidSecurityToken',
+  'MissingAuthenticationToken',
+  'NotAuthorized',
+  'SignatureDoesNotMatch',
+  'UnrecognizedClientException',
+]);
 /** The names of the SDK's errors for a call that ran out of time. */
 const TIMEOUT_NAMES = new Set(['RequestTimeout', 'RequestTimeoutException', 'TimeoutError']);
 /** The names of the SDK's errors for a request over the size SNS or SQS takes. */
@@ -135,7 +154,8 @@ const TOO_LARGE_TEXT = /too long|shorter than|too large/i;
 export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   private readonly _library: BrokerAwsNative;
   private _client: AwsSnsClient | undefined;
-  private readonly _arns = new Map<string, string>();
+  /** The ARNs of the topics, so a topic is created once (`maxTopics` of them). */
+  private readonly _arns: BrokerTopicCache<string> = this.topicCache('topic ARNs');
   private readonly _broadcasts: BroadcastQueues;
 
   /** The setup of an AWS broker. */
@@ -242,7 +262,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   /**
    * Throttling and limits of SNS and SQS (`Throttled…`, `RequestThrottled`, `OverLimit`, an HTTP
    * 429) are `BrokerQuotaError`, request timeouts `BrokerTimeoutError`, a message over 256 KiB
-   * `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   * `BrokerMessageTooLargeError`, refused credentials, signatures or grants (`AccessDenied`,
+   * SNS's `AuthorizationError`, `InvalidClientTokenId`, ...) `BrokerAuthenticationError`. The rest
+   * is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (typeof e !== 'object' || e === null) {
@@ -261,6 +283,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       if (TIMEOUT_NAMES.has(name)) {
         return BrokerTimeoutError;
       }
+      if (AUTH_NAMES.has(name)) {
+        return BrokerAuthenticationError;
+      }
       if (
         TOO_LARGE_NAMES.has(name) ||
         (name.startsWith('InvalidParameter') && TOO_LARGE_TEXT.test(text))
@@ -274,6 +299,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       : status === 413
         ? BrokerMessageTooLargeError
         : undefined;
+  }
+
+  /** The health check's question: one page of the SNS topics, as `open` asks. */
+  protected override async pingServer(signal: AbortSignal): Promise<void> {
+    await this._ready().sns.send(new ListTopicsCommand({}), { abortSignal: signal });
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -445,7 +475,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     return { url, subscriptions };
   }
 
-  /** Receives and handles messages until it is stopped; a failed receive is tried again. */
+  /**
+   * Receives and handles messages until it is stopped. A failed receive is logged, reported to the
+   * connection (only `BrokerUnavailableError` marks the broker down) and tried again after a
+   * growing wait; the first receive that works again reports the broker up.
+   */
   private async _loop(
     firstUrl: string,
     rebind: () => Promise<string>,
@@ -456,6 +490,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const { sqs } = this._ready();
     const max = Math.min(10, Math.max(1, this.resolved().concurrency ?? 1));
     const isStopped = (): boolean => signal.aborted;
+    // Failures in a row: the wait before the next try grows with them.
+    let failures = 0;
     while (!isStopped()) {
       let messages: Message[];
       try {
@@ -464,10 +500,16 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             QueueUrl: url,
             MaxNumberOfMessages: max,
             WaitTimeSeconds: WAIT_SECONDS,
+            // The group of each message, so a failed one holds back the rest of its group (FIFO).
+            ...(this._isFifo() ? { MessageSystemAttributeNames: ['MessageGroupId' as const] } : {}),
           }),
           { abortSignal: signal },
         );
         messages = received.Messages ?? [];
+        if (failures > 0) {
+          failures = 0;
+          connections.find('broker', this.name)?.report();
+        }
       } catch (e) {
         // Read again: stopping aborts the receive, and the loop condition was read before it.
         if (isStopped()) {
@@ -485,16 +527,31 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             continue;
           }
         }
-        log.error('receiving failed; trying again', e, { group: options.group });
-        await this.wait(1000, signal);
+        failures++;
+        const error = this.mapError(e, 'receive');
+        log.error('receiving failed; trying again', error, { group: options.group });
+        connections.find('broker', this.name)?.report(error);
+        await this.wait(this.retryDelayOf(failures), signal);
         continue;
       }
       // Every message of the batch stays hidden from its receipt until it is settled; started
       // only at its turn, the later ones of the batch would show up again and be handled twice.
       const keeps = messages.map((m) => this._keep(url, m.ReceiptHandle ?? '', options.group));
+      // FIFO: the groups whose message failed back in this batch; their later messages are given
+      // back unhandled, so they come again after it, in order.
+      const failedGroups = new Set<string>();
       try {
         for (const [index, message] of messages.entries()) {
-          await this._handleOne(url, message, options, keeps[index]);
+          const group = this._isFifo() ? message.Attributes?.MessageGroupId : undefined;
+          if (group !== undefined && failedGroups.has(group)) {
+            keeps[index]?.();
+            await this._release(url, message.ReceiptHandle ?? '');
+            continue;
+          }
+          const isHandled = await this._handleOne(url, message, options, keeps[index]);
+          if (!isHandled && group !== undefined) {
+            failedGroups.add(group);
+          }
         }
       } finally {
         keeps.forEach((stop) => {
@@ -535,40 +592,55 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   /**
    * Hands one message to the base; deletes it when handled, or shows it again at once. One that
    * is not an SNS envelope goes to the dead letters at once (`_deadLetter`). `settled` stops
-   * keeping it hidden.
+   * keeping it hidden. Answers whether it was handled (a message given back is not).
    */
   private async _handleOne(
     url: string,
     message: Message,
     options: WireConsumerOptions,
     settled: (() => void) | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { sqs } = this._ready();
     const receipt = message.ReceiptHandle ?? '';
     try {
       const unwrapped = this._unwrap(message, options);
       if ('error' in unwrapped) {
         await this._deadLetter(url, message, unwrapped.topic, unwrapped.error, options);
-        return;
+        return true;
       }
       try {
         await options.onMessage(unwrapped.topic, unwrapped.wire);
+      } catch {
+        // The base logged why (`onMessage`); the error is not logged twice.
+        log.debug('a message comes again', { group: options.group });
+        await this._release(url, receipt);
+        return false;
+      }
+      try {
         await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
       } catch (e) {
-        log.error('a message comes again', e, { group: options.group });
-        await sqs
-          .send(
-            new ChangeMessageVisibilityCommand({
-              QueueUrl: url,
-              ReceiptHandle: receipt,
-              VisibilityTimeout: 0,
-            }),
-          )
-          .catch(() => undefined);
+        log.warn('a handled message could not be deleted; it comes again', e, {
+          group: options.group,
+        });
+        await this._release(url, receipt);
       }
+      return true;
     } finally {
       settled?.();
     }
+  }
+
+  /** Shows a message again at once, for this or another instance; a failure is ignored. */
+  private async _release(url: string, receipt: string): Promise<void> {
+    await this._ready()
+      .sqs.send(
+        new ChangeMessageVisibilityCommand({
+          QueueUrl: url,
+          ReceiptHandle: receipt,
+          VisibilityTimeout: 0,
+        }),
+      )
+      .catch(() => undefined);
   }
 
   /**
@@ -670,7 +742,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       } catch (e) {
         log.error('a message that is not an SNS envelope could not go to the dead letters', e, {
           ...context,
-          cause: error,
+          failure: error.name,
         });
         return;
       }

@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -271,5 +272,66 @@ describe('[3.8] a consumer whose worker fails', () => {
       inner._client = undefined;
     }
     testMatch.same(unhandled, []);
+  });
+});
+
+describe('[3.9] the health check and refused grants', () => {
+  test('[3.9.1] the health check asks whether a topic exists; UnauthorizedAccess and a 401 or 403 are BrokerAuthenticationError', async () => {
+    const broker = BrokerAzure.create('pinged').configure({}).attach();
+    const inner = broker as unknown as { _client: unknown };
+    const asked: string[] = [];
+    inner._client = {
+      messages: {},
+      admin: {
+        topicExists: (name: string) => {
+          asked.push(name);
+          return Promise.resolve(false);
+        },
+      },
+    };
+    try {
+      await broker.ping();
+      testMatch.same(asked, ['leyyo-connection-check']);
+    } finally {
+      inner._client = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    assert.ok(
+      map(Object.assign(new Error('no claim'), { code: 'UnauthorizedAccess' })) instanceof
+        BrokerAuthenticationError,
+    );
+    for (const statusCode of [401, 403]) {
+      assert.ok(
+        map(Object.assign(new Error('refused'), { statusCode })) instanceof
+          BrokerAuthenticationError,
+        String(statusCode),
+      );
+    }
+  });
+
+  test('[3.9.2] the senders of the topics are bounded by maxTopics; an evicted one is closed', async () => {
+    const broker = BrokerAzure.create('bounded').configure({ maxTopics: 1 }).attach();
+    const inner = broker as unknown as { _client: unknown; _senderOf(topic: string): unknown };
+    const closed: string[] = [];
+    inner._client = {
+      messages: {
+        createSender: (topic: string) => ({
+          close: () => {
+            closed.push(topic);
+            return Promise.resolve();
+          },
+        }),
+      },
+      admin: {},
+    };
+    try {
+      inner._senderOf('orders.order-created');
+      inner._senderOf('orders.order-paid');
+      await testTool.settle(5);
+      testMatch.same(closed, ['orders.order-created']);
+    } finally {
+      inner._client = undefined;
+    }
   });
 });

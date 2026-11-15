@@ -3,6 +3,7 @@ import { connections, DeveloperError, logger } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
+  BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
   BrokerMessageTooLargeError,
@@ -10,6 +11,7 @@ import {
   BrokerSetup,
   BrokerTimeoutError,
   type BrokerSettings,
+  type BrokerTopicCache,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -58,7 +60,10 @@ const DEAD_LETTERS = 'dead-letters';
  * letter could not be written. Service Bus moves it aside after this many (its default).
  */
 const MAX_DELIVERY = 10;
+/** How long the lock of a message is renewed by default: 30 minutes. */
 const LOCK_RENEWAL_MS = 30 * 60_000;
+/** Time beyond the tries of a message for its dead letter's publish and its completion. */
+const LOCK_MARGIN_MS = 60_000;
 const IDLE_MS = 1000;
 const BATCH = 10;
 /** A broadcast subscription of an instance that is gone is removed after five minutes, the least. */
@@ -74,6 +79,12 @@ const log = logger.named('leyyo.broker.azure');
 
 /** The codes of `ServiceBusError` for a busy namespace or a quota of it. */
 const QUOTA_CODES = new Set(['QuotaExceeded', 'ServiceBusy']);
+/**
+ * Refused credentials or a missing claim: `UnauthorizedAccess` of the messaging client, an HTTP
+ * 401 or 403 of the administration client.
+ */
+const AUTH_CODE = 'UnauthorizedAccess';
+const AUTH_STATUSES = new Set([401, 403]);
 
 /** Errors of `acceptNextSession` that only say no session is waiting now. */
 const isNoSession = (e: unknown): boolean =>
@@ -99,7 +110,11 @@ export class BrokerAzure extends BrokerBase<
 > {
   private readonly _library: BrokerAzureNative;
   private _client: AzureServiceBusClient | undefined;
-  private readonly _senders = new Map<string, ServiceBusSender>();
+  /** The senders of the topics (`maxTopics` of them, one AMQP link each); an evicted one is closed. */
+  private readonly _senders: BrokerTopicCache<ServiceBusSender> = this.topicCache(
+    'senders',
+    (sender) => sender.close(),
+  );
 
   /** The setup of an Azure Service Bus broker. */
   static create(name?: string): BrokerAzureSetup {
@@ -187,16 +202,24 @@ export class BrokerAzure extends BrokerBase<
   protected async disconnect(): Promise<void> {
     const client = this._client;
     this._client = undefined;
-    const senders = [...this._senders.values()];
-    this._senders.clear();
+    const senders = this._senders.clear();
     await Promise.allSettled(senders.map((s) => s.close()));
     await client?.messages.close();
   }
 
   /**
+   * The health check's question: whether a topic exists, a call of the administration client, as
+   * `open` asks; it reads no message and changes nothing.
+   */
+  protected override async pingServer(signal: AbortSignal): Promise<void> {
+    await this._ready().admin.topicExists('leyyo-connection-check', { abortSignal: signal });
+  }
+
+  /**
    * A busy namespace or a used-up quota (`ServiceBusy`, `QuotaExceeded`, an HTTP 429 of the
    * administration client) is `BrokerQuotaError`, `ServiceTimeout` `BrokerTimeoutError`,
-   * `MessageSizeExceeded` `BrokerMessageTooLargeError`. The rest is `BrokerUnavailableError`.
+   * `MessageSizeExceeded` `BrokerMessageTooLargeError`, `UnauthorizedAccess` and an HTTP 401 or 403
+   * of the administration client `BrokerAuthenticationError`. The rest is `BrokerUnavailableError`.
    */
   protected override errorClassOf(e: unknown): BrokerErrorClass | undefined {
     if (typeof e !== 'object' || e === null) {
@@ -213,8 +236,15 @@ export class BrokerAzure extends BrokerBase<
       if (code === 'MessageSizeExceeded') {
         return BrokerMessageTooLargeError;
       }
+      if (code === AUTH_CODE) {
+        return BrokerAuthenticationError;
+      }
     }
-    return statusCode === 429 ? BrokerQuotaError : undefined;
+    return statusCode === 429
+      ? BrokerQuotaError
+      : typeof statusCode === 'number' && AUTH_STATUSES.has(statusCode)
+        ? BrokerAuthenticationError
+        : undefined;
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
@@ -311,7 +341,12 @@ export class BrokerAzure extends BrokerBase<
     const { messages } = this._ready();
     const isStopped = (): boolean => signal.aborted;
     const receiverOptions = {
-      maxAutoLockRenewalDurationInMs: LOCK_RENEWAL_MS,
+      // The lock outlasts every try of a message (`maxHandlingMs`), so Service Bus never gives it
+      // to another consumer while the tries in the process go on.
+      maxAutoLockRenewalDurationInMs: Math.max(
+        LOCK_RENEWAL_MS,
+        (options.maxHandlingMs ?? 0) + LOCK_MARGIN_MS,
+      ),
       skipParsingBodyAsJson: true,
     };
     let plain: ServiceBusReceiver | undefined;
@@ -496,10 +531,20 @@ export class BrokerAzure extends BrokerBase<
         headers,
         ...(message.messageId === undefined ? {} : { messageId: String(message.messageId) }),
       });
+    } catch {
+      // The base logged why (`onMessage`); the error is not logged twice.
+      log.debug('a message comes again', { topic, group: options.group });
+      await receiver.abandonMessage(message).catch(() => undefined);
+      return false;
+    }
+    try {
       await receiver.completeMessage(message);
       return true;
     } catch (e) {
-      log.error('a message comes again', e, { topic, group: options.group });
+      log.warn('a handled message could not be completed; it comes again', e, {
+        topic,
+        group: options.group,
+      });
       await receiver.abandonMessage(message).catch(() => undefined);
       return false;
     }

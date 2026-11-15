@@ -62,6 +62,10 @@ export class BrokerAzureConfig implements BrokerAzureConf {
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
   /** `BROKER_AZURE_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
   @Field('integer | undefined') handlerGraceMs: number | undefined;
+  /** `BROKER_AZURE_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
+  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  /** `BROKER_AZURE_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
+  @Field('integer | undefined') maxTopics: number | undefined;
   /** `BROKER_AZURE_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

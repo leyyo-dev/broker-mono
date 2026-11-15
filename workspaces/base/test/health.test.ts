@@ -1,10 +1,11 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, ServiceUnavailableError, tasks } from '@leyyo/core';
+import { config, connections, DeveloperError, ServiceUnavailableError, tasks } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
 import {
+  BrokerAuthenticationError,
   BrokerHost,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
@@ -145,6 +146,125 @@ describe('[7.3] what a failed call tells of the broker', () => {
         BrokerUnavailableError,
       );
       assert.equal(connections.find('broker', 'events')?.isUp, false);
+    } finally {
+      await host.close();
+    }
+  });
+});
+
+describe('[7.4] the time limit of a call and the health check', () => {
+  test('[7.4.1] a publish past callTimeoutMs fails with BrokerTimeoutError (504); the connection stays up', async () => {
+    config.load({ sources: [testTool.source()] });
+    const events = RefusingBroker.refusing('events')
+      .configure({ callTimeoutMs: 20 })
+      .optional()
+      .attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      events.sendGate = new Promise(() => undefined);
+      const late = await events
+        .publish('audits.entry-written', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(late instanceof BrokerTimeoutError);
+      assert.equal(late.params['$status'], 504);
+      testMatch.like(late.params, { broker: 'events', op: 'publish', timeoutMs: 20 });
+      assert.equal(connections.find('broker', 'events')?.isUp, true);
+    } finally {
+      events.sendGate = undefined;
+      await host.close();
+    }
+  });
+
+  test('[7.4.2] a consumer that starts after its call timed out is stopped at once', async () => {
+    const broker = RefusingBroker.refusing('late').configure({ callTimeoutMs: 20 }).attach();
+    await broker.connect();
+    let open: () => void = () => undefined;
+    broker.consumeGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(
+      broker.subscribe({
+        topics: 'orders.order-created',
+        purpose: 'late',
+        handler: () => Promise.resolve(),
+      }),
+      BrokerTimeoutError,
+    );
+    open();
+    await testTool.settle(5);
+    assert.equal(broker.running, 0);
+    await broker.close();
+  });
+
+  test('[7.4.3] the health check asks the server; no answer within callTimeoutMs is BrokerTimeoutError, a refused grant BrokerAuthenticationError', async () => {
+    const broker = RefusingBroker.refusing('pinged').configure({ callTimeoutMs: 20 }).attach();
+    await broker.connect();
+    let asked = 0;
+    broker.answer = () => {
+      asked++;
+      return Promise.resolve();
+    };
+    await broker.ping();
+    assert.equal(asked, 1);
+    broker.answer = () => new Promise(() => undefined);
+    await assert.rejects(broker.ping(), BrokerTimeoutError);
+    broker.answer = () => Promise.reject(Object.assign(new Error('denied'), { code: 'auth' }));
+    await assert.rejects(broker.ping(), BrokerAuthenticationError);
+    broker.answer = () => Promise.reject(new Error('connection reset'));
+    await assert.rejects(broker.ping(), BrokerUnavailableError);
+    await broker.close();
+    await assert.rejects(broker.ping(), BrokerUnavailableError);
+  });
+
+  test('[7.4.4] an open past callTimeoutMs fails with BrokerTimeoutError; the open that ends later leaves the broker open', async () => {
+    const broker = RefusingBroker.refusing('slow-open').configure({ callTimeoutMs: 20 }).attach();
+    let open: () => void = () => undefined;
+    broker.openGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    await assert.rejects(broker.connect(), BrokerTimeoutError);
+    assert.equal(broker.isConnected, false);
+    open();
+    await testTool.settle(5);
+    assert.equal(broker.isConnected, true);
+    await broker.close();
+  });
+
+  test('[7.4.5] callTimeoutMs 0 turns the limit off; a value out of its range is refused', async () => {
+    const broker = RefusingBroker.refusing('unbounded').configure({ callTimeoutMs: 0 }).attach();
+    await broker.connect();
+    let open: () => void = () => undefined;
+    broker.sendGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const publishing = broker.publish('audits.entry-written', { data: 1 });
+    await testTool.settle(30);
+    open();
+    await publishing;
+    await broker.close();
+    for (const callTimeoutMs of [-1, 3_600_001, 1.5]) {
+      assert.throws(
+        () => BrokerMemory.create('bad-limit').configure({ callTimeoutMs }).attach(),
+        DeveloperError,
+      );
+      brokers.$testReset();
+    }
+  });
+
+  test('[7.4.6] refused credentials or grants fail the call with BrokerAuthenticationError; the connection stays up', async () => {
+    config.load({ sources: [testTool.source()] });
+    const events = RefusingBroker.refusing('events').configure({}).optional().attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      events.failSend = Object.assign(new Error('not authorized'), { code: 'auth' });
+      const refused = await events
+        .publish('audits.entry-written', { data: 1 })
+        .catch((e: unknown) => e);
+      assert.ok(refused instanceof BrokerAuthenticationError);
+      assert.ok(!(refused instanceof ServiceUnavailableError));
+      assert.equal(connections.find('broker', 'events')?.isUp, true);
     } finally {
       await host.close();
     }

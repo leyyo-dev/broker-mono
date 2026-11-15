@@ -12,6 +12,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -408,5 +409,37 @@ describe('[3.8] consumers', () => {
     assert.ok(map(apiError(10047, 'insufficient storage resources')) instanceof BrokerQuotaError);
     assert.ok(map(new ClosedConnectionError()) instanceof BrokerUnavailableError);
     assert.ok(!(late instanceof BrokerUnavailableError));
+  });
+});
+
+describe('[3.9] the health check and refused grants', () => {
+  test('[3.9.1] the health check sends a PING and waits for the PONG; refused credentials or subjects are BrokerAuthenticationError', async () => {
+    const broker = BrokerNats.create('pinged')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
+    const inner = broker as unknown as { _connected: unknown };
+    let asked = 0;
+    inner._connected = {
+      client: {
+        flush: () => {
+          asked++;
+          return Promise.resolve();
+        },
+      },
+    };
+    try {
+      await broker.ping();
+      assert.equal(asked, 1);
+    } finally {
+      inner._connected = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const name of ['AuthorizationError', 'PermissionViolationError']) {
+      assert.ok(
+        map(Object.assign(new Error('refused'), { name })) instanceof BrokerAuthenticationError,
+        name,
+      );
+    }
   });
 });

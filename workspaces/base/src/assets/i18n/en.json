@@ -10,6 +10,7 @@
     "BrokerQuotaError": "Broker {{broker}} refused the call: a limit was reached ({{op}})",
     "BrokerTimeoutError": "Broker {{broker}} did not finish the call in time ({{op}})",
     "BrokerMessageTooLargeError": "Broker {{broker}} refused a message as too large ({{op}})",
+    "BrokerAuthenticationError": "Broker {{broker}} refused the credentials or a grant ({{op}})",
     "HookRequestTimeoutError": "No answer on hook channel {{channel}} within {{timeoutMs}} ms",
     "HookReplyInvalidError": "The answer on hook channel {{channel}} is not a hook reply",
     "BrokerReplayEndedError": "The replay of {{topic}} on broker {{broker}} has ended; the dead letter stays"

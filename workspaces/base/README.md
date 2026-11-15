@@ -127,16 +127,28 @@ BrokerKafka.create()
 
 - The name is `main` without one; another name reads its own keys, `BROKER_{DRIVER}_{NAME}_*`.
 - A config is read at bootstrap, after the config is loaded, and only when a broker uses it.
-- `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`, `handlerGraceMs` and
-  `isBaggageTrusted` are options of every driver (`BROKER_{DRIVER}_RETRIES`, ...,
-  `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`, `BROKER_{DRIVER}_HANDLER_GRACE_MS`,
-  `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`).
+- `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`, `handlerGraceMs`,
+  `callTimeoutMs`, `maxTopics` and `isBaggageTrusted` are options of every driver
+  (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
+  `BROKER_{DRIVER}_HANDLER_GRACE_MS`, `BROKER_{DRIVER}_CALL_TIMEOUT_MS`,
+  `BROKER_{DRIVER}_MAX_TOPICS`, `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`).
+- `callTimeoutMs` (120000 by default, `0` turns it off) is the longest one call of the broker may
+  take: connecting, a publish with the creation of its topic, starting a consumer, a dead letter's
+  publish, a replay's move, the health check. It only ends a call that would wait forever; the
+  library's own timeouts still apply within it. A call past it fails with `BrokerTimeoutError`
+  (504) and leaves the connection up; a consumer that starts after its call timed out is stopped.
+- `maxTopics` (1000 by default) bounds what the broker keeps per topic: the topics it created, the
+  markers of the topics it wrote to, and a driver's clients of a topic (a Pub/Sub publisher, a
+  Service Bus sender, an SNS ARN). Past it the least recently used one is dropped (a client is
+  flushed or closed), with a warning the first time, and made again on its next use.
 - `.native(...)` takes the library's own options (TLS objects, credentials, timeouts); the options
   win over them where both set a value, with a warning (`warnOverridden` of `BrokerBase`).
 - A driver writes the message key into `BROKER_KEY_HEADER` (`message-key`) when its broker has no
   key of its own, and names dead letter topics with `BROKER_DLQ_SUFFIX` (`.dlq`). `BrokerBase`
   gives drivers the rest of what they share: `requireOpen` (`leyyo.broker.not-open`), `wait`,
-  `retryDelayOf`, `hashedNameOf` and `headerTextOf`.
+  `retryDelayOf` (1 s doubled up to 30 s, spread by ±20 %, through `@leyyo/util-retry`),
+  `bounded` (a call within `callTimeoutMs`), `topicCache` (a per-topic cache within
+  `maxTopics`), `pingServer` (the health check's question), `hashedNameOf` and `headerTextOf`.
 
 ## Listeners and producers
 
@@ -205,7 +217,8 @@ in the background; its publishes fail at once with `BrokerUnavailableError` unti
 logged once too. A call that fails with `BrokerUnavailableError` (the server cannot be reached,
 the connection broke) marks it down the same way; a throttled call or a limit of the broker
 (`BrokerQuotaError`, 429), a timed-out call (`BrokerTimeoutError`, 504) and a message too large
-for the broker (`BrokerMessageTooLargeError`, 413) fail that call only. Each driver maps its
+for the broker (`BrokerMessageTooLargeError`, 413) and refused credentials or a missing grant
+(`BrokerAuthenticationError`, 500: a problem of the setup) fail that call only. Each driver maps its
 library's errors to them (`errorClassOf`). Its
 listeners do not stop the start: they subscribe once the broker is back. Its health check shows
 `required: false`, and `usedBy` lists its `@Listener` and `@Producer` classes.
@@ -213,8 +226,22 @@ listeners do not stop the start: they subscribe once the broker is back. Its hea
 ## Health and metrics
 
 When the application has imported `@leyyo/app-infra`, `BrokerHost` gives every broker a
-non-critical health check, `broker-<name>` (`Broker.ping`: whether the connection is open), and
-`brokerMetrics` measures the messages on the metrics endpoint:
+non-critical health check, `broker-<name>`, and `brokerMetrics` measures the messages on the
+metrics endpoint. The check (`Broker.ping`) fails when the connection is not open, and otherwise
+asks the server one cheap question within `callTimeoutMs`, which reads and writes no data:
+
+| Driver   | Question                                                         |
+| -------- | ---------------------------------------------------------------- |
+| Kafka    | the names of the topics (a metadata request)                     |
+| RabbitMQ | a passive declare of `amq.fanout` (the client must be connected) |
+| NATS     | a PING answered with a PONG (`flush`)                            |
+| AWS      | one page of the SNS topics (`ListTopics`)                        |
+| GCP      | one topic of the project (`getTopics`, page size 1)              |
+| Azure    | whether a topic exists (administration client)                   |
+| memory   | none: the connection only                                        |
+
+A host probes a broker known to be down with `ping` while its client is connected, else with
+`connect`.
 
 | Metric                            | Labels                          |
 | --------------------------------- | ------------------------------- |
@@ -270,7 +297,8 @@ leyyo.{channel}.reply`; the other side answers on that topic with the same `requ
     is never missed; answers to other requests, probes included, are dropped by their id.
     `answer` of the replier waits for its assignment too.
 - `brokerHookReplier(broker, { group?, instance? })` is the other side of `request`, for a server
-  of hooks:
+  of hooks. A reply that cannot be published is logged and dropped, never retried: a retry would
+  run the handler again, and the requester times out anyway:
 
   ```ts
   const stop = await brokerHookReplier(broker).answer('scheduler.jobs', (query) =>
@@ -389,6 +417,7 @@ The error classes the package defines.
 | `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{broker}} refused the call: a limit was reached ({{op}})              |
 | `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{broker}} did not finish the call in time ({{op}})                    |
 | `BrokerMessageTooLargeError` | `ContentTooLargeError`    | Broker {{broker}} refused a message as too large ({{op}})                     |
+| `BrokerAuthenticationError`  | `BaseError`               | Broker {{broker}} refused the credentials or a grant ({{op}})                 |
 | `HookReplyInvalidError`      | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                    |
 | `HookRequestTimeoutError`    | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                 |
 

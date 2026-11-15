@@ -12,6 +12,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  BrokerAuthenticationError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
   brokers,
@@ -258,5 +259,37 @@ describe('[3.7] failures of the cluster', () => {
     );
     (broker as unknown as { _connected: unknown })._connected = undefined;
     testMatch.same(calls, ['connect', 'subscribe', 'disconnect']);
+  });
+});
+
+describe('[3.8] the health check and refused grants', () => {
+  test('[3.8.1] the health check asks the cluster for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
+    const broker = BrokerKafka.create('pinged')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const inner = broker as unknown as { _connected: unknown };
+    let asked = 0;
+    inner._connected = {
+      kafka: {},
+      producer: {},
+      admin: {
+        listTopics: () => {
+          asked++;
+          return Promise.resolve([]);
+        },
+      },
+    };
+    try {
+      await broker.ping();
+      assert.equal(asked, 1);
+    } finally {
+      inner._connected = undefined;
+    }
+    const map = (e: unknown): unknown =>
+      (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
+    for (const code of [-169, 29, 30, 31, 58]) {
+      const refused = map(Object.assign(new Error('refused'), { name: 'KafkaJSError', code }));
+      assert.ok(refused instanceof BrokerAuthenticationError, String(code));
+    }
   });
 });
