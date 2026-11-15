@@ -1,6 +1,14 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import {
+  config,
+  DeveloperError,
+  envSource,
+  logger,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_AZURE_CONFIG, BrokerAzure, BrokerAzureConfig } from '@leyyo/broker-azure';
@@ -127,6 +135,70 @@ describe('[3.5] receiving', () => {
       inner._client = undefined;
     }
     testMatch.same(unhandled, []);
+  });
+
+  test('[3.5.2] a broadcast subscription Service Bus deleted on idle is created again', async () => {
+    const broker = BrokerAzure.create('idle')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
+      .attach();
+    let exists = true;
+    const created: string[] = [];
+    const gone = Object.assign(new Error('The messaging entity could not be found'), {
+      code: 'MessagingEntityNotFound',
+    });
+    const receiver = {
+      receiveMessages: () =>
+        exists
+          ? new Promise((resolve) =>
+              setTimeout(() => {
+                resolve([]);
+              }, 5),
+            )
+          : Promise.reject(gone),
+      completeMessage: () => Promise.resolve(),
+      abandonMessage: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const fake = {
+      messages: { createReceiver: () => receiver, close: () => Promise.resolve() },
+      admin: {
+        subscriptionExists: () => Promise.resolve(exists),
+        createSubscription: (topic: string, name: string) => {
+          created.push(`${topic}/${name}`);
+          exists = true;
+          return Promise.resolve({});
+        },
+        deleteSubscription: () => Promise.resolve({}),
+      },
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = fake;
+    const lines = logger.$testCapture();
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.cache-clear.pod-a',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: true,
+        onMessage: () => Promise.resolve(),
+      });
+      exists = false;
+      await vi.waitFor(() => {
+        assert.equal(created.length, 1);
+      }, 5000);
+      assert.ok(
+        lines.some(
+          (l) => l.message === 'the subscription of a consumer was gone; it is created again',
+        ),
+      );
+      await consumer.stop();
+    } finally {
+      inner._client = undefined;
+      logger.$testReset();
+    }
   });
 });
 

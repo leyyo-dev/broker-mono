@@ -88,6 +88,12 @@ const RETENTION_SECONDS = 14 * 24 * 3600;
 /** The shortest retention SQS allows. */
 const MIN_RETENTION_SECONDS = 60;
 
+/** The errors of a receive from a queue that no longer exists. */
+const QUEUE_GONE: ReadonlySet<string> = new Set([
+  'QueueDoesNotExist',
+  'AWS.SimpleQueueService.NonExistentQueue',
+]);
+
 const log = logger.named('leyyo.broker.aws');
 
 /**
@@ -248,16 +254,25 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const { sns, sqs } = this._ready();
     // A replay reads the queue that keeps the dead letters of the .dlq topic.
     const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
-    const bound = await this._bind(
-      BrokerAws.queueNameOf(queue, this._isFifo()),
-      options.topics,
-      options.isBroadcast,
-    );
+    const name = BrokerAws.queueNameOf(queue, this._isFifo());
+    let bound = await this._bind(name, options.topics, options.isBroadcast);
     if (options.isBroadcast) {
       await this._broadcasts.adopt(bound.url, options.group);
     }
+    // A queue removed under a running consumer (the reaper of another instance after a long
+    // outage of this one, a hand in the console) is created and subscribed again.
+    const rebind = async (): Promise<string> => {
+      const gone = bound;
+      bound = await this._bind(name, options.topics, options.isBroadcast);
+      if (options.isBroadcast) {
+        this._broadcasts.release(gone.url);
+        await this._broadcasts.adopt(bound.url, options.group);
+      }
+      log.warn('the queue of a consumer was gone; it is created again', { group: options.group });
+      return bound.url;
+    };
     const abort = new AbortController();
-    const done = this._loop(bound.url, options, abort.signal);
+    const done = this._loop(bound.url, rebind, options, abort.signal);
     return {
       stop: async () => {
         abort.abort();
@@ -369,10 +384,12 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   /** Receives and handles messages until it is stopped; a failed receive is tried again. */
   private async _loop(
-    url: string,
+    firstUrl: string,
+    rebind: () => Promise<string>,
     options: WireConsumerOptions,
     signal: AbortSignal,
   ): Promise<void> {
+    let url = firstUrl;
     const { sqs } = this._ready();
     const max = Math.min(10, Math.max(1, this.resolved().concurrency ?? 1));
     const isStopped = (): boolean => signal.aborted;
@@ -392,6 +409,18 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         // Read again: stopping aborts the receive, and the loop condition was read before it.
         if (isStopped()) {
           return;
+        }
+        if (QUEUE_GONE.has(String((e as { name?: unknown }).name))) {
+          try {
+            url = await rebind();
+            continue;
+          } catch (again) {
+            log.error('the queue of a consumer could not be created again; trying later', again, {
+              group: options.group,
+            });
+            await this.wait(1000, signal);
+            continue;
+          }
         }
         log.error('receiving failed; trying again', e, { group: options.group });
         await this.wait(1000, signal);

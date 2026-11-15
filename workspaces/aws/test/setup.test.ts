@@ -463,9 +463,19 @@ const fakeAccount = (denied: ReadonlySet<string> = new Set()) => {
       });
     }
     if (command instanceof sqs.ReceiveMessageCommand) {
-      // A long poll that ends when the consumer stops.
+      if (queue === undefined) {
+        return Promise.reject(awsError('QueueDoesNotExist'));
+      }
+      // A long poll that ends after its wait, or when the consumer stops.
       return new Promise((resolve) => {
+        const timer = setTimeout(
+          () => {
+            resolve({ Messages: [] });
+          },
+          (command.input.WaitTimeSeconds ?? 0) * 1000,
+        );
         options?.abortSignal?.addEventListener('abort', () => {
+          clearTimeout(timer);
           resolve({ Messages: [] });
         });
       });
@@ -717,6 +727,32 @@ describe('[3.10] broadcast queues of gone instances', () => {
       (l) => l.message === 'a subscription of a removed broadcast queue could not be removed',
     );
     assert.equal(warned.length, 2);
+    await consumer.stop();
+    await broker.close();
+  });
+
+  test('[3.10.10] a queue removed under its running consumer is created, subscribed and tagged again', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount();
+    const lines = logger.$testCapture();
+    const broker = BrokerAws.create('back').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    const url = aws.urlOf('billing_cache-clear_pod-a.fifo');
+    const endpoint = aws.queueArnOf('billing_cache-clear_pod-a.fifo');
+    // What the reaper of another instance does after a long outage of this one.
+    aws.queues.delete(url);
+    for (const [arn, s] of aws.subscriptions) {
+      if (s.endpoint === endpoint) {
+        aws.subscriptions.delete(arn);
+      }
+    }
+    await vi.advanceTimersByTimeAsync(21_000);
+    testMatch.like(aws.queues.get(url)?.tags, { 'leyyo:instance': 'pod-a' });
+    assert.ok([...aws.subscriptions.values()].some((s) => s.endpoint === endpoint));
+    assert.ok(
+      lines.some((l) => l.message === 'the queue of a consumer was gone; it is created again'),
+    );
     await consumer.stop();
     await broker.close();
   });

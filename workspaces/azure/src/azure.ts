@@ -295,6 +295,7 @@ export class BrokerAzure extends BrokerBase<
           if (!isNoSession(next.error)) {
             failures++;
             this._failed(next.error, topic, options.group);
+            await this._resubscribe(next.error, topic, subscription, options);
             await this.wait(this.retryDelayOf(failures), signal);
           }
           continue;
@@ -316,6 +317,7 @@ export class BrokerAzure extends BrokerBase<
           }
           failures++;
           this._failed(e, topic, options.group);
+          await this._resubscribe(e, topic, subscription, options);
           if (receiver === plain) {
             // A new receiver on the next try; the broken one may not recover.
             plain = undefined;
@@ -330,6 +332,34 @@ export class BrokerAzure extends BrokerBase<
       }
     } finally {
       await plain?.close().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Creates the subscription again when a receive failed because it is gone: a broadcast one is
+   * deleted by Service Bus after `autoDeleteOnIdle` (5 minutes), so an instance cut off longer
+   * comes back to none; one deleted by hand alike.
+   */
+  private async _resubscribe(
+    e: unknown,
+    topic: string,
+    subscription: string,
+    options: WireConsumerOptions,
+  ): Promise<void> {
+    if ((e as { code?: unknown } | undefined)?.code !== 'MessagingEntityNotFound') {
+      return;
+    }
+    try {
+      await this._subscribe(topic, subscription, options.isBroadcast);
+      log.warn('the subscription of a consumer was gone; it is created again', {
+        topic,
+        group: options.group,
+      });
+    } catch (again) {
+      log.error('the subscription of a consumer could not be created again', again, {
+        topic,
+        group: options.group,
+      });
     }
   }
 
