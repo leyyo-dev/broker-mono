@@ -13,6 +13,12 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
    * faster, but messages of one key may then be handled out of order.
    */
   readonly concurrency?: number | undefined;
+  /**
+   * The delivery-limit of the quorum queues: 20 when missing, RabbitMQ 4's default. Set it to the
+   * limit a policy gives the queues. A message not handled on this delivery goes to the dead
+   * letters of its topic, where the queue would drop it.
+   */
+  readonly deliveryLimit?: number | undefined;
 }
 
 /**
@@ -26,6 +32,8 @@ export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   @Field('text') @Secret() @Sealed() url!: string;
   /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
   @Field('integer | undefined') concurrency: number | undefined;
+  /** `BROKER_RABBITMQ_DELIVERY_LIMIT`: the delivery-limit of the quorum queues; 20 when missing. */
+  @Field('integer | undefined') deliveryLimit: number | undefined;
   /** `BROKER_RABBITMQ_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
@@ -34,6 +42,8 @@ export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   @Field('integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `BROKER_RABBITMQ_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_RABBITMQ_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

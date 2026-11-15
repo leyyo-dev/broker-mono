@@ -60,18 +60,75 @@ BrokerAws.create('local')
 - SNS names cannot have dots: the names use `_` for them and FIFO ones end with `.fifo`
   (`orders.order-created` → `orders_order-created.fifo`, `BrokerAws.topicNameOf`,
   `BrokerAws.queueNameOf`). A queue name longer than 80 characters ends with a hash.
-- A broadcast group (`isBroadcast`) gets a queue that is removed when it stops. A queue of an
-  instance that died stays; remove it by hand or with a lifecycle rule.
+- A broadcast group (`isBroadcast`, also the answers of the hook transport) gets a queue of its
+  own, `<service>_<purpose>_<instance>` with the pod's `HOSTNAME`, removed with its subscriptions
+  when it stops. See "Broadcast queues of gone instances" for the pods that die without stopping.
 - `<topic>.dlq` has a queue of its own, so dead letters are kept (14 days, the most SQS allows).
 - A queue gets the messages published after it subscribed: `fromBeginning` has nothing to replay.
 - `concurrency` (1 to 10, 1 by default) is how many messages a consumer receives at once; they are
   handled in order. `visibilitySeconds` (60 by default) is how long a received message is hidden
-  from the other instances; a longer handler keeps it hidden.
+  from the other instances; every message of a batch is kept hidden from its receipt until it is
+  settled, so a longer handler, or a long wait for its turn, keeps it hidden.
+- A message that is not the SNS envelope the broker publishes (not JSON, no `TopicArn` or
+  `Message`, a broken `headers` attribute: a raw delivery or a body someone else wrote) goes to
+  `<topic>.dlq` at once, with its body as it came and `dlq-error: BrokerEnvelopeInvalidError`, and
+  is deleted; trying it again would never help. Its topic is the one of its `TopicArn`, else the
+  group's first. On a `.dlq` topic it is dropped, like a dead letter the base cannot handle. The
+  queues have no `RedrivePolicy`: the retries run in the process, and the dead letters go to the
+  `.dlq` topic, not to an SQS queue of the group.
 - SNS has no message key and takes at most ten attributes: the headers, with the key as
   `message-key`, travel as one attribute in JSON. The SNS message id is `messaging.messageId`.
 - The policy of a queue lets only the SNS topics of its group write to it (`ArnEquals` on
   `aws:SourceArn`). A group that adds topics adds them to the policy when it subscribes; the topics
   it named before stay, since another instance of the group may still read them.
+
+## Broadcast queues of gone instances
+
+SQS has no idle deletion (Azure has `autoDeleteOnIdle`, GCP `expirationPolicy`, NATS
+`inactive_threshold`, RabbitMQ exclusive queues), and every pod has a new `HOSTNAME`: the queue
+of a pod killed without a graceful stop (OOM, `SIGKILL`, a lost node) would get every broadcast
+message for ever, and its subscription would hold one of the 100 a FIFO topic takes. So:
+
+- Every broadcast queue is tagged `leyyo:broadcast=true`, `leyyo:group=<service>.<purpose>`,
+  `leyyo:instance=<instance>` and `leyyo:seen=<epoch ms>`. The running pod renews `leyyo:seen`
+  every `broadcastHeartbeatMs` (5 minutes).
+- Every pod runs a reaper within a minute of its first broadcast queue, then every
+  `broadcastReapIntervalMs` (30 minutes, give or take a quarter, so the pods spread out). It lists
+  the queues of its services (`<service>_` prefixes), reads their tags, and removes those tagged as
+  broadcast queues of another instance and not seen for `broadcastStaleMs` (1 hour): the queue,
+  then its subscriptions (the topics named in its policy). It reads the tags again right before the
+  deletion, in case the pod came back. Each removal is logged at `info` with the queue name.
+- One run looks at `broadcastReapMax` (100) queues at most; the next run goes on from there.
+- Queues without the tags are never touched: shared groups, dead letter queues, and broadcast
+  queues of versions before the tags (remove those by hand once).
+- A broadcast queue keeps a message `broadcastRetentionSeconds` (1 hour) instead of 14 days: a
+  broadcast message is worth nothing to a pod that is gone, and a running pod reads it at once.
+- A queue that exists with other attributes (a pod that comes back under the same name after an
+  upgrade, another `visibilitySeconds`) is taken over and set to the new ones.
+- `broadcastStaleMs` is at least twice `broadcastHeartbeatMs`, or the connect fails with
+  `leyyo.broker.aws.broadcast-stale-too-short`; a value out of its range fails with
+  `leyyo.broker.aws.invalid-broadcast-limits`. `broadcastReapIntervalMs: 0` turns the reaper off
+  (another tool cleans up).
+- A missing permission is logged at `warn` and never stops a consumer; the queues of dead pods
+  stay until the role has it. Beside what the broker needs anyway (`sqs:CreateQueue`,
+  `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`, `sqs:DeleteQueue`, `sns:Subscribe`,
+  `sns:Unsubscribe`, ...), the role needs:
+
+  | Permission                     | For                                                   |
+  | ------------------------------ | ----------------------------------------------------- |
+  | `sqs:TagQueue`                 | the tags and the heartbeat                            |
+  | `sqs:ListQueues`               | finding the queues of the services                    |
+  | `sqs:ListQueueTags`            | telling broadcast queues and their last heartbeat     |
+  | `sqs:GetQueueUrl`              | taking over a queue that exists with other attributes |
+  | `sns:ListSubscriptionsByTopic` | finding the subscriptions of a removed queue          |
+
+| Option                      | Environment variable                     | Default                 |
+| --------------------------- | ---------------------------------------- | ----------------------- |
+| `broadcastHeartbeatMs`      | `BROKER_AWS_BROADCAST_HEARTBEAT_MS`      | 300000 (5 minutes)      |
+| `broadcastStaleMs`          | `BROKER_AWS_BROADCAST_STALE_MS`          | 3600000 (1 hour)        |
+| `broadcastReapIntervalMs`   | `BROKER_AWS_BROADCAST_REAP_INTERVAL_MS`  | 1800000 (30 min), 0 off |
+| `broadcastReapMax`          | `BROKER_AWS_BROADCAST_REAP_MAX`          | 100                     |
+| `broadcastRetentionSeconds` | `BROKER_AWS_BROADCAST_RETENTION_SECONDS` | 3600 (60 at least)      |
 
 <!-- lists:start -->
 

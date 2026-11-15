@@ -62,9 +62,29 @@ await main.subscribe({
   its `@Input` is not tried again. `retries` is at most 100, the waits at most 300000 ms. A stop
   (of the subscription, a pause, a close) ends the wait at once: the message is not handled and
   comes again, never to the dead letters.
-- One try of a handler takes at most `handlerTimeoutMs` (60000 by default, 1 to 3600000); a longer
-  one fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again like any failure. The
-  handler itself is not stopped (a promise cannot be cancelled), so it must be safe to run twice.
+- One try of a handler takes at most `handlerTimeoutMs` (60000 by default, 1 to 3600000). When it
+  passes, the try's `message.signal` (`ctx.get(EVENT_MESSAGE).signal` in a listener) is aborted
+  with `HandlerTimeoutError` of `@leyyo/core`, and the broker waits up to `handlerGraceMs` (5 % of
+  the timeout, at least 1000; 0 to 600000) for the handler to end. One that ends in that time
+  failed with the timeout and is tried again like any failure. One that does not is logged as an
+  error (`a timed-out handler did not end within its grace`), and the message is not tried again
+  in the process: it fails back to the driver (not to the dead letters), and the broker's own
+  redelivery decides when it comes again. So two tries of one message never run side by side in
+  a process. A promise cannot be cancelled: **a handler must honour its signal** (pass it to
+  `fetch` and to the drivers it calls, check `signal.aborted` between steps) and must still be
+  idempotent, since a redelivered message may run on another pod, or here once the stuck try
+  ended.
+  ```ts
+  await broker.subscribe({
+    topics: 'orders.order-created',
+    purpose: 'invoice-generator',
+    handler: async (message) => {
+      const answer = await fetch(url, { signal: message.signal });
+      message.signal.throwIfAborted();
+      await invoices.create(await answer.json());
+    },
+  });
+  ```
 - A received message without `data-version` is version 1; one whose `data-version` is not a
   positive integer is dropped with a warning (`result` `dropped`). `publish` refuses such a
   `dataVersion` (`leyyo.broker.invalid-data-version`).
@@ -107,8 +127,9 @@ BrokerKafka.create()
 
 - The name is `main` without one; another name reads its own keys, `BROKER_{DRIVER}_{NAME}_*`.
 - A config is read at bootstrap, after the config is loaded, and only when a broker uses it.
-- `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs` and `isBaggageTrusted` are
-  options of every driver (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
+- `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`, `handlerGraceMs` and
+  `isBaggageTrusted` are options of every driver (`BROKER_{DRIVER}_RETRIES`, ...,
+  `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`, `BROKER_{DRIVER}_HANDLER_GRACE_MS`,
   `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`).
 - `.native(...)` takes the library's own options (TLS objects, credentials, timeouts); the options
   win over them where both set a value, with a warning (`warnOverridden` of `BrokerBase`).

@@ -58,6 +58,16 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
   of its topics. Every group gets every message; the instances of a group share them.
 - A broadcast group (`isBroadcast`) gets an exclusive queue that goes with its connection.
 - `<topic>.dlq` has a queue of its own, so dead letters stay until they are read.
+- A quorum queue drops a message that was given back more often than its delivery-limit (20 by
+  default since RabbitMQ 4.0), since the queues have no dead-letter exchange (a group reads
+  several topics, and a new queue argument would fail every queue declared before it with
+  `PRECONDITION_FAILED`). A message is given back only when the broker did not handle it: its dead
+  letters could not be written, a timed-out handler still ran after its grace, or the consumer
+  stopped. The driver counts the deliveries (`x-delivery-count`): a message not handled on its
+  `deliveryLimit`-th delivery (`BROKER_RABBITMQ_DELIVERY_LIMIT`, 20 by default, 1 to 1000) goes to
+  `<topic>.dlq` with `dlq-error`, and a dead letter goes back to its queue as a new message, so
+  nothing is dropped. Set `deliveryLimit` to the limit when a policy gives the queues another one
+  (`delivery-limit`); a lower policy limit would drop first.
 - A queue gets the messages published after it was bound: a message sent before any group
   subscribed is dropped, and `fromBeginning` has nothing to replay.
 - `concurrency` (1 by default) is how many messages a consumer handles at once; 1 keeps the order

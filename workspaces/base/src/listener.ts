@@ -49,8 +49,13 @@ export interface ListenerOptions {
   readonly retryDelayMs?: number;
   /** The longest wait between two tries; the broker's `retryMaxDelayMs` by default. */
   readonly retryMaxDelayMs?: number;
-  /** How long one try of a method may take; the broker's `handlerTimeoutMs` by default. */
+  /**
+   * How long one try of a method may take; the broker's `handlerTimeoutMs` by default. When it
+   * passes, `ctx.get(EVENT_MESSAGE).signal` is aborted; a method honours it.
+   */
   readonly handlerTimeoutMs?: number;
+  /** How long a timed-out try may take to end; the broker's `handlerGraceMs` by default. */
+  readonly handlerGraceMs?: number;
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
@@ -261,6 +266,7 @@ class ListenerPoolImpl implements ListenerPool {
         ...(options.handlerTimeoutMs === undefined
           ? {}
           : { handlerTimeoutMs: options.handlerTimeoutMs }),
+        ...(options.handlerGraceMs === undefined ? {} : { handlerGraceMs: options.handlerGraceMs }),
       },
     };
   }

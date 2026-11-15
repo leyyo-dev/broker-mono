@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { connections, logger, systemInfo } from '@leyyo/core';
+import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -14,6 +14,7 @@ import {
 import {
   Connection,
   ConsumerStatus,
+  type AsyncMessage,
   type ConnectionOptions,
   type Publisher,
 } from 'rabbitmq-client';
@@ -53,6 +54,12 @@ interface Connected {
  * broadcast group gets an exclusive queue that goes with its connection. `<topic>.dlq` also gets a
  * queue of its own, so dead letters are kept until someone reads them. A queue receives the
  * messages published after it was bound: `fromBeginning` has nothing to replay.
+ *
+ * A quorum queue drops a message given back more than its delivery-limit (20 by default since
+ * RabbitMQ 4.0) without a dead-letter exchange. The queues are declared without one (a group reads
+ * several topics, and a changed argument would fail every queue declared before), so the driver
+ * guards it: a message not handled on its `deliveryLimit`-th delivery goes to `<topic>.dlq`, and a
+ * dead letter goes back to its queue as a new message, instead of being given back once more.
  */
 export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOptions> {
   private readonly _library: BrokerRabbitmqNative;
@@ -180,6 +187,22 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   protected consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { client } = this._ready();
     const concurrency = this.resolved().concurrency ?? 1;
+    const deliveryLimit = this.resolved().deliveryLimit;
+    if (
+      deliveryLimit !== undefined &&
+      (!Number.isSafeInteger(deliveryLimit) || deliveryLimit < 1 || deliveryLimit > 1000)
+    ) {
+      throw new DeveloperError(
+        'leyyo.broker.rabbitmq.invalid-delivery-limit',
+        'deliveryLimit is an integer from 1 to 1000',
+        {
+          broker: this.name,
+          value: deliveryLimit,
+          hint: 'deliveryLimit is the delivery-limit of the quorum queues (20 by default since RabbitMQ 4.0, or the one of a policy); a message not handled on that delivery goes to the dead letters.',
+          fix: 'Set BROKER_RABBITMQ_DELIVERY_LIMIT to the delivery-limit of the queues, e.g. 20, or leave it out.',
+        },
+      );
+    }
     // A replay reads the queue that keeps the dead letters of the .dlq topic.
     const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
     const consumer = client.createConsumer(
@@ -194,28 +217,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         // A message the base could not handle (nor move to its dead letters) comes again.
         requeue: true,
       },
-      async (message) => {
-        const headers: Record<string, string> = {};
-        let key: string | undefined;
-        for (const [name, value] of Object.entries(message.headers ?? {})) {
-          const text = BrokerRabbitmq.headerTextOf(value);
-          if (text === undefined) {
-            continue;
-          }
-          if (name === BROKER_KEY_HEADER) {
-            key = text;
-          } else {
-            headers[name] = text;
-          }
-        }
-        await options.onMessage(message.exchange, {
-          ...(key === undefined ? {} : { key }),
-          value: message.rawBody.toString('utf8'),
-          headers,
-          ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
-        });
-        return ConsumerStatus.ACK;
-      },
+      (message) => this._handleMessage(queue, message, options),
     );
     // Kept for the consumer's life: a failed handler, ack or channel setup and a cancel by the
     // server are emitted as 'error', which would end the process without a listener. The client
@@ -254,6 +256,131 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       : Promise.reject(new BrokerUnavailableError({ broker: this.name, op: 'ping' }));
   }
 
+  /**
+   * Hands a message to the base. One the base did not handle (its dead letters could not be
+   * written, a timed-out handler still runs, the consumer stops) is given back to the queue,
+   * unless this is its `deliveryLimit`-th delivery: then the quorum queue would drop it, so it
+   * goes to the dead letters of its topic, or, when it is a dead letter, back to its queue as a
+   * new message (`_keep`).
+   */
+  private async _handleMessage(
+    queue: string,
+    message: AsyncMessage,
+    options: WireConsumerOptions,
+  ): Promise<ConsumerStatus> {
+    const headers: Record<string, string> = {};
+    let key: string | undefined;
+    for (const [name, value] of Object.entries(message.headers ?? {})) {
+      const text = BrokerRabbitmq.headerTextOf(value);
+      if (text === undefined || name === DELIVERY_COUNT_HEADER) {
+        continue;
+      }
+      if (name === BROKER_KEY_HEADER) {
+        key = text;
+      } else {
+        headers[name] = text;
+      }
+    }
+    // A dead letter put back by `_keep` comes through the default exchange; its topic is the one
+    // of its dead letters.
+    const topic =
+      message.exchange === '' && headers['dlq-topic'] !== undefined
+        ? headers['dlq-topic'] + BROKER_DLQ_SUFFIX
+        : message.exchange;
+    const wire: WireMessage = {
+      ...(key === undefined ? {} : { key }),
+      value: message.rawBody.toString('utf8'),
+      headers,
+      ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
+    };
+    try {
+      await options.onMessage(topic, wire);
+    } catch (e) {
+      // Earlier deliveries returned without being handled; this is one more.
+      const delivery = Number(message.headers?.[DELIVERY_COUNT_HEADER] ?? 0) + 1;
+      const limit = this.resolved().deliveryLimit ?? DEFAULT_DELIVERY_LIMIT;
+      if (!Number.isSafeInteger(delivery) || delivery < limit) {
+        // Not handled: the queue gives it again.
+        throw e;
+      }
+      await this._beforeDrop(queue, topic, message, wire, e, delivery, options.group);
+    }
+    return ConsumerStatus.ACK;
+  }
+
+  /**
+   * Keeps a message the quorum queue would drop: one of a topic goes to its dead letters, a dead
+   * letter back to the queue it came from, as a new message. When that fails too, the message is
+   * given back (and dropped by the queue), with an error log.
+   */
+  private async _beforeDrop(
+    queue: string,
+    topic: string,
+    message: AsyncMessage,
+    wire: WireMessage,
+    error: unknown,
+    delivery: number,
+    group: string,
+  ): Promise<void> {
+    const context = { broker: this.name, topic, group, delivery, messageId: message.messageId };
+    try {
+      if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
+        await this._keep(queue, message);
+        log.warn(
+          'a dead letter reached the delivery limit; it is put back as a new message',
+          error,
+          context,
+        );
+        return;
+      }
+      await this.send(topic + BROKER_DLQ_SUFFIX, [
+        {
+          ...(wire.key === undefined ? {} : { key: wire.key }),
+          value: wire.value,
+          headers: {
+            ...this.storedHeadersOf(wire.headers),
+            'dlq-error': error instanceof Error ? error.name : typeof error,
+            'dlq-attempts': String(delivery),
+            'dlq-topic': topic,
+          },
+        },
+      ]);
+      log.error(
+        'a message reached the delivery limit; it goes to the dead letters',
+        error,
+        context,
+      );
+    } catch (e) {
+      log.error(
+        'a message reached the delivery limit and could not be kept; the queue drops it',
+        e,
+        {
+          ...context,
+          cause: error,
+        },
+      );
+      throw error;
+    }
+  }
+
+  /** Puts a message back at the end of its queue as a new one, through the default exchange. */
+  private async _keep(queue: string, message: AsyncMessage): Promise<void> {
+    const headers = Object.fromEntries(
+      Object.entries(message.headers ?? {}).filter(([name]) => name !== DELIVERY_COUNT_HEADER),
+    );
+    await this._ready().publisher.send(
+      {
+        exchange: '',
+        routingKey: queue,
+        durable: true,
+        ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
+        ...(message.contentType === undefined ? {} : { contentType: message.contentType }),
+        headers,
+      },
+      message.rawBody,
+    );
+  }
+
   /** The connect timeout of `.native(...)`, 10 s by default; always positive, as 0 would never end. */
   private _connectTimeoutMs(): number {
     const given = this._library.connectionTimeout;
@@ -267,3 +394,9 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
 
 /** Queues of groups and dead letters are quorum queues: replicated, kept on disk. */
 const QUORUM = { 'x-queue-type': 'quorum' } as const;
+
+/** The header in which a quorum queue counts the deliveries of a message that were given back. */
+const DELIVERY_COUNT_HEADER = 'x-delivery-count';
+
+/** The delivery-limit of a quorum queue since RabbitMQ 4.0, when no policy sets another. */
+const DEFAULT_DELIVERY_LIMIT = 20;

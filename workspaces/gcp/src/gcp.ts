@@ -1,9 +1,10 @@
-import { logger } from '@leyyo/core';
+import { connections, logger } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
+  BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -194,11 +195,14 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
         closeOptions: { behavior: 'WAIT' },
       }),
     );
+    const stopping = new AbortController();
     const chains = subscriptions.map((s, index) =>
-      this._listen(s, options.topics[index] ?? '', options),
+      this._listen(s, names[index] ?? '', options.topics[index] ?? '', options, stopping.signal),
     );
     return {
       stop: async () => {
+        // A close from here on is the stop's own: no subscription opens again.
+        stopping.abort();
         // The stream stops at once; the close waits until the messages in hand are acknowledged.
         await Promise.all(subscriptions.map((s) => s.close()));
         await Promise.all(chains.map((c) => c.drain()));
@@ -229,20 +233,104 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   /**
    * Hands the messages of a subscription to the base one after the other, in the order they
    * came; acknowledges a handled one, and asks for one again that could not be handled.
+   *
+   * The library closes a subscription for good when its stream ends with a status it does not
+   * retry (`NOT_FOUND` once the subscription was deleted or a broadcast one expired,
+   * `PERMISSION_DENIED`, `UNAUTHENTICATED`). Until stopped, a closed one is reported down,
+   * created again when missing and opened again, with a growing wait.
    */
   private _listen(
     subscription: Subscription,
+    name: string,
     topic: string,
     options: WireConsumerOptions,
+    stopping: AbortSignal,
   ): { readonly drain: () => Promise<void> } {
     let chain = Promise.resolve();
+    let reopening: Promise<void> | undefined;
+    let lastError: unknown;
+    // Closes in a row without a message between them: the wait before the next open grows.
+    const state = { failures: 0 };
     subscription.on('message', (message: Message) => {
+      state.failures = 0;
       chain = chain.then(() => this._handleOne(topic, message, options));
     });
     subscription.on('error', (e: unknown) => {
+      lastError = e;
       log.error('a subscription failed', e, { topic, group: options.group });
     });
-    return { drain: () => chain };
+    subscription.on('close', () => {
+      if (stopping.aborted || reopening !== undefined) {
+        return;
+      }
+      const params = { broker: this.name, op: 'receive' };
+      const error =
+        lastError === undefined
+          ? new BrokerUnavailableError(params)
+          : BrokerUnavailableError.from(lastError, params);
+      lastError = undefined;
+      log.error('a subscription closed; opening it again', error, {
+        topic,
+        group: options.group,
+        subscription: name,
+      });
+      connections.find('broker', this.name)?.report(error);
+      reopening = this._reopen(subscription, name, topic, options, state, stopping).finally(() => {
+        reopening = undefined;
+      });
+    });
+    return {
+      drain: async () => {
+        await reopening;
+        await chain;
+      },
+    };
+  }
+
+  /**
+   * Creates a closed subscription again when it is missing (a broadcast one with its expiry) and
+   * opens it, after a wait that grows with the closes in a row; until it works or it is stopped.
+   */
+  private async _reopen(
+    subscription: Subscription,
+    name: string,
+    topic: string,
+    options: WireConsumerOptions,
+    state: { failures: number },
+    stopping: AbortSignal,
+  ): Promise<void> {
+    // A function, so the compiler does not take the state before an await for the one after it.
+    const isStopped = (): boolean => stopping.aborted;
+    for (;;) {
+      state.failures++;
+      await this.wait(this.retryDelayOf(state.failures), stopping);
+      if (isStopped()) {
+        return;
+      }
+      if (!this.isConnected) {
+        continue;
+      }
+      try {
+        await this._subscribe(name, topic, options.isBroadcast);
+        if (isStopped()) {
+          return;
+        }
+        subscription.open();
+        connections.find('broker', this.name)?.report();
+        log.info('a subscription opened again', {
+          topic,
+          group: options.group,
+          subscription: name,
+        });
+        return;
+      } catch (e) {
+        log.warn('a subscription could not open again; trying later', e, {
+          topic,
+          group: options.group,
+          subscription: name,
+        });
+      }
+    }
   }
 
   private async _handleOne(

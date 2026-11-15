@@ -27,6 +27,22 @@ export interface BrokerNatsOptions extends BrokerOptions {
    * when missing. A handler that runs longer keeps its message with progress signals.
    */
   readonly ackWaitMs?: number | undefined;
+  /**
+   * How long the stream of a topic of the application keeps a message, in milliseconds; 604800000
+   * (7 days) when missing, from 60000 to a year. Set on the stream when it is made, and on a stream
+   * made before with other limits when it is next used.
+   */
+  readonly streamMaxAgeMs?: number | undefined;
+  /**
+   * How long the stream of dead letters (`<topic>.dlq`) keeps one, in milliseconds; 1209600000
+   * (14 days) when missing, from 60000 to a year. Replay them before.
+   */
+  readonly dlqMaxAgeMs?: number | undefined;
+  /**
+   * The most bytes the stream of a topic of the application (and of its dead letters) keeps; no
+   * limit when missing, at least 1048576. The oldest messages go first when it is full.
+   */
+  readonly streamMaxBytes?: number | undefined;
 }
 
 /**
@@ -48,6 +64,12 @@ export class BrokerNatsConfig implements BrokerNatsOptions {
   @Field('integer | undefined') concurrency: number | undefined;
   /** `BROKER_NATS_ACK_WAIT_MS`: how long the server waits for an acknowledgement; 60000 when missing. */
   @Field('integer | undefined') ackWaitMs: number | undefined;
+  /** `BROKER_NATS_STREAM_MAX_AGE_MS`: how long a stream of the application keeps a message; 7 days when missing. */
+  @Field('integer | undefined') streamMaxAgeMs: number | undefined;
+  /** `BROKER_NATS_DLQ_MAX_AGE_MS`: how long a stream of dead letters keeps one; 14 days when missing. */
+  @Field('integer | undefined') dlqMaxAgeMs: number | undefined;
+  /** `BROKER_NATS_STREAM_MAX_BYTES`: the most bytes a stream of the application keeps; no limit when missing. */
+  @Field('integer | undefined') streamMaxBytes: number | undefined;
   /** `BROKER_NATS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `BROKER_NATS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
@@ -56,6 +78,8 @@ export class BrokerNatsConfig implements BrokerNatsOptions {
   @Field('integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_NATS_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `BROKER_NATS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_NATS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

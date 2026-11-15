@@ -25,6 +25,25 @@ export interface BrokerAwsOptions extends BrokerOptions {
    * the broker promises; true when missing. `false` gives standard ones: more throughput, no order.
    */
   readonly fifo?: boolean | undefined;
+  /**
+   * How often a running instance renews `leyyo:seen` on its broadcast queues, in ms; 300000 (5
+   * minutes) when missing.
+   */
+  readonly broadcastHeartbeatMs?: number | undefined;
+  /**
+   * A broadcast queue not seen for this long belongs to a gone instance and is removed with its
+   * subscriptions, in ms; 3600000 (1 hour) when missing. At least twice `broadcastHeartbeatMs`.
+   */
+  readonly broadcastStaleMs?: number | undefined;
+  /**
+   * How often every instance looks for broadcast queues of gone instances, in ms, give or take a
+   * quarter; 1800000 (30 minutes) when missing, 0 turns it off.
+   */
+  readonly broadcastReapIntervalMs?: number | undefined;
+  /** The most queues one look takes; the next goes on from there. 100 when missing. */
+  readonly broadcastReapMax?: number | undefined;
+  /** How long a broadcast queue keeps a message, in seconds (60 at least); 3600 when missing. */
+  readonly broadcastRetentionSeconds?: number | undefined;
 }
 
 /**
@@ -44,6 +63,16 @@ export class BrokerAwsConfig implements BrokerAwsOptions {
   @Field('integer | undefined') visibilitySeconds: number | undefined;
   /** `BROKER_AWS_FIFO`: FIFO topics and queues; true when missing. */
   @Field('boolean | undefined') @Sealed() fifo: boolean | undefined;
+  /** `BROKER_AWS_BROADCAST_HEARTBEAT_MS`: how often a broadcast queue is marked alive; 300000 when missing. */
+  @Field('integer | undefined') broadcastHeartbeatMs: number | undefined;
+  /** `BROKER_AWS_BROADCAST_STALE_MS`: when a broadcast queue not seen is removed; 3600000 when missing. */
+  @Field('integer | undefined') broadcastStaleMs: number | undefined;
+  /** `BROKER_AWS_BROADCAST_REAP_INTERVAL_MS`: how often gone queues are looked for; 1800000 when missing, 0 off. */
+  @Field('integer | undefined') broadcastReapIntervalMs: number | undefined;
+  /** `BROKER_AWS_BROADCAST_REAP_MAX`: the most queues one look takes; 100 when missing. */
+  @Field('integer | undefined') broadcastReapMax: number | undefined;
+  /** `BROKER_AWS_BROADCAST_RETENTION_SECONDS`: how long a broadcast queue keeps a message; 3600 when missing. */
+  @Field('integer | undefined') broadcastRetentionSeconds: number | undefined;
   /** `BROKER_AWS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
   @Field('integer | undefined') retries: number | undefined;
   /** `BROKER_AWS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
@@ -52,6 +81,8 @@ export class BrokerAwsConfig implements BrokerAwsOptions {
   @Field('integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_AWS_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `BROKER_AWS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_AWS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

@@ -58,9 +58,14 @@ BrokerNats.create('events')
 - A broadcast group (`isBroadcast`) gets a consumer of its own, removed when it stops or five minutes
   after its instance is gone.
 - `<topic>.dlq` is a stream too, so dead letters stay until they are read.
-- The streams of the application keep every message; those of Leyyo's own topics (`leyyo.*`, the
-  hook transport) keep a message a day, the answers of hook requests (`leyyo.*.reply`) an hour
-  (`BrokerNats.maxAgeOf`). A Leyyo stream made without the limit gets it on its next use.
+- The streams of the application keep a message 7 days (`streamMaxAgeMs`,
+  `BROKER_NATS_STREAM_MAX_AGE_MS`), their dead letters 14 days (`dlqMaxAgeMs`,
+  `BROKER_NATS_DLQ_MAX_AGE_MS`; replay them before), and at most `streamMaxBytes` bytes each
+  (`BROKER_NATS_STREAM_MAX_BYTES`, no limit by default; the oldest go first when full). Those of
+  Leyyo's own topics (`leyyo.*`, the hook transport) keep a message a day, the answers of hook
+  requests (`leyyo.*.reply`) an hour (`BrokerNats.maxAgeOf`). A stream made before with other
+  limits (or none) gets these on its next use, so an upgrade bounds the streams of a running
+  system; a stream that should keep more is given a larger `streamMaxAgeMs`, never left unbounded.
 - The client reconnects without end (`maxReconnectAttempts: -1`; `.native(...)` may set another
   value). When the connection closes for good anyway (e.g. refused credentials), the broker is
   reported down, so its health check fails, and a new connection is opened with a growing wait

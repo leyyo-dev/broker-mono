@@ -42,6 +42,8 @@ export class BrokerKafkaConfig implements BrokerKafkaOptions {
   @Field('integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_KAFKA_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
   @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  /** `BROKER_KAFKA_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
+  @Field('integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_KAFKA_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

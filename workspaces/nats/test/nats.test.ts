@@ -115,8 +115,8 @@ describe.skipIf(servers === undefined)(
         }
       }, 40_000);
 
-      it('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application everything', async () => {
-        expect(BrokerNats.maxAgeOf('orders.order-placed')).toBeUndefined();
+      it('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application 7 days', async () => {
+        expect(BrokerNats.maxAgeOf('orders.order-placed')).toBe(7 * 24 * 3600_000);
         expect(BrokerNats.maxAgeOf('leyyo.sql.opened')).toBe(24 * 3600_000);
         expect(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply')).toBe(3600_000);
         const prefix = `a${String(process.pid)}x${String(Date.now())}`;

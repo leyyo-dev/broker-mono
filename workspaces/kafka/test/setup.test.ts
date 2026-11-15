@@ -120,3 +120,70 @@ describe('[3.5] sealed fields', () => {
     expect(sealed).toEqual(['brokers', 'clientId', 'ssl']);
   });
 });
+
+describe('[3.6] tries that outlast the poll interval', () => {
+  /** A connected client whose consumers keep the settings they were made with. */
+  const fakeKafka = (broker: BrokerKafka) => {
+    const settings: { kafkaJS: Record<string, unknown> }[] = [];
+    (broker as unknown as { _connected: unknown })._connected = {
+      kafka: {
+        consumer: (given: { kafkaJS: Record<string, unknown> }) => {
+          settings.push(given);
+          return {
+            connect: () => Promise.resolve(),
+            subscribe: () => Promise.resolve(),
+            run: () => Promise.resolve(),
+            disconnect: () => Promise.resolve(),
+          };
+        },
+      },
+      producer: { disconnect: () => Promise.resolve() },
+      admin: {
+        listTopics: () => Promise.resolve(['orders.order-created', 'orders.order-created.dlq']),
+        disconnect: () => Promise.resolve(),
+      },
+    };
+    return settings;
+  };
+
+  it('[3.6.1] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
+    const broker = BrokerKafka.create('evicted')
+      .configure({ brokers: ['localhost:1'], retries: 100, handlerTimeoutMs: 3_600_000 })
+      .attach();
+    const settings = fakeKafka(broker);
+    await expect(
+      broker.subscribe({
+        topics: 'orders.order-created',
+        purpose: 'billing',
+        handler: () => Promise.resolve(),
+      }),
+    ).rejects.toMatchObject({ code: 'leyyo.broker.kafka.handling-too-long' });
+    expect(settings).toHaveLength(0);
+  });
+
+  it('[3.6.2] the poll interval of a consumer outlasts its tries; the defaults keep the library one', async () => {
+    const broker = BrokerKafka.create('patient')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const settings = fakeKafka(broker);
+    // Defaults: 4 tries of 60 s with 3 s of grace and 7 s of waits stay within the library's 300 s.
+    const plain = await broker.subscribe({
+      topics: 'orders.order-created',
+      purpose: 'billing',
+      handler: () => Promise.resolve(),
+    });
+    // 6 tries of 10 min with 30 s of grace, 1 + 2 + 4 + 8 + 16 s of waits, and 30 s for the dead
+    // letter.
+    const slow = await broker.subscribe({
+      topics: 'orders.order-created',
+      purpose: 'reports',
+      retries: 5,
+      handlerTimeoutMs: 600_000,
+      handler: () => Promise.resolve(),
+    });
+    expect(settings[0]?.kafkaJS['rebalanceTimeout']).toBeUndefined();
+    expect(settings[1]?.kafkaJS['rebalanceTimeout']).toBe(6 * 630_000 + 31_000 + 30_000);
+    await plain.stop();
+    await slow.stop();
+  });
+});

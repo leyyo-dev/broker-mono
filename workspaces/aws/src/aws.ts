@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { logger } from '@leyyo/core';
+import { DeveloperError, logger } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -25,6 +25,7 @@ import {
   DeleteMessageCommand,
   DeleteQueueCommand,
   GetQueueAttributesCommand,
+  GetQueueUrlCommand,
   ReceiveMessageCommand,
   SetQueueAttributesCommand,
   SQSClient,
@@ -32,6 +33,8 @@ import {
   type SQSClientConfig,
 } from '@aws-sdk/client-sqs';
 import { BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
+import { BroadcastQueues, type BroadcastSettings } from './broadcast-queues.ts';
+import { BrokerEnvelopeInvalidError } from './errors/broker-envelope-invalid.error.ts';
 
 /** The clients of the AWS SDK: SNS for the topics, SQS for the queues of the groups. */
 export interface AwsSnsClient {
@@ -64,6 +67,11 @@ interface SnsEnvelope {
   readonly MessageAttributes?: Readonly<Record<string, { readonly Value?: string }>>;
 }
 
+/** A received message as the base takes it, or why it is not an SNS envelope. */
+type Unwrapped =
+  | { readonly topic: string; readonly wire: WireMessage }
+  | { readonly topic: string; readonly error: BrokerEnvelopeInvalidError };
+
 /** A queue of a group with its subscriptions. */
 interface BoundQueue {
   readonly url: string;
@@ -76,7 +84,9 @@ const MAX_QUEUE_NAME = 80;
 const FIFO = '.fifo';
 const WAIT_SECONDS = 20;
 /** Dead letters and unread messages are kept as long as SQS allows: 14 days. */
-const RETENTION_SECONDS = String(14 * 24 * 3600);
+const RETENTION_SECONDS = 14 * 24 * 3600;
+/** The shortest retention SQS allows. */
+const MIN_RETENTION_SECONDS = 60;
 
 const log = logger.named('leyyo.broker.aws');
 
@@ -89,14 +99,16 @@ const log = logger.named('leyyo.broker.aws');
  *
  * Topics and queues are FIFO by default: a message's key is its message group, so messages of one
  * key keep their order. SNS names cannot have dots, so the names use `_` for them and end with
- * `.fifo` (`orders.order-created` → `orders_order-created.fifo`). A broadcast group gets a queue that is removed when it stops.
- * `<topic>.dlq` also gets a queue, so dead letters are kept (14 days). A queue gets the messages
+ * `.fifo` (`orders.order-created` → `orders_order-created.fifo`). A broadcast group gets a queue
+ * that is removed when it stops, and by the other instances (`BroadcastQueues`) when its instance
+ * died without stopping. `<topic>.dlq` also gets a queue, so dead letters are kept (14 days). A queue gets the messages
  * published after it subscribed: `fromBeginning` has nothing to replay.
  */
 export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   private readonly _library: BrokerAwsNative;
   private _client: AwsSnsClient | undefined;
   private readonly _arns = new Map<string, string>();
+  private readonly _broadcasts: BroadcastQueues;
 
   /** The setup of an AWS broker. */
   static create(name?: string): BrokerAwsSetup {
@@ -114,6 +126,12 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   ) {
     super('aws-sns', name, settings, library);
     this._library = library ?? {};
+    this._broadcasts = new BroadcastQueues(
+      name,
+      () => this._ready(),
+      () => this._broadcastSettings(),
+      (policy) => this._sourcesOf(policy),
+    );
   }
 
   /** The SNS name of a topic: dots become `_`, which topics never have; FIFO ones end with `.fifo`. */
@@ -153,11 +171,15 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * Opens the clients and checks that SNS answers. The region and the endpoint of the options win
    * over those of `.native(...)`.
    * @throws {ConfigLoadError} when the config of the broker is wrong.
+   * @throws {DeveloperError} `leyyo.broker.aws.invalid-broadcast-limits` for a broadcast setting
+   * out of its range, `leyyo.broker.aws.broadcast-stale-too-short` for a `broadcastStaleMs` not
+   * above twice `broadcastHeartbeatMs`.
    */
   protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
+    this._checkBroadcast();
     const { region, endpoint } = this.resolved();
     const own = {
       ...(region === undefined ? {} : { region }),
@@ -183,6 +205,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const client = this._client;
     this._client = undefined;
     this._arns.clear();
+    this._broadcasts.close();
     client?.sns.destroy();
     client?.sqs.destroy();
     return Promise.resolve();
@@ -225,7 +248,14 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const { sns, sqs } = this._ready();
     // A replay reads the queue that keeps the dead letters of the .dlq topic.
     const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
-    const bound = await this._bind(BrokerAws.queueNameOf(queue, this._isFifo()), options.topics);
+    const bound = await this._bind(
+      BrokerAws.queueNameOf(queue, this._isFifo()),
+      options.topics,
+      options.isBroadcast,
+    );
+    if (options.isBroadcast) {
+      await this._broadcasts.adopt(bound.url, options.group);
+    }
     const abort = new AbortController();
     const done = this._loop(bound.url, options, abort.signal);
     return {
@@ -233,6 +263,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         abort.abort();
         await done;
         if (options.isBroadcast) {
+          this._broadcasts.release(bound.url);
           for (const arn of bound.subscriptions) {
             await sns.send(new UnsubscribeCommand({ SubscriptionArn: arn })).catch(() => undefined);
           }
@@ -264,21 +295,41 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * Creates the queue, lets the topics of the group write to it and subscribes it to them. The
    * queue's policy names each topic: the topics it named before stay (another instance of the group
    * may still read them) and new ones are added, so no other topic of the account can write to it.
+   * A broadcast queue keeps its messages `broadcastRetentionSeconds` (an hour by default): they
+   * are worth nothing to an instance that is gone. A queue that exists with other attributes (an
+   * older version, another `visibilitySeconds`) is taken over and set to the new ones.
    */
-  private async _bind(queue: string, topics: readonly string[]): Promise<BoundQueue> {
+  private async _bind(
+    queue: string,
+    topics: readonly string[],
+    isBroadcast = false,
+  ): Promise<BoundQueue> {
     const { sns, sqs } = this._ready();
     const arns = await Promise.all(topics.map((t) => this._arnOf(t)));
-    const created = await sqs.send(
-      new CreateQueueCommand({
-        QueueName: queue,
-        Attributes: {
-          VisibilityTimeout: String(this._visibility()),
-          MessageRetentionPeriod: RETENTION_SECONDS,
-          ...(this._isFifo() ? { FifoQueue: 'true' } : {}),
-        },
-      }),
-    );
-    const url = created.QueueUrl ?? '';
+    const retention = isBroadcast
+      ? (this.resolved().broadcastRetentionSeconds ?? 3600)
+      : RETENTION_SECONDS;
+    const changeable = {
+      VisibilityTimeout: String(this._visibility()),
+      MessageRetentionPeriod: String(retention),
+    };
+    let url: string;
+    try {
+      const created = await sqs.send(
+        new CreateQueueCommand({
+          QueueName: queue,
+          Attributes: { ...changeable, ...(this._isFifo() ? { FifoQueue: 'true' } : {}) },
+        }),
+      );
+      url = created.QueueUrl ?? '';
+    } catch (e) {
+      if ((e as { name?: unknown }).name !== 'QueueNameExists') {
+        throw e;
+      }
+      const found = await sqs.send(new GetQueueUrlCommand({ QueueName: queue }));
+      url = found.QueueUrl ?? '';
+      await sqs.send(new SetQueueAttributesCommand({ QueueUrl: url, Attributes: changeable }));
+    }
     const attributes = await sqs.send(
       new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['QueueArn', 'Policy'] }),
     );
@@ -346,23 +397,29 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         await this.wait(1000, signal);
         continue;
       }
-      for (const message of messages) {
-        await this._handleOne(url, message, options);
+      // Every message of the batch stays hidden from its receipt until it is settled; started
+      // only at its turn, the later ones of the batch would show up again and be handled twice.
+      const keeps = messages.map((m) => this._keep(url, m.ReceiptHandle ?? '', options.group));
+      try {
+        for (const [index, message] of messages.entries()) {
+          await this._handleOne(url, message, options, keeps[index]);
+        }
+      } finally {
+        keeps.forEach((stop) => {
+          stop();
+        });
       }
     }
   }
 
-  /** Hands one message to the base; deletes it when handled, or shows it again at once. */
-  private async _handleOne(
-    url: string,
-    message: Message,
-    options: WireConsumerOptions,
-  ): Promise<void> {
+  /**
+   * Extends the visibility of a message every half of it, so retries in the process may outlast
+   * it; answers what stops it.
+   */
+  private _keep(url: string, receipt: string, group: string): () => void {
     const { sqs } = this._ready();
-    const receipt = message.ReceiptHandle ?? '';
     const visibility = this._visibility();
-    // Retries in the process may outlast the visibility timeout; extending it keeps the message.
-    const keep = setInterval(
+    const timer = setInterval(
       () => {
         sqs
           .send(
@@ -373,39 +430,165 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             }),
           )
           .catch((e: unknown) => {
-            log.warn('could not keep a message hidden', e, { group: options.group });
+            log.warn('could not keep a message hidden', e, { group });
           });
       },
       Math.max(1000, (visibility * 1000) / 2),
     );
+    return () => {
+      clearInterval(timer);
+    };
+  }
+
+  /**
+   * Hands one message to the base; deletes it when handled, or shows it again at once. One that
+   * is not an SNS envelope goes to the dead letters at once (`_deadLetter`). `settled` stops
+   * keeping it hidden.
+   */
+  private async _handleOne(
+    url: string,
+    message: Message,
+    options: WireConsumerOptions,
+    settled: (() => void) | undefined,
+  ): Promise<void> {
+    const { sqs } = this._ready();
+    const receipt = message.ReceiptHandle ?? '';
     try {
-      const envelope = JSON.parse(message.Body ?? '{}') as SnsEnvelope;
-      const all = JSON.parse(
-        envelope.MessageAttributes?.[HEADERS_ATTRIBUTE]?.Value ?? '{}',
-      ) as Record<string, string>;
-      const { [BROKER_KEY_HEADER]: key, ...headers } = all;
-      const topicName = (envelope.TopicArn ?? '').split(':').pop() ?? '';
-      await options.onMessage(BrokerAws.topicOf(topicName), {
-        ...(key === undefined ? {} : { key }),
-        value: envelope.Message ?? 'null',
-        headers,
-        ...(envelope.MessageId === undefined ? {} : { messageId: envelope.MessageId }),
-      });
-      await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
-    } catch (e) {
-      log.error('a message comes again', e, { group: options.group });
-      await sqs
-        .send(
-          new ChangeMessageVisibilityCommand({
-            QueueUrl: url,
-            ReceiptHandle: receipt,
-            VisibilityTimeout: 0,
-          }),
-        )
-        .catch(() => undefined);
+      const unwrapped = this._unwrap(message, options);
+      if ('error' in unwrapped) {
+        await this._deadLetter(url, message, unwrapped.topic, unwrapped.error, options);
+        return;
+      }
+      try {
+        await options.onMessage(unwrapped.topic, unwrapped.wire);
+        await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+      } catch (e) {
+        log.error('a message comes again', e, { group: options.group });
+        await sqs
+          .send(
+            new ChangeMessageVisibilityCommand({
+              QueueUrl: url,
+              ReceiptHandle: receipt,
+              VisibilityTimeout: 0,
+            }),
+          )
+          .catch(() => undefined);
+      }
     } finally {
-      clearInterval(keep);
+      settled?.();
     }
+  }
+
+  /**
+   * The topic and the message of an SNS envelope, or why the body is not one. The topic of a
+   * body that names none is the group's first (its only one, unless the group reads several).
+   */
+  private _unwrap(message: Message, options: WireConsumerOptions): Unwrapped {
+    const fallback = options.topics[0] ?? '';
+    const invalid = (reason: string, cause?: unknown): Unwrapped => {
+      const params = { group: options.group, reason };
+      return {
+        topic: fallback,
+        error:
+          cause === undefined
+            ? new BrokerEnvelopeInvalidError(params)
+            : BrokerEnvelopeInvalidError.from(cause, params),
+      };
+    };
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(message.Body ?? '');
+    } catch (e) {
+      return invalid('the body is not JSON', e);
+    }
+    const {
+      TopicArn,
+      Message: value,
+      MessageId,
+      MessageAttributes,
+    } = (typeof envelope === 'object' && envelope !== null ? envelope : {}) as SnsEnvelope;
+    if (typeof TopicArn !== 'string' || typeof value !== 'string') {
+      return invalid('no TopicArn or Message');
+    }
+    const topic = BrokerAws.topicOf(TopicArn.split(':').pop() ?? '');
+    let all: unknown;
+    try {
+      all = JSON.parse(MessageAttributes?.[HEADERS_ATTRIBUTE]?.Value ?? '{}');
+    } catch (e) {
+      const failed = invalid('the headers attribute is not JSON', e);
+      return { ...failed, topic };
+    }
+    if (typeof all !== 'object' || all === null || Array.isArray(all)) {
+      return { ...invalid('the headers attribute is not an object'), topic };
+    }
+    const headers: Record<string, string> = {};
+    let key: string | undefined;
+    for (const [name, header] of Object.entries(all)) {
+      if (typeof header !== 'string') {
+        continue;
+      }
+      if (name === BROKER_KEY_HEADER) {
+        key = header;
+      } else {
+        headers[name] = header;
+      }
+    }
+    return {
+      topic,
+      wire: {
+        ...(key === undefined ? {} : { key }),
+        value,
+        headers,
+        ...(typeof MessageId === 'string' ? { messageId: MessageId } : {}),
+      },
+    };
+  }
+
+  /**
+   * Sends a message that is not an SNS envelope to `<topic>.dlq` with its body as it came, and
+   * deletes it: trying it again would show it again at once, without end, ahead of the rest of
+   * its batch (and of its FIFO group). One that came on a `.dlq` topic is dropped, like a dead
+   * letter the base could not handle. When the publish fails it stays hidden and comes again
+   * after the visibility timeout.
+   */
+  private async _deadLetter(
+    url: string,
+    message: Message,
+    topic: string,
+    error: BrokerEnvelopeInvalidError,
+    options: WireConsumerOptions,
+  ): Promise<void> {
+    const { sqs } = this._ready();
+    const receipt = message.ReceiptHandle ?? '';
+    const context = { topic, group: options.group, messageId: message.MessageId };
+    if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
+      log.error('a dead letter that is not an SNS envelope is dropped', error, context);
+    } else {
+      try {
+        await this.send(topic + BROKER_DLQ_SUFFIX, [
+          {
+            value: message.Body ?? '',
+            headers: {
+              'dlq-error': error.name,
+              'dlq-attempts': '0',
+              'dlq-topic': topic,
+            },
+          },
+        ]);
+      } catch (e) {
+        log.error('a message that is not an SNS envelope could not go to the dead letters', e, {
+          ...context,
+          cause: error,
+        });
+        return;
+      }
+      log.error('a message that is not an SNS envelope goes to the dead letters', error, context);
+    }
+    await sqs
+      .send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }))
+      .catch((e: unknown) => {
+        log.warn('could not delete a message that is not an SNS envelope', e, context);
+      });
   }
 
   /**
@@ -435,6 +618,57 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       }
     }
     return [...new Set(sources)].sort();
+  }
+
+  /** The settings of the broadcast queues, with their defaults. */
+  private _broadcastSettings(): BroadcastSettings {
+    const own = this.resolved();
+    return {
+      heartbeatMs: own.broadcastHeartbeatMs ?? 300_000,
+      staleMs: own.broadcastStaleMs ?? 3_600_000,
+      reapIntervalMs: own.broadcastReapIntervalMs ?? 1_800_000,
+      reapMax: own.broadcastReapMax ?? 100,
+    };
+  }
+
+  /** Checks the broadcast settings, before anything is opened. */
+  private _checkBroadcast(): void {
+    const { heartbeatMs, staleMs, reapIntervalMs, reapMax } = this._broadcastSettings();
+    const retention = this.resolved().broadcastRetentionSeconds ?? 3600;
+    const limits: [string, number, number, number][] = [
+      ['broadcastHeartbeatMs', heartbeatMs, 1000, 86_400_000],
+      ['broadcastReapIntervalMs', reapIntervalMs, 0, 86_400_000],
+      ['broadcastReapMax', reapMax, 1, 10_000],
+      ['broadcastRetentionSeconds', retention, MIN_RETENTION_SECONDS, RETENTION_SECONDS],
+    ];
+    for (const [option, value, least, most] of limits) {
+      if (!Number.isInteger(value) || value < least || value > most) {
+        throw new DeveloperError(
+          'leyyo.broker.aws.invalid-broadcast-limits',
+          `${option} is an integer from ${String(least)} to ${String(most)}`,
+          {
+            broker: this.name,
+            option,
+            value,
+            hint: 'The broadcast settings keep the queues of running instances alive and remove those of gone ones.',
+            fix: `Set ${option} within ${String(least)} to ${String(most)}, or leave it out for its default.`,
+          },
+        );
+      }
+    }
+    if (staleMs < 2 * heartbeatMs) {
+      throw new DeveloperError(
+        'leyyo.broker.aws.broadcast-stale-too-short',
+        'broadcastStaleMs is at least twice broadcastHeartbeatMs',
+        {
+          broker: this.name,
+          staleMs,
+          heartbeatMs,
+          hint: 'A queue not seen for broadcastStaleMs is removed; with less than two heartbeats in it, one late heartbeat would remove the queue of a running instance.',
+          fix: 'Raise BROKER_AWS_BROADCAST_STALE_MS (1 hour by default) or lower BROKER_AWS_BROADCAST_HEARTBEAT_MS (5 minutes by default).',
+        },
+      );
+    }
   }
 
   private _isFifo(): boolean {

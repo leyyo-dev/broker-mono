@@ -1,7 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
+import {
+  config,
+  DeveloperError,
+  envSource,
+  logger,
+  registry,
+  Sealed,
+  stereotypes,
+} from '@leyyo/core';
 import { brokers } from '@leyyo/broker';
-import { BROKER_AWS_CONFIG, BrokerAws, BrokerAwsConfig, sns, sqs } from '@leyyo/broker-aws';
+import {
+  BROKER_AWS_CONFIG,
+  BrokerAws,
+  BrokerAwsConfig,
+  BrokerEnvelopeInvalidError,
+  sns,
+  sqs,
+} from '@leyyo/broker-aws';
+import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -140,5 +156,552 @@ describe('[3.6] sealed fields', () => {
       .map((e) => e.member)
       .sort();
     expect(sealed).toEqual(['endpoint', 'fifo', 'region']);
+  });
+});
+
+/** SNS and SQS of a test: the commands sent, a first batch to receive, then nothing until stopped. */
+const fakeAws = (batch: readonly object[]) => {
+  const account = 'arn:aws:sns:eu-central-1:123456789012';
+  const published: { topicArn: string; message: string; headers: Record<string, string> }[] = [];
+  const sqsCommands: unknown[] = [];
+  let isReceived = false;
+  vi.spyOn(sns.SNSClient.prototype, 'send').mockImplementation(((command: unknown) => {
+    if (command instanceof sns.CreateTopicCommand) {
+      return Promise.resolve({ TopicArn: `${account}:${command.input.Name ?? ''}` });
+    }
+    if (command instanceof sns.PublishCommand) {
+      published.push({
+        topicArn: command.input.TopicArn ?? '',
+        message: command.input.Message ?? '',
+        headers: JSON.parse(
+          command.input.MessageAttributes?.['headers']?.StringValue ?? '{}',
+        ) as Record<string, string>,
+      });
+    }
+    return Promise.resolve({});
+  }) as never);
+  vi.spyOn(sqs.SQSClient.prototype, 'send').mockImplementation(((
+    command: unknown,
+    options?: { abortSignal?: AbortSignal },
+  ) => {
+    sqsCommands.push(command);
+    if (command instanceof sqs.CreateQueueCommand) {
+      return Promise.resolve({ QueueUrl: command.input.QueueName });
+    }
+    if (command instanceof sqs.GetQueueAttributesCommand) {
+      return Promise.resolve({ Attributes: { QueueArn: 'arn:aws:sqs:queue' } });
+    }
+    if (command instanceof sqs.ReceiveMessageCommand) {
+      if (!isReceived) {
+        isReceived = true;
+        return Promise.resolve({ Messages: batch });
+      }
+      // A long poll that ends when the consumer stops.
+      return new Promise((resolve) => {
+        options?.abortSignal?.addEventListener('abort', () => {
+          resolve({ Messages: [] });
+        });
+      });
+    }
+    return Promise.resolve({});
+  }) as never);
+  return { account, published, sqsCommands };
+};
+
+interface Consuming {
+  consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+}
+
+describe('[3.7] a body that is not an SNS envelope', () => {
+  it('[3.7.1] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
+    const aws = fakeAws([{ Body: 'not json', ReceiptHandle: 'r1', MessageId: 'm1' }]);
+    const broker = BrokerAws.create('raw').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const onMessage = vi.fn(() => Promise.resolve());
+    const consumer = await (broker as unknown as Consuming).consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage,
+    });
+    await vi.waitFor(() => {
+      expect(aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand)).toBe(true);
+    });
+    await consumer.stop();
+    await broker.close();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(aws.published).toEqual([
+      {
+        topicArn: `${aws.account}:${BrokerAws.topicNameOf('orders.order-created.dlq')}`,
+        message: 'not json',
+        headers: {
+          'dlq-error': 'BrokerEnvelopeInvalidError',
+          'dlq-attempts': '0',
+          'dlq-topic': 'orders.order-created',
+        },
+      },
+    ]);
+    const shownAgain = aws.sqsCommands.filter(
+      (c) => c instanceof sqs.ChangeMessageVisibilityCommand && c.input.VisibilityTimeout === 0,
+    );
+    expect(shownAgain).toEqual([]);
+  });
+
+  it('[3.7.2] an envelope with broken headers goes to the dead letters of its own topic', async () => {
+    const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-paid')}`;
+    const body = JSON.stringify({
+      TopicArn: arn,
+      Message: '{}',
+      MessageAttributes: { headers: { Type: 'String', Value: '{broken' } },
+    });
+    const aws = fakeAws([{ Body: body, ReceiptHandle: 'r1' }]);
+    const broker = BrokerAws.create('broken').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const onMessage = vi.fn(() => Promise.resolve());
+    const consumer = await (broker as unknown as Consuming).consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created', 'orders.order-paid'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage,
+    });
+    await vi.waitFor(() => {
+      expect(aws.sqsCommands.some((c) => c instanceof sqs.DeleteMessageCommand)).toBe(true);
+    });
+    await consumer.stop();
+    await broker.close();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(aws.published.map((p) => [p.topicArn, p.message, p.headers['dlq-topic']])).toEqual([
+      [`${arn.slice(0, -'.fifo'.length)}_dlq.fifo`, body, 'orders.order-paid'],
+    ]);
+  });
+});
+
+describe('[3.8] a batch of messages', () => {
+  it('[3.8.1] every message of a batch stays hidden from its receipt until it is settled', async () => {
+    const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-created')}`;
+    const envelope = (id: string) => ({
+      Body: JSON.stringify({ TopicArn: arn, Message: '{}', MessageId: id }),
+      ReceiptHandle: `r-${id}`,
+    });
+    const aws = fakeAws([envelope('1'), envelope('2'), envelope('3')]);
+    vi.useFakeTimers();
+    try {
+      const broker = BrokerAws.create('batch')
+        .configure({ region: 'eu-central-1', concurrency: 3, visibilitySeconds: 60 })
+        .attach();
+      await broker.connect();
+      const kept = () =>
+        aws.sqsCommands
+          .filter(
+            (c): c is InstanceType<typeof sqs.ChangeMessageVisibilityCommand> =>
+              c instanceof sqs.ChangeMessageVisibilityCommand,
+          )
+          .map((c) => c.input.ReceiptHandle);
+      // Each handler takes 50 s: the third one's turn comes after 100 s.
+      const consumer = await (broker as unknown as Consuming).consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => new Promise<void>((resolve) => setTimeout(resolve, 50_000)),
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(kept().sort()).toEqual(['r-1', 'r-2', 'r-3']);
+      await vi.advanceTimersByTimeAsync(120_000);
+      const settled = kept().length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      // All three are deleted and none is kept any longer.
+      expect(kept()).toHaveLength(settled);
+      expect(aws.sqsCommands.filter((c) => c instanceof sqs.DeleteMessageCommand)).toHaveLength(3);
+      await consumer.stop();
+      await broker.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('[3.9] en texts', () => {
+  it('[3.9.1] every error class has a text', () => {
+    const errors = (en as Record<string, Record<string, string> | undefined>)[
+      'leyyo.broker.aws.error'
+    ];
+    expect(errors?.[BrokerEnvelopeInvalidError.name]).toBeTypeOf('string');
+  });
+});
+
+/** A queue of the fake SQS: its attributes (the policy among them) and its tags. */
+interface FakeQueue {
+  attributes: Record<string, string>;
+  tags: Record<string, string>;
+}
+
+/** An AWS error as the SDK throws it, told apart by its name. */
+const awsError = (name: string): Error => Object.assign(new Error(name), { name });
+
+/**
+ * SQS and SNS of an account: queues with their tags and policies, topics with their
+ * subscriptions, the commands sent by name; the commands named in `denied` fail with
+ * `AccessDenied`.
+ */
+const fakeAccount = (denied: ReadonlySet<string> = new Set()) => {
+  const region = 'arn:aws:sns:eu-central-1:123456789012';
+  const queues = new Map<string, FakeQueue>();
+  const subscriptions = new Map<string, { topicArn: string; endpoint: string }>();
+  const calls: { name: string; input: Record<string, unknown> }[] = [];
+  const urlOf = (name: string) => `https://sqs.eu-central-1.amazonaws.com/123456789012/${name}`;
+  const nameOf = (url: string) => url.slice(url.lastIndexOf('/') + 1);
+  const queueArnOf = (name: string) => `arn:aws:sqs:eu-central-1:123456789012:${name}`;
+  const topicArnOf = (topic: string) => `${region}:${BrokerAws.topicNameOf(topic)}`;
+  const subscribe = (topicArn: string, endpoint: string): string => {
+    for (const [arn, s] of subscriptions) {
+      if (s.topicArn === topicArn && s.endpoint === endpoint) {
+        return arn;
+      }
+    }
+    const arn = `${topicArn}:sub-${String(subscriptions.size + 1)}`;
+    subscriptions.set(arn, { topicArn, endpoint });
+    return arn;
+  };
+  /** Adds a queue of another instance, subscribed to the topics, with these tags. */
+  const add = (name: string, tags: Record<string, string>, topics: readonly string[] = []) => {
+    const sources = topics.map(topicArnOf);
+    queues.set(urlOf(name), {
+      attributes: {
+        MessageRetentionPeriod: '1209600',
+        Policy: JSON.stringify({
+          Statement: [{ Condition: { ArnEquals: { 'aws:SourceArn': sources } } }],
+        }),
+      },
+      tags: { ...tags },
+    });
+    for (const arn of sources) {
+      subscribe(arn, queueArnOf(name));
+    }
+  };
+  const record = (command: object) => {
+    const name = command.constructor.name;
+    calls.push({ name, input: (command as { input: Record<string, unknown> }).input });
+    return denied.has(name) ? Promise.reject(awsError('AccessDenied')) : undefined;
+  };
+  vi.spyOn(sns.SNSClient.prototype, 'send').mockImplementation(((command: object) => {
+    const refused = record(command);
+    if (refused !== undefined) {
+      return refused;
+    }
+    if (command instanceof sns.CreateTopicCommand) {
+      return Promise.resolve({ TopicArn: `${region}:${command.input.Name ?? ''}` });
+    }
+    if (command instanceof sns.SubscribeCommand) {
+      const arn = subscribe(command.input.TopicArn ?? '', command.input.Endpoint ?? '');
+      return Promise.resolve({ SubscriptionArn: arn });
+    }
+    if (command instanceof sns.ListSubscriptionsByTopicCommand) {
+      const found = [...subscriptions]
+        .filter(([, s]) => s.topicArn === command.input.TopicArn)
+        .map(([arn, s]) => ({ SubscriptionArn: arn, Endpoint: s.endpoint, Protocol: 'sqs' }));
+      return Promise.resolve({ Subscriptions: found });
+    }
+    if (command instanceof sns.UnsubscribeCommand) {
+      subscriptions.delete(command.input.SubscriptionArn ?? '');
+    }
+    return Promise.resolve({});
+  }) as never);
+  vi.spyOn(sqs.SQSClient.prototype, 'send').mockImplementation(((
+    command: object,
+    options?: { abortSignal?: AbortSignal },
+  ) => {
+    const refused = record(command);
+    if (refused !== undefined) {
+      return refused;
+    }
+    if (command instanceof sqs.CreateQueueCommand) {
+      const url = urlOf(command.input.QueueName ?? '');
+      const attributes = command.input.Attributes ?? {};
+      const found = queues.get(url);
+      if (found === undefined) {
+        queues.set(url, { attributes: { ...attributes }, tags: {} });
+      } else if (
+        Object.entries(attributes).some(([key, value]) => found.attributes[key] !== value)
+      ) {
+        return Promise.reject(awsError('QueueNameExists'));
+      }
+      return Promise.resolve({ QueueUrl: url });
+    }
+    if (command instanceof sqs.GetQueueUrlCommand) {
+      const url = urlOf(command.input.QueueName ?? '');
+      return queues.has(url)
+        ? Promise.resolve({ QueueUrl: url })
+        : Promise.reject(awsError('QueueDoesNotExist'));
+    }
+    const url = (command as { input: { QueueUrl?: string } }).input.QueueUrl ?? '';
+    const queue = queues.get(url);
+    if (command instanceof sqs.ListQueuesCommand) {
+      const prefix = command.input.QueueNamePrefix ?? '';
+      const after = command.input.NextToken ?? '';
+      const names = [...queues.keys()]
+        .map(nameOf)
+        .filter((n) => n.startsWith(prefix) && n > after)
+        .sort();
+      const max = command.input.MaxResults ?? 1000;
+      const page = names.slice(0, max);
+      return Promise.resolve({
+        QueueUrls: page.map(urlOf),
+        ...(names.length > max ? { NextToken: page.at(-1) } : {}),
+      });
+    }
+    if (command instanceof sqs.ReceiveMessageCommand) {
+      // A long poll that ends when the consumer stops.
+      return new Promise((resolve) => {
+        options?.abortSignal?.addEventListener('abort', () => {
+          resolve({ Messages: [] });
+        });
+      });
+    }
+    if (queue === undefined) {
+      return Promise.reject(awsError('QueueDoesNotExist'));
+    }
+    if (command instanceof sqs.GetQueueAttributesCommand) {
+      return Promise.resolve({
+        Attributes: { QueueArn: queueArnOf(nameOf(url)), ...queue.attributes },
+      });
+    }
+    if (command instanceof sqs.SetQueueAttributesCommand) {
+      Object.assign(queue.attributes, command.input.Attributes);
+    }
+    if (command instanceof sqs.TagQueueCommand) {
+      Object.assign(queue.tags, command.input.Tags);
+    }
+    if (command instanceof sqs.ListQueueTagsCommand) {
+      return Promise.resolve({ Tags: { ...queue.tags } });
+    }
+    if (command instanceof sqs.DeleteQueueCommand) {
+      queues.delete(url);
+    }
+    return Promise.resolve({});
+  }) as never);
+  return { queues, subscriptions, calls, add, urlOf, queueArnOf, topicArnOf };
+};
+
+/** The tags of a broadcast queue of `instance` in `billing.cache-clear`, last seen `agoMs` ago. */
+const broadcastTags = (instance: string, agoMs: number) => ({
+  'leyyo:broadcast': 'true',
+  'leyyo:group': 'billing.cache-clear',
+  'leyyo:instance': instance,
+  'leyyo:seen': String(Date.now() - agoMs),
+});
+
+/** A broadcast consumer of `billing.cache-clear` on the pod `pod-a`. */
+const broadcastOf = (broker: unknown, isBroadcast = true) =>
+  (broker as Consuming).consume({
+    group: isBroadcast ? 'billing.cache-clear.pod-a' : 'billing.invoices',
+    topics: ['orders.order-created'],
+    fromBeginning: false,
+    isBroadcast,
+    onMessage: () => Promise.resolve(),
+  });
+
+const HOUR = 3_600_000;
+
+describe('[3.10] broadcast queues of gone instances', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    logger.$testReset();
+  });
+
+  it('[3.10.1] a broadcast queue is tagged with its group, instance and heartbeat, and keeps messages an hour', async () => {
+    const aws = fakeAccount();
+    const broker = BrokerAws.create('tagged').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const before = Date.now();
+    const broadcast = await broadcastOf(broker);
+    const shared = await broadcastOf(broker, false);
+    const own = aws.queues.get(aws.urlOf('billing_cache-clear_pod-a.fifo'));
+    expect(own?.tags).toMatchObject({
+      'leyyo:broadcast': 'true',
+      'leyyo:group': 'billing.cache-clear',
+      'leyyo:instance': 'pod-a',
+    });
+    expect(Number(own?.tags['leyyo:seen'])).toBeGreaterThanOrEqual(before);
+    expect(own?.attributes['MessageRetentionPeriod']).toBe('3600');
+    const group = aws.queues.get(aws.urlOf('billing_invoices.fifo'));
+    expect(group?.tags).toEqual({});
+    expect(group?.attributes['MessageRetentionPeriod']).toBe('1209600');
+    await broadcast.stop();
+    await shared.stop();
+    await broker.close();
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo'))).toBe(false);
+  });
+
+  it('[3.10.2] the heartbeat renews the seen tag of the running queues, and stops with them', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount();
+    const broker = BrokerAws.create('beat').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    const url = aws.urlOf('billing_cache-clear_pod-a.fifo');
+    const first = Number(aws.queues.get(url)?.tags['leyyo:seen']);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000);
+    expect(Number(aws.queues.get(url)?.tags['leyyo:seen'])).toBeGreaterThanOrEqual(
+      first + 5 * 60_000,
+    );
+    await consumer.stop();
+    await broker.close();
+    const tags = aws.calls.filter((c) => c.name === 'TagQueueCommand').length;
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(aws.calls.filter((c) => c.name === 'TagQueueCommand')).toHaveLength(tags);
+  });
+
+  it('[3.10.3] a stale queue of another instance is removed with its subscription; fresh, own, untagged and foreign ones stay', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount();
+    const topics = ['orders.order-created'];
+    aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR), topics);
+    aws.add('billing_cache-clear_pod-c.fifo', broadcastTags('pod-c', 10 * 60_000), topics);
+    aws.add('billing_cache-clear_pod-d.fifo', {}, topics);
+    aws.add('billing_other_pod-a.fifo', { ...broadcastTags('pod-a', 2 * HOUR) }, topics);
+    aws.add('orders_cache-clear_pod-e.fifo', broadcastTags('pod-e', 2 * HOUR), topics);
+    const lines = logger.$testCapture();
+    const broker = BrokerAws.create('reaper').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    // The first run comes within a minute of the start.
+    await vi.advanceTimersByTimeAsync(61_000);
+    const names = [...aws.queues.keys()].map((u) => u.slice(u.lastIndexOf('/') + 1)).sort();
+    expect(names).toEqual([
+      'billing_cache-clear_pod-a.fifo',
+      'billing_cache-clear_pod-c.fifo',
+      'billing_cache-clear_pod-d.fifo',
+      'billing_other_pod-a.fifo',
+      'orders_cache-clear_pod-e.fifo',
+    ]);
+    const endpoints = [...aws.subscriptions.values()].map((s) => s.endpoint);
+    expect(endpoints).not.toContain(aws.queueArnOf('billing_cache-clear_pod-b.fifo'));
+    expect(endpoints).toContain(aws.queueArnOf('billing_cache-clear_pod-c.fifo'));
+    const removed = lines.filter(
+      (l) => l.message === 'a broadcast queue of a gone instance is removed',
+    );
+    expect(removed.map((l) => [l.level, l.fields?.['queue']])).toEqual([
+      ['info', 'billing_cache-clear_pod-b.fifo'],
+    ]);
+    await consumer.stop();
+    await broker.close();
+  });
+
+  it('[3.10.4] missing permissions are logged and never break the consumer', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount(
+      new Set(['TagQueueCommand', 'ListQueueTagsCommand', 'ListQueuesCommand']),
+    );
+    aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR));
+    const lines = logger.$testCapture();
+    const broker = BrokerAws.create('denied').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(true);
+    const warned = lines.filter((l) => l.level === 'warn').map((l) => l.message);
+    expect(warned).toContain('a broadcast queue could not be marked as alive');
+    expect(warned).toContain('the broadcast queues of gone instances could not be listed');
+    // The consumer still reads its queue.
+    const receives = aws.calls.filter((c) => c.name === 'ReceiveMessageCommand');
+    expect(receives.length).toBeGreaterThan(0);
+    await consumer.stop();
+    await broker.close();
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo'))).toBe(false);
+  });
+
+  it('[3.10.5] a run looks at broadcastReapMax queues at most, and the next run goes on from there', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount();
+    for (let index = 0; index < 150; index++) {
+      aws.add(
+        `billing_cache-clear_pod-x${String(index).padStart(3, '0')}.fifo`,
+        broadcastTags(`pod-x${String(index)}`, 2 * HOUR),
+      );
+    }
+    const broker = BrokerAws.create('paged')
+      .configure({ region: 'eu-central-1', broadcastReapMax: 40 })
+      .attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    const stale = () => aws.queues.size - 1;
+    await vi.advanceTimersByTimeAsync(61_000);
+    // The own queue comes first and counts.
+    expect(stale()).toBe(150 - 39);
+    const lists = aws.calls.filter((c) => c.name === 'ListQueuesCommand');
+    expect(lists.every((c) => (c.input['MaxResults'] as number) <= 40)).toBe(true);
+    await vi.advanceTimersByTimeAsync(38 * 60_000);
+    expect(stale()).toBe(150 - 39 - 40);
+    await consumer.stop();
+    await broker.close();
+  });
+
+  it('[3.10.6] a stale time not above twice the heartbeat stops the connect', async () => {
+    fakeAccount();
+    const broker = BrokerAws.create('short')
+      .configure({
+        region: 'eu-central-1',
+        broadcastHeartbeatMs: 10 * 60_000,
+        broadcastStaleMs: 15 * 60_000,
+      })
+      .attach();
+    await expect(broker.connect()).rejects.toThrow(
+      expect.objectContaining({
+        code: 'leyyo.broker.aws.broadcast-stale-too-short',
+      }) as DeveloperError,
+    );
+  });
+
+  it('[3.10.7] a queue that exists with other attributes is taken over and set to the new ones', async () => {
+    const aws = fakeAccount();
+    aws.add('billing_cache-clear_pod-a.fifo', {});
+    const broker = BrokerAws.create('reused').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    const own = aws.queues.get(aws.urlOf('billing_cache-clear_pod-a.fifo'));
+    expect(own?.attributes['MessageRetentionPeriod']).toBe('3600');
+    expect(own?.tags['leyyo:instance']).toBe('pod-a');
+    await consumer.stop();
+    await broker.close();
+  });
+
+  it('[3.10.8] broadcastReapIntervalMs 0 turns the reaper off', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount();
+    aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR));
+    const broker = BrokerAws.create('off')
+      .configure({ region: 'eu-central-1', broadcastReapIntervalMs: 0 })
+      .attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(aws.calls.some((c) => c.name === 'ListQueuesCommand')).toBe(false);
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(true);
+    await consumer.stop();
+    await broker.close();
+  });
+
+  it('[3.10.9] a queue that may not be removed is logged, and the run goes on with the next', async () => {
+    vi.useFakeTimers();
+    const aws = fakeAccount(new Set(['UnsubscribeCommand']));
+    const topics = ['orders.order-created'];
+    aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR), topics);
+    aws.add('billing_cache-clear_pod-c.fifo', broadcastTags('pod-c', 2 * HOUR), topics);
+    const lines = logger.$testCapture();
+    const broker = BrokerAws.create('partly').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo'))).toBe(false);
+    expect(aws.queues.has(aws.urlOf('billing_cache-clear_pod-c.fifo'))).toBe(false);
+    const warned = lines.filter(
+      (l) => l.message === 'a subscription of a removed broadcast queue could not be removed',
+    );
+    expect(warned).toHaveLength(2);
+    await consumer.stop();
+    await broker.close();
   });
 });

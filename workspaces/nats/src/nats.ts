@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
+  BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
   BrokerBase,
   BrokerSetup,
@@ -80,6 +81,12 @@ const BROADCAST_INACTIVE_MS = 5 * 60_000;
 const LEYYO_MAX_AGE_MS = 24 * 3600_000;
 /** How long the streams of the answers of hook requests (`leyyo.*.reply`) keep one. */
 const REPLY_MAX_AGE_MS = 3600_000;
+/** How long the streams of the application's topics keep a message by default (`streamMaxAgeMs`). */
+const STREAM_MAX_AGE_MS = 7 * 24 * 3600_000;
+/** How long the streams of dead letters (`<topic>.dlq`) keep one by default (`dlqMaxAgeMs`). */
+const DLQ_MAX_AGE_MS = 14 * 24 * 3600_000;
+/** The longest age a stream may be given: a year. */
+const MAX_STREAM_AGE_MS = 365 * 24 * 3600_000;
 
 const log = logger.named('leyyo.broker.nats');
 
@@ -93,7 +100,8 @@ const log = logger.named('leyyo.broker.nats');
  * the instances of a group share them. A broadcast group gets a consumer of its own that the server
  * removes when its instance is gone. `<topic>.dlq` is a stream too, so dead letters are kept.
  * The streams of Leyyo's own topics keep a message a day (`leyyo.*`), the answers of hook requests
- * an hour (`leyyo.*.reply`); those of the application keep everything.
+ * an hour (`leyyo.*.reply`); those of the application seven days (`streamMaxAgeMs`), their dead
+ * letters fourteen (`dlqMaxAgeMs`), and at most `streamMaxBytes` each when given.
  *
  * The client reconnects without end (`maxReconnectAttempts: -1`, unless `.native(...)` says
  * otherwise). When the connection closes for good anyway (e.g. its credentials were refused), the
@@ -258,38 +266,85 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { jsm } = this._ready();
+    const own = this._streamLimits();
     for (const topic of topics) {
       const name = BrokerNats.streamOf(topic);
-      const maxAgeMs = BrokerNats.maxAgeOf(topic);
+      const limits: Partial<StreamConfig> = {
+        max_age: nanos(BrokerNats.maxAgeOf(topic, own)),
+        // Leyyo's own streams are small and short-lived; the byte limit is the application's.
+        ...(own.streamMaxBytes === undefined || topic.startsWith('leyyo.')
+          ? {}
+          : { max_bytes: own.streamMaxBytes }),
+      };
       const settings: WithName<StreamConfig> = {
         name,
         subjects: [topic],
         storage: StorageType.File,
-        ...(maxAgeMs === undefined ? {} : { max_age: nanos(maxAgeMs) }),
+        ...limits,
       };
       try {
         // Adding a stream with the same settings again changes nothing.
         await jsm.streams.add(settings);
-      } catch (e) {
-        // A stream of Leyyo made before it had a limit gets it; any other error stays.
-        if (maxAgeMs === undefined) {
-          throw e;
-        }
-        await jsm.streams.update(name, { max_age: nanos(maxAgeMs) });
+      } catch {
+        // A stream made before it had these limits (or with others) gets them; any other error
+        // fails the update too.
+        await jsm.streams.update(name, limits);
       }
     }
   }
 
   /**
-   * How long the stream of a topic keeps a message, in milliseconds: an hour for the answers of hook
-   * requests (`leyyo.*.reply`), a day for Leyyo's other topics, and no limit (`undefined`) for the
-   * topics of the application.
+   * How long the stream of a topic keeps a message, in milliseconds: an hour for the answers of
+   * hook requests (`leyyo.*.reply`), a day for Leyyo's other topics, `dlqMaxAgeMs` (14 days by
+   * default) for dead letters and `streamMaxAgeMs` (7 days by default) for the other topics of the
+   * application.
    */
-  static maxAgeOf(topic: string): number | undefined {
-    if (!topic.startsWith('leyyo.')) {
-      return undefined;
+  static maxAgeOf(
+    topic: string,
+    own: Pick<BrokerNatsOptions, 'streamMaxAgeMs' | 'dlqMaxAgeMs'> = {},
+  ): number {
+    if (topic.startsWith('leyyo.')) {
+      return topic.endsWith('.reply') ? REPLY_MAX_AGE_MS : LEYYO_MAX_AGE_MS;
     }
-    return topic.endsWith('.reply') ? REPLY_MAX_AGE_MS : LEYYO_MAX_AGE_MS;
+    return topic.endsWith(BROKER_DLQ_SUFFIX)
+      ? (own.dlqMaxAgeMs ?? DLQ_MAX_AGE_MS)
+      : (own.streamMaxAgeMs ?? STREAM_MAX_AGE_MS);
+  }
+
+  /**
+   * The limits of the application's streams, checked.
+   * @throws {DeveloperError} `leyyo.broker.nats.invalid-stream-limits` for a value that is not a
+   * whole number within its limits.
+   */
+  private _streamLimits(): Pick<
+    BrokerNatsOptions,
+    'streamMaxAgeMs' | 'dlqMaxAgeMs' | 'streamMaxBytes'
+  > {
+    const { streamMaxAgeMs, dlqMaxAgeMs, streamMaxBytes } = this.resolved();
+    for (const [option, value, least, most] of [
+      ['streamMaxAgeMs', streamMaxAgeMs, 60_000, MAX_STREAM_AGE_MS],
+      ['dlqMaxAgeMs', dlqMaxAgeMs, 60_000, MAX_STREAM_AGE_MS],
+      ['streamMaxBytes', streamMaxBytes, 1_048_576, Number.MAX_SAFE_INTEGER],
+    ] as const) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < least || value > most)) {
+        throw new DeveloperError(
+          'leyyo.broker.nats.invalid-stream-limits',
+          `${option} is an integer from ${String(least)} to ${String(most)}`,
+          {
+            broker: this.name,
+            option,
+            value,
+            hint: 'The streams of the application keep a message for streamMaxAgeMs (dead letters for dlqMaxAgeMs) and at most streamMaxBytes each; without limits JetStream keeps every message until its storage is full.',
+            fix: `Give ${option} as a whole number from ${String(least)} to ${String(most)}, e.g. .configure({ ..., streamMaxAgeMs: 604800000, dlqMaxAgeMs: 1209600000, streamMaxBytes: 1073741824 }), or leave it out for the default.`,
+          },
+        );
+      }
+    }
+    return {
+      ...(streamMaxAgeMs === undefined ? {} : { streamMaxAgeMs }),
+      ...(dlqMaxAgeMs === undefined ? {} : { dlqMaxAgeMs }),
+      ...(streamMaxBytes === undefined ? {} : { streamMaxBytes }),
+    };
   }
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
@@ -445,7 +500,14 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     // Retries in the process may outlast the server's wait; progress signals keep the message.
     const working = setInterval(
       () => {
-        message.working();
+        try {
+          message.working();
+        } catch (e) {
+          // The connection closed while the handler runs (the client throws synchronously here);
+          // an error escaping the timer would end the process. The message comes again anyway.
+          clearInterval(working);
+          log.warn('progress signals stopped', e, { topic, group: options.group });
+        }
       },
       Math.max(1000, Math.floor(ackWaitMs / 2)),
     );

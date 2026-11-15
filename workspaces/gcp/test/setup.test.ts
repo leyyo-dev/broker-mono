@@ -132,3 +132,112 @@ describe('[3.6] sealed fields', () => {
     expect(sealed).toEqual(['emulatorHost', 'ordering', 'projectId']);
   });
 });
+
+describe('[3.7] a subscription that closes', () => {
+  /** A subscription of the library: its events, and how often it was opened and closed. */
+  const fakeSubscription = () => {
+    const events = new Map<string, (value?: unknown) => void>();
+    const counts = { open: 0, close: 0 };
+    return {
+      events,
+      counts,
+      subscription: {
+        on: (event: string, listener: (value?: unknown) => void) => {
+          events.set(event, listener);
+        },
+        open: () => {
+          counts.open++;
+        },
+        close: () => {
+          counts.close++;
+          // Like the library: its own close also ends in `close`.
+          events.get('close')?.();
+          return Promise.resolve();
+        },
+        delete: () => Promise.resolve(),
+      },
+    };
+  };
+
+  it('[3.7.1] a subscription the server ended (deleted, expired, denied) is created and opened again', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerGcp.create('reopening').configure({ projectId: 'local' }).attach();
+    const fake = fakeSubscription();
+    const created: { name: string; settings: { expirationPolicy?: unknown } }[] = [];
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: (_topic: string, name: string, settings: object) => {
+        created.push({ name, settings });
+        return Promise.resolve();
+      },
+      subscription: () => fake.subscription,
+    };
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices.pod-1',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: true,
+        onMessage: () => Promise.resolve(),
+      });
+      expect(created).toHaveLength(1);
+      // The stream ended with NOT_FOUND: the library reports it, then closes the subscription.
+      fake.events.get('error')?.(Object.assign(new Error('NOT_FOUND'), { code: 5 }));
+      fake.events.get('close')?.();
+      expect(fake.counts.open).toBe(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(created).toHaveLength(2);
+      expect(created[1]?.name).toBe('billing.invoices.pod-1--orders.order-created');
+      expect(created[1]?.settings.expirationPolicy).toBeDefined();
+      expect(fake.counts.open).toBe(1);
+      // Closed again before a message came: the wait grows (2 s).
+      fake.events.get('close')?.();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fake.counts.open).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fake.counts.open).toBe(2);
+      await consumer.stop();
+    } finally {
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
+  });
+
+  it('[3.7.2] the close of a stop opens nothing again', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerGcp.create('stopped').configure({ projectId: 'local' }).attach();
+    const fake = fakeSubscription();
+    let creates = 0;
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: () => {
+        creates++;
+        return Promise.resolve();
+      },
+      subscription: () => fake.subscription,
+    };
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      });
+      await consumer.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.counts.close).toBe(1);
+      expect(fake.counts.open).toBe(0);
+      expect(creates).toBe(1);
+    } finally {
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
+  });
+});

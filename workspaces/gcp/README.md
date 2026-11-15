@@ -64,6 +64,11 @@ BrokerGcp.named('events').configure({ projectId: 'acme', concurrency: 10 });
   allows).
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to
   replay.
+- The library closes a subscription for good when its stream ends with a status it does not retry
+  (`NOT_FOUND` once the subscription was deleted or a broadcast one expired, `PERMISSION_DENIED`,
+  `UNAUTHENTICATED`). The driver logs it, reports the broker down to its connection, creates the
+  subscription again when it is missing (a broadcast one with its expiry) and opens it again, with
+  a wait that grows from 1 s to 30 s while it keeps closing; the broker is up again once it opened.
 - `concurrency` (1 by default) is how many messages a consumer takes at once; they are handled one
   after the other. The library extends the deadline of a message while its handler runs.
 - The headers travel as attributes, the key as `message-key`; the Pub/Sub message id is

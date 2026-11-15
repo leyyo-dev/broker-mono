@@ -1,4 +1,4 @@
-import { DeveloperError, systemInfo } from '@leyyo/core';
+import { DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BrokerBase,
   BrokerSetup,
@@ -34,6 +34,23 @@ interface Connected {
   readonly producer: KafkaJS.Producer;
   readonly admin: KafkaJS.Admin;
 }
+
+/**
+ * The time the library gives one message between two polls: its `rebalanceTimeout`, 300 s by
+ * default. It hands librdkafka twice the value as `max.poll.interval.ms`, so a last message in
+ * hand may still finish; past that the group drops the member and hands the message to another.
+ * Retries run in the process, so one message may hold its partition for all its tries.
+ */
+const POLL_INTERVAL_MS = 300_000;
+/**
+ * The longest `rebalanceTimeout`: the library gives librdkafka twice the value, and librdkafka's
+ * `max.poll.interval.ms` is at most 86 400 000 (24 h).
+ */
+const MAX_POLL_INTERVAL_MS = 43_200_000;
+/** Time beyond the tries for the dead letter's publish and the commit. */
+const POLL_MARGIN_MS = 30_000;
+
+const log = logger.named('leyyo.broker.kafka');
 
 /**
  * A broker on Kafka through the official Confluent client:
@@ -151,11 +168,39 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   /** A consumer reads once its partitions are assigned (`onAssigned`). */
-  protected override readonly assignsPartitions: boolean = true;
+  protected override readonly canAssignPartitions: boolean = true;
+
+  /**
+   * A message is handled in the process with all its tries, so the poll interval must outlast
+   * them; beyond what librdkafka allows the consumer would be dropped from its group every time.
+   * @throws {DeveloperError} `leyyo.broker.kafka.handling-too-long`.
+   */
+  protected override checkHandling(maxHandlingMs: number, group: string): void {
+    if (maxHandlingMs + POLL_MARGIN_MS > MAX_POLL_INTERVAL_MS) {
+      throw new DeveloperError(
+        'leyyo.broker.kafka.handling-too-long',
+        `The tries of one message of ${group} may take ${String(maxHandlingMs)} ms, longer than Kafka lets a consumer go without polling`,
+        {
+          broker: this.name,
+          group,
+          maxHandlingMs,
+          limitMs: MAX_POLL_INTERVAL_MS - POLL_MARGIN_MS,
+          hint: 'Retries run in the process and hold the partition; a member that does not poll within max.poll.interval.ms (at most 24 h in librdkafka, half of it as the consumer setting) is dropped from its group and the message is handled again by another.',
+          fix: 'Lower retries or handlerTimeoutMs so that (retries + 1) x (handlerTimeoutMs + handlerGraceMs) plus the waits stays under 12 h, e.g. .configure({ retries: 3, handlerTimeoutMs: 60000 }) or subscribe({ ..., retries: 5, handlerTimeoutMs: 600000 }).',
+        },
+      );
+    }
+  }
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    const pollIntervalMs = this._pollIntervalOf(options);
     const consumer = this._ready().kafka.consumer({
-      kafkaJS: { groupId: options.group, fromBeginning: options.fromBeginning },
+      kafkaJS: {
+        groupId: options.group,
+        fromBeginning: options.fromBeginning,
+        // Without it the library keeps its own 300 s.
+        ...(pollIntervalMs === undefined ? {} : { rebalanceTimeout: pollIntervalMs }),
+      },
       // After every rebalance the partitions of this instance go to the hooks (endpoint-assigned);
       // returning nothing keeps the library's own assignment.
       rebalance_cb: () => {
@@ -190,6 +235,27 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         await consumer.disconnect();
       },
     };
+  }
+
+  /**
+   * The poll interval a consumer needs when the tries of one message may outlast the library's
+   * 300 s; `undefined` keeps the library's.
+   */
+  private _pollIntervalOf(options: WireConsumerOptions): number | undefined {
+    if (options.maxHandlingMs === undefined) {
+      return undefined;
+    }
+    const needed = options.maxHandlingMs + POLL_MARGIN_MS;
+    if (needed <= POLL_INTERVAL_MS) {
+      return undefined;
+    }
+    log.warn('the poll interval is raised to outlast the tries of one message', {
+      broker: this.name,
+      group: options.group,
+      pollIntervalMs: needed,
+      hint: 'A rebalance waits as long for a member that is busy with a message.',
+    });
+    return needed;
   }
 
   /** Tells the partitions of every topic of a consumer, after a rebalance. */

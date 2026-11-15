@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { DeveloperError } from '@leyyo/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BrokerSetup,
@@ -171,7 +171,13 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.subscribe({
       topics: 'orders.order-slow',
       purpose: 'billing',
-      handler: () => new Promise<void>(() => undefined),
+      // It honours its signal, so it ends within the grace and the timeout is its failure.
+      handler: (m) =>
+        new Promise<void>((_resolve, reject) => {
+          m.signal.addEventListener('abort', () => {
+            reject(m.signal.reason as Error);
+          });
+        }),
     });
     await broker.publish('orders.order-slow', { data: 1 });
     await broker.drain();
@@ -294,5 +300,114 @@ describe('[14.3] hook requests', () => {
     expect(await transport.request('test.late', { n: 2 })).toEqual({ n: 2 });
     await stop();
     await broker.close();
+  });
+});
+
+describe('[14.4] timed-out handlers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    logger.$testReset();
+  });
+
+  it('[14.4.1] a handler that ignores its signal is never tried again next to itself', async () => {
+    vi.useFakeTimers();
+    const lines = logger.$testCapture();
+    const broker = BrokerMemory.create('overrun')
+      .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 1000, handlerGraceMs: 500 })
+      .attach();
+    await broker.connect();
+    let running = 0;
+    let most = 0;
+    let tries = 0;
+    const signals: AbortSignal[] = [];
+    let finish: () => void = () => undefined;
+    await broker.subscribe({
+      topics: 'orders.order-stuck',
+      purpose: 'billing',
+      handler: (m) => {
+        tries++;
+        running++;
+        most = Math.max(most, running);
+        signals.push(m.signal);
+        return new Promise<void>((resolve) => {
+          finish = () => {
+            running--;
+            resolve();
+          };
+        });
+      },
+    });
+    await broker.publish('orders.order-stuck', { data: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tries).toBe(1);
+    expect(most).toBe(1);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[0]?.reason).toBeInstanceOf(HandlerTimeoutError);
+    // Not dead-lettered: it failed back to the driver, whose redelivery decides.
+    expect(broker.native.get('orders.order-stuck.dlq')).toEqual([]);
+    expect(
+      lines.some((l) => l.message.startsWith('a timed-out handler did not end within its grace')),
+    ).toBe(true);
+    finish();
+    await broker.close();
+  });
+
+  it('[14.4.2] a handler that honours its signal ends within the grace and is tried again', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerMemory.create('honoured')
+      .configure({ retries: 1, retryDelayMs: 0, handlerTimeoutMs: 1000 })
+      .attach();
+    await broker.connect();
+    let running = 0;
+    let most = 0;
+    let tries = 0;
+    await broker.subscribe({
+      topics: 'orders.order-honoured',
+      purpose: 'billing',
+      handler: (m) => {
+        tries++;
+        running++;
+        most = Math.max(most, running);
+        return new Promise<void>((_resolve, reject) => {
+          m.signal.addEventListener('abort', () => {
+            // Ends a little later, still within the grace (1 s by default).
+            setTimeout(() => {
+              running--;
+              reject(m.signal.reason as Error);
+            }, 200);
+          });
+        });
+      },
+    });
+    await broker.publish('orders.order-honoured', { data: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tries).toBe(2);
+    expect(most).toBe(1);
+    const dead = broker.native.get('orders.order-honoured.dlq') ?? [];
+    expect(dead).toHaveLength(1);
+    expect(dead[0]?.headers['dlq-error']).toBe('HandlerTimeoutError');
+    await broker.close();
+  });
+
+  it('[14.4.3] a handlerGraceMs out of its limits is refused', () => {
+    for (const handlerGraceMs of [-1, 600_001, 1.5]) {
+      expect(() => BrokerMemory.create('grace').configure({ handlerGraceMs }).attach()).toThrow(
+        DeveloperError,
+      );
+      brokers.$testReset();
+    }
+  });
+});
+
+describe('[14.5] writers of many topics', () => {
+  it('[14.5.1] the producer markers of topics are bounded; publishing to many topics never grows them without end', async () => {
+    const broker = BrokerMemory.create('many-topics').configure({}).attach();
+    await broker.connect();
+    for (let index = 0; index < 1_010; index++) {
+      await broker.publish(`devices.reading-${String(index)}`, { data: index });
+    }
+    // Read only: the marker map is private state of the base.
+    const writers = (broker as unknown as { _brokerWriters: Map<string, unknown> })._brokerWriters;
+    expect(writers.size).toBeLessThanOrEqual(1_000);
   });
 });

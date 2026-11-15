@@ -41,12 +41,21 @@ export interface BrokerOptions {
   /** The longest wait between two tries, in milliseconds; 30000 by default. */
   readonly retryMaxDelayMs?: number | undefined;
   /**
-   * How long one try of a handler may take, in milliseconds; 60000 by default. A try that takes
-   * longer fails with `HandlerTimeoutError` of `@leyyo/core` and is tried again like any failure;
-   * the handler itself is not stopped (JavaScript cannot cancel a promise), so it must be safe to
-   * run twice.
+   * How long one try of a handler may take, in milliseconds; 60000 by default. When it passes, the
+   * try's `message.signal` is aborted with `HandlerTimeoutError` of `@leyyo/core`, and the base
+   * waits up to `handlerGraceMs` for the handler to end. A handler that ends in that time has
+   * failed with the timeout and is tried again like any failure. One that does not is logged as an
+   * error and the message is not tried again in the process: it fails back to the driver, so the
+   * broker's own redelivery decides (two tries never overlap in one process). JavaScript cannot
+   * cancel a promise: a handler must honour its signal (pass it to its calls, check it between
+   * steps), and stay idempotent, since a redelivered message may run while it still runs.
    */
   readonly handlerTimeoutMs?: number | undefined;
+  /**
+   * How long the base waits, after a try timed out and its signal was aborted, for the handler to
+   * end, in milliseconds (0 to 600000); 5 % of the handler's timeout by default, at least 1000.
+   */
+  readonly handlerGraceMs?: number | undefined;
   /**
    * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
    * marked `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can publish
@@ -120,6 +129,7 @@ const LIMITED_OPTIONS = {
   retryDelayMs: [0, 300_000],
   retryMaxDelayMs: [0, 300_000],
   handlerTimeoutMs: [1, 3_600_000],
+  handlerGraceMs: [0, 600_000],
 } as const;
 
 /** A message to publish. */
@@ -141,6 +151,12 @@ export interface BrokerMessage<D = unknown> {
   readonly data: D;
   readonly dataVersion: number;
   readonly headers: Readonly<Record<string, string>>;
+  /**
+   * Aborted, with `HandlerTimeoutError`, when the try runs longer than its `handlerTimeoutMs`; each
+   * try gets a signal of its own. Pass it to the calls the handler makes (`fetch`, drivers) or
+   * check it between steps, and stop when it is aborted; a handler that ignores it keeps running.
+   */
+  readonly signal: AbortSignal;
 }
 
 /** A consumer: the topics, what it is for, and what it does with each message. */
@@ -168,6 +184,11 @@ export interface SubscribeOptions<D = unknown> {
   readonly retryMaxDelayMs?: number;
   /** How long one try of the handler may take; the broker's `handlerTimeoutMs` by default. */
   readonly handlerTimeoutMs?: number;
+  /**
+   * How long a timed-out try may take to end after its signal was aborted; the broker's
+   * `handlerGraceMs` by default.
+   */
+  readonly handlerGraceMs?: number;
   /**
    * `subscribe` answers once the driver assigned the consumer its share (Kafka's partitions), at
    * most `ASSIGN_WAIT_MS` (30 s); a driver without assignments reads at once anyway. For a
@@ -219,6 +240,12 @@ export interface WireConsumerOptions {
    * groups read a log from its start (Kafka, NATS) reads with the group as usual.
    */
   readonly isKept?: boolean;
+  /**
+   * The longest the base may take with one message before it answers `onMessage`: every try at
+   * its timeout and every wait between them (`maxHandlingMsOf`). A driver whose server takes a
+   * message back after a while (Kafka's poll interval) keeps it longer; missing for a replay.
+   */
+  readonly maxHandlingMs?: number;
 }
 
 /** Options of `replay`. */
@@ -254,6 +281,9 @@ export const BROKER_DLQ_SUFFIX = '.dlq';
 /** The longest wait of `retryDelayOf`. */
 const MAX_RETRY_DELAY_MS = 30_000;
 
+/** The most producer markers a broker keeps, one per topic it published to (`_writerOf`). */
+const MAX_WRITER_MARKERS = 1_000;
+
 /** Headers the broker writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
@@ -272,7 +302,16 @@ interface RetryPolicy {
   readonly delayMs: number;
   readonly maxDelayMs: number;
   readonly timeoutMs: number;
+  /** How long a timed-out try may take to end after its signal was aborted (`handlerGraceMs`). */
+  readonly graceMs: number;
 }
+
+/**
+ * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s. The
+ * defaults (4 tries of 60 s, 3 s of grace each, 7 s of waits) stay within Kafka's poll interval of
+ * 300 s (`maxHandlingMsOf`).
+ */
+const graceOf = (timeoutMs: number): number => Math.max(1000, Math.ceil(timeoutMs / 20));
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
@@ -282,7 +321,7 @@ const DLQ = BROKER_DLQ_SUFFIX;
 const REPLAY_IDLE_MS = 5000;
 /** The longest wait of `subscribe` for the assignment (`SubscribeOptions.waitsForAssignment`). */
 const ASSIGN_WAIT_MS = 30_000;
-/** How long a replay waits for its partitions (`assignsPartitions`) before it ends with none. */
+/** How long a replay waits for its partitions (`canAssignPartitions`) before it ends with none. */
 const REPLAY_ASSIGN_MS = 60_000;
 /** Topics of Leyyo itself (the hook transport); an application never names one. */
 const LEYYO_TOPIC = 'leyyo.';
@@ -490,6 +529,14 @@ export abstract class BrokerBase<
     return `${name.slice(0, max - hash.length - separator.length)}${separator}${hash}`;
   }
 
+  /**
+   * The headers a dead letter keeps (`_storedHeaders`): those without credentials. For a driver
+   * that moves a message to the dead letters itself.
+   */
+  protected storedHeadersOf(headers: Readonly<Record<string, string>>): Record<string, string> {
+    return this._storedHeaders(headers);
+  }
+
   /** The text of a header value of a client: a string, a number, a boolean or UTF-8 bytes. */
   protected static headerTextOf(value: unknown): string | undefined {
     if (typeof value === 'string') {
@@ -694,7 +741,7 @@ export abstract class BrokerBase<
         },
       });
     });
-    if (this.assignsPartitions) {
+    if (this.canAssignPartitions) {
       // A group joins before it reads: give the join its time, then wait idleMs from it.
       timer = setTimeout(finish, Math.max(idleMs, REPLAY_ASSIGN_MS));
     } else {
@@ -724,7 +771,33 @@ export abstract class BrokerBase<
    * Whether a consumer reads only after the driver assigned it its share (Kafka's partitions,
    * told by `onAssigned`); a replay then waits for that before it counts the idle time.
    */
-  protected readonly assignsPartitions: boolean = false;
+  protected readonly canAssignPartitions: boolean = false;
+
+  /**
+   * Checks, before a consumer starts, that the driver can wait `maxHandlingMs` for one message
+   * (`WireConsumerOptions.maxHandlingMs`); a driver that cannot throws a `DeveloperError`.
+   * Most servers keep a message as long as the driver extends it, so most drivers have none.
+   */
+  protected checkHandling?(maxHandlingMs: number, group: string): void;
+
+  /**
+   * The longest the base takes with one message: `retries + 1` tries at `timeoutMs` and the grace
+   * of a timed-out try (`graceMs`, 0 when missing) each, and the waits between them, doubled every
+   * time up to `maxDelayMs`.
+   */
+  protected static maxHandlingMsOf(retry: {
+    readonly retries: number;
+    readonly delayMs: number;
+    readonly maxDelayMs: number;
+    readonly timeoutMs: number;
+    readonly graceMs?: number;
+  }): number {
+    let total = (retry.retries + 1) * (retry.timeoutMs + (retry.graceMs ?? 0));
+    for (let attempt = 1; attempt <= retry.retries; attempt++) {
+      total += Math.min(retry.delayMs * 2 ** (attempt - 1), retry.maxDelayMs);
+    }
+    return total;
+  }
 
   /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
   protected abstract open(): Promise<void>;
@@ -785,13 +858,26 @@ export abstract class BrokerBase<
     }
   }
 
-  /** The marker of the producer side of a topic, made on its first publish. */
+  /**
+   * The marker of the producer side of a topic, made on its first publish. At most
+   * `MAX_WRITER_MARKERS` are kept, the least recently used dropped first: topics per tenant or per
+   * device would grow the map without end; a dropped marker is made again on the next publish.
+   */
   private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
     let marker = this._brokerWriters.get(topic);
     if (marker === undefined) {
       marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
-      this._brokerWriters.set(topic, marker);
+      if (this._brokerWriters.size >= MAX_WRITER_MARKERS) {
+        const oldest = this._brokerWriters.keys().next().value;
+        if (oldest !== undefined) {
+          this._brokerWriters.delete(oldest);
+        }
+      }
+    } else {
+      // Kept in the order of use, so the oldest key is the least recently used.
+      this._brokerWriters.delete(topic);
     }
+    this._brokerWriters.set(topic, marker);
     return marker;
   }
 
@@ -863,12 +949,16 @@ export abstract class BrokerBase<
     ].join('.');
     this._checkLimits(options);
     const own = this.resolved();
+    const timeoutMs = options.handlerTimeoutMs ?? own.handlerTimeoutMs ?? 60_000;
     const retry: RetryPolicy = {
       retries: options.retries ?? own.retries ?? 3,
       delayMs: options.retryDelayMs ?? own.retryDelayMs ?? 1000,
       maxDelayMs: options.retryMaxDelayMs ?? own.retryMaxDelayMs ?? 30_000,
-      timeoutMs: options.handlerTimeoutMs ?? own.handlerTimeoutMs ?? 60_000,
+      timeoutMs,
+      graceMs: options.handlerGraceMs ?? own.handlerGraceMs ?? graceOf(timeoutMs),
     };
+    const maxHandlingMs = BrokerBase.maxHandlingMsOf(retry);
+    this.checkHandling?.(maxHandlingMs, group);
     // The endpoints of the consumer, reported to the hooks (`docs/hooks.md`, section 7); Leyyo's
     // own topics are not, or every report would make another.
     const readers = new Map<string, () => void>();
@@ -896,7 +986,7 @@ export abstract class BrokerBase<
     }
     let assigned: () => void = () => undefined;
     const isAssigned =
-      options.waitsForAssignment === true && this.assignsPartitions
+      options.waitsForAssignment === true && this.canAssignPartitions
         ? new Promise<void>((resolve) => {
             assigned = resolve;
           })
@@ -912,6 +1002,7 @@ export abstract class BrokerBase<
           topics,
           fromBeginning: options.fromBeginning === true,
           isBroadcast: options.isBroadcast === true,
+          maxHandlingMs,
           onMessage: (topic, wire) => {
             readers.get(topic)?.();
             return this._handle(topic, group, wire, options.handler, retry, signal);
@@ -1190,7 +1281,7 @@ export abstract class BrokerBase<
     const isTrusted = this.resolved().isBaggageTrusted === true;
     let lastError: unknown;
     let attempts = 0;
-    let message: BrokerMessage<D> | undefined;
+    let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
     try {
       message = {
         topic,
@@ -1202,6 +1293,8 @@ export abstract class BrokerBase<
     } catch (e) {
       lastError = e;
     }
+    // A timed-out try that did not end within its grace: it still runs.
+    let overrun: Promise<void> | undefined;
     while (message !== undefined && attempts <= retries) {
       attempts++;
       const current = message;
@@ -1221,13 +1314,36 @@ export abstract class BrokerBase<
               propagation.fromHeaders(wire.headers);
             }
             wire.writeCallFields?.();
-            return this._timed(handler(current), retry.timeoutMs);
+            return this._timed(
+              (signal) => handler({ ...current, signal }),
+              retry,
+              (running) => {
+                overrun = running;
+              },
+            );
           },
           correlationId === undefined ? {} : { correlationId },
         );
         return attempt === 1 ? 'ok' : 'retried';
       } catch (e) {
         lastError = e;
+        if (overrun !== undefined) {
+          // A second try would run next to the first: the message fails back to the driver, and
+          // the broker's own redelivery decides when it comes again.
+          log.error(
+            'a timed-out handler did not end within its grace; the message is not tried again in this process',
+            e,
+            {
+              broker: this.name,
+              topic,
+              group,
+              attempt,
+              timeoutMs: retry.timeoutMs,
+              graceMs: retry.graceMs,
+            },
+          );
+          throw e;
+        }
         // Data that breaks its type does not get better by trying again.
         if (e instanceof ValidationError) {
           break;
@@ -1293,15 +1409,49 @@ export abstract class BrokerBase<
     }
   }
 
-  /** Fails a try of a handler that takes longer than `ms` with `HandlerTimeoutError`. */
-  private async _timed(work: Promise<void>, ms: number): Promise<void> {
+  /**
+   * Runs a try of a handler with a signal of its own. A try that takes longer than `timeoutMs`
+   * fails with `HandlerTimeoutError`: its signal is aborted with it, and the failure is answered
+   * once the handler ended or `graceMs` passed. A handler still running then is given to
+   * `onOverrun`, so the caller never starts another try next to it.
+   */
+  private async _timed(
+    work: (signal: AbortSignal) => Promise<void>,
+    retry: RetryPolicy,
+    onOverrun: (running: Promise<void>) => void,
+  ): Promise<void> {
+    const controller = new AbortController();
+    // A handler that throws at once fails like one that rejects.
+    const running = Promise.resolve().then(() => work(controller.signal));
+    const isTimedOut = await this._within(running, retry.timeoutMs);
+    if (!isTimedOut) {
+      // Ended in time: its result, or its failure.
+      return running;
+    }
+    const error = new HandlerTimeoutError({ timeoutMs: retry.timeoutMs });
+    controller.abort(error);
+    const ended = running.then(
+      () => undefined,
+      () => undefined,
+    );
+    if (await this._within(ended, retry.graceMs)) {
+      onOverrun(ended);
+    }
+    throw error;
+  }
+
+  /** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
+  private async _within(work: Promise<unknown>, ms: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        work,
-        new Promise<never>((_resolve, reject) => {
+      return await Promise.race([
+        work.then(
+          () => false,
+          () => false,
+        ),
+        new Promise<boolean>((resolve) => {
           timer = setTimeout(() => {
-            reject(new HandlerTimeoutError({ timeoutMs: ms }));
+            resolve(true);
           }, ms);
         }),
       ]);

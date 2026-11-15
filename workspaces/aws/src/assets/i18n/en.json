@@ -1,0 +1,5 @@
+{
+  "leyyo.broker.aws.error": {
+    "BrokerEnvelopeInvalidError": "A message of group {{group}} is not an SNS envelope ({{reason}})"
+  }
+}

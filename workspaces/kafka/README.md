@@ -51,6 +51,12 @@ BrokerKafka.create('events')
   it; SASL, TLS objects and the client's timeouts go to `.native(...)`.
 - Missing topics are created with `partitions` partitions (3 by default), so the cluster's automatic
   topic creation can stay off.
+- The retries run in the process and hold the partition, so a consumer's poll interval (the
+  library's `rebalanceTimeout`, 300 s by default; librdkafka gets twice it as
+  `max.poll.interval.ms`) must outlast all the tries of a message: `(retries + 1) x
+(handlerTimeoutMs + handlerGraceMs)` plus the waits between them and 30 s. When they may take longer, the driver
+  raises it for that consumer (and warns: a rebalance then waits as long for a busy member); beyond
+  12 h, what librdkafka allows, `subscribe` fails with `leyyo.broker.kafka.handling-too-long`.
 - A received message also has `kafkaCall.partition` and `kafkaCall.offset` (text, 64-bit) in its
   context, next to the `messaging` fields of `@leyyo/core`.
 - Redpanda speaks the Kafka protocol and needs no package of its own: give its brokers to this

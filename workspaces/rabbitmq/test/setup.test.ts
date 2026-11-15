@@ -15,7 +15,7 @@ import {
   BrokerRabbitmq,
   BrokerRabbitmqConfig,
 } from '@leyyo/broker-rabbitmq';
-import { Connection, type Consumer } from 'rabbitmq-client';
+import { Connection, ConsumerStatus, type Consumer } from 'rabbitmq-client';
 
 // The tests of [3.4] that need a server run when BROKER_RABBITMQ_URL is set.
 const url = testTool.envOf('BROKER_RABBITMQ')['url'];
@@ -141,5 +141,105 @@ describe('[3.6] sealed fields', () => {
       .map((e) => e.member)
       .sort();
     expect(sealed).toEqual(['url']);
+  });
+});
+
+describe('[3.7] delivery limit', () => {
+  /** A broker whose publisher is a fake that records what it sends. */
+  function fakePublisher(options: Record<string, unknown> = {}): {
+    readonly broker: BrokerRabbitmq;
+    readonly sent: { envelope: Record<string, unknown>; body: unknown }[];
+  } {
+    const broker = BrokerRabbitmq.create(`limit${String(Math.random()).slice(2, 8)}`)
+      .configure({ url: 'amqp://127.0.0.1:1', ...options })
+      .attach();
+    const sent: { envelope: Record<string, unknown>; body: unknown }[] = [];
+    (broker as unknown as { _connected: unknown })._connected = {
+      publisher: {
+        send: (envelope: Record<string, unknown>, body: unknown) => {
+          sent.push({ envelope, body });
+          return Promise.resolve();
+        },
+      },
+    };
+    return { broker, sent };
+  }
+
+  /** Calls the private `_handleMessage` with a message of a quorum queue. */
+  function handle(
+    broker: BrokerRabbitmq,
+    exchange: string,
+    deliveryCount: number | undefined,
+    onMessage: () => Promise<void>,
+  ): Promise<unknown> {
+    const message = {
+      exchange,
+      messageId: 'm-1',
+      contentType: 'application/json',
+      rawBody: Buffer.from('{"orderId":1}'),
+      headers: {
+        'data-version': '1',
+        authorization: 'Bearer secret',
+        ...(deliveryCount === undefined ? {} : { 'x-delivery-count': deliveryCount }),
+      },
+    };
+    return (
+      broker as unknown as {
+        _handleMessage(q: string, m: unknown, o: unknown): Promise<unknown>;
+      }
+    )._handleMessage('orders-service.billing', message, {
+      group: 'orders-service.billing',
+      onMessage,
+    });
+  }
+
+  const failing = (): Promise<void> => Promise.reject(new Error('still running'));
+
+  it('[3.7.1] a message not handled before its last delivery is given back to the queue', async () => {
+    const { broker, sent } = fakePublisher();
+    await expect(handle(broker, 'orders.order-placed', undefined, failing)).rejects.toThrow(
+      'still running',
+    );
+    await expect(handle(broker, 'orders.order-placed', 18, failing)).rejects.toThrow(
+      'still running',
+    );
+    expect(sent).toEqual([]);
+  });
+
+  it('[3.7.2] on its last delivery it goes to the dead letters of its topic, without credentials', async () => {
+    const { broker, sent } = fakePublisher();
+    await expect(handle(broker, 'orders.order-placed', 19, failing)).resolves.toBe(
+      ConsumerStatus.ACK,
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.envelope['exchange']).toBe('orders.order-placed.dlq');
+    expect(sent[0]?.envelope['headers']).toMatchObject({
+      'dlq-error': 'Error',
+      'dlq-attempts': '20',
+      'dlq-topic': 'orders.order-placed',
+    });
+    expect(JSON.stringify(sent[0]?.envelope)).not.toContain('secret');
+    expect(JSON.stringify(sent[0]?.envelope)).not.toContain('x-delivery-count');
+  });
+
+  it('[3.7.3] a dead letter on its last delivery goes back to its queue as a new message', async () => {
+    const { broker, sent } = fakePublisher({ deliveryLimit: 5 });
+    await expect(handle(broker, 'orders.order-placed.dlq', 4, failing)).resolves.toBe(
+      ConsumerStatus.ACK,
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.envelope).toMatchObject({ exchange: '', routingKey: 'orders-service.billing' });
+    expect(sent[0]?.envelope['headers']).not.toHaveProperty('x-delivery-count');
+  });
+
+  it('[3.7.4] a deliveryLimit out of its range is a developer error', () => {
+    const { broker } = fakePublisher({ deliveryLimit: 0 });
+    (broker as unknown as { _connected: unknown })._connected = { client: {} };
+    expect(() =>
+      (broker as unknown as { consume(o: unknown): Promise<unknown> }).consume({
+        group: 'g',
+        topics: ['orders.order-placed'],
+      }),
+    ).toThrow(DeveloperError);
   });
 });
