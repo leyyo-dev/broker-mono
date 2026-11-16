@@ -154,8 +154,15 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     });
     const producer = kafka.producer();
     const admin = kafka.admin();
-    await producer.connect();
-    await admin.connect();
+    try {
+      await producer.connect();
+      await admin.connect();
+    } catch (e) {
+      // A half-open client (the producer up, the admin refused) is closed: every probe of an
+      // optional broker opens again, and each would leave a producer of librdkafka behind.
+      await Promise.allSettled([producer.disconnect(), admin.disconnect()]);
+      throw e;
+    }
     this._connected = { kafka, producer, admin };
   }
 
@@ -270,7 +277,15 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       // returning nothing keeps the library's own assignment.
       rebalance_cb: () => {
         setTimeout(() => {
-          this._tellAssigned(consumer, options);
+          // An error escaping the timer would end the process; the assignment is only reported.
+          try {
+            this._tellAssigned(consumer, options);
+          } catch (e) {
+            log.warn('the partitions of a consumer could not be told', e, {
+              broker: this.name,
+              group: options.group,
+            });
+          }
         }, 0);
       },
     });

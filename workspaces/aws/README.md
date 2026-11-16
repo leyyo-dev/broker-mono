@@ -73,7 +73,10 @@ BrokerAws.create('local')
 - `concurrency` (1 to 10, 1 by default) is how many messages a consumer receives at once; they are
   handled in order. `visibilitySeconds` (60 by default) is how long a received message is hidden
   from the other instances; every message of a batch is kept hidden from its receipt until it is
-  settled, so a longer handler, or a long wait for its turn, keeps it hidden.
+  settled, so a longer handler, or a long wait for its turn, keeps it hidden. It is extended every
+  third of `visibilitySeconds`; when no extension worked for two thirds of it, the message would
+  show up for another instance before the next one, so the handler's signal is aborted and the
+  message is not tried again here (it is handled once, by the other instance).
 - A message that is not the SNS envelope the broker publishes (not JSON, no `TopicArn` or
   `Message`, a broken `headers` attribute: a raw delivery or a body someone else wrote) goes to
   `<topic>.dlq` at once, with its body as it came and `dlq-error: BrokerEnvelopeInvalidError`, and

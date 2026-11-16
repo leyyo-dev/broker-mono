@@ -23,6 +23,7 @@ import {
   type SourceSettings,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
@@ -147,9 +148,27 @@ export interface BrokerBaseLeyyo<O> {
   resumeReaders(command: MessagingReaderCommand): Promise<void>;
 }
 
+/** The messages a subscription's handlers work on now: the calls they make run inside one. */
+interface Turns {
+  readonly active: Set<Turn>;
+}
+
+/** One message of a subscription being handled. */
+interface Turn {
+  readonly owner: Turns;
+}
+
+/** A running consumer: what aborts the waits between its tries, and its handlers' turns. */
+interface ConsumerEntry {
+  readonly controller: AbortController;
+  readonly turns: Turns;
+}
+
 /** A consumer the hub may pause: its endpoints and how it starts again. */
 interface BrokerReader {
   readonly endpoints: readonly MessagingEndpointInput[];
+  /** The messages its handler works on now. */
+  readonly turns: Turns;
   /** Starts the consumer; `signal` ends the waits between the tries once it is stopped. */
   readonly start: (signal: AbortSignal) => Promise<WireConsumer>;
   consumer: WireConsumer | undefined;
@@ -239,7 +258,10 @@ export interface SubscribeOptions<D = unknown> {
 export interface Subscription {
   /** The consumer group. */
   readonly group: string;
-  /** Stops the consumer. */
+  /**
+   * Stops the consumer. Called from its own handler it does not wait for the consumer to stop
+   * (that waits for the handler): the stop ends after the handler, a failure of it is logged.
+   */
   stop(): Promise<void>;
 }
 
@@ -255,6 +277,14 @@ export interface WireMessage {
    * a received message; the base runs it in that context, after `messaging`.
    */
   readonly writeCallFields?: () => void;
+  /**
+   * Aborted by the driver when it lost the message's lease: its visibility, lock or ack deadline
+   * could not be kept, so the server gives it to another consumer. The base then aborts the
+   * handler's signal with the reason (fencing), stops waiting for it like at its timeout, and
+   * fails the message back without another try or a dead letter. Left out by a driver that
+   * cannot tell (its library keeps the lease itself).
+   */
+  readonly leaseLost?: AbortSignal;
 }
 
 /** What the driver needs to run a consumer. */
@@ -286,6 +316,12 @@ export interface WireConsumerOptions {
    * message back after a while (Kafka's poll interval) keeps it longer; missing for a replay.
    */
   readonly maxHandlingMs?: number;
+  /**
+   * Aborted when the call that starts the consumer ran out of `callTimeoutMs`: a driver whose
+   * consumer waits for the server to be ready gives up, closes it and fails, so a consumer that
+   * comes up later never keeps trying in the background. Missing outside such a call.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** Options of `replay`. */
@@ -418,7 +454,9 @@ export abstract class BrokerBase<
   /** The topics known to exist, so they are created once (`_ensure`). */
   private readonly _brokerTopics: BrokerTopicCache<true>;
   /** The running consumers, with what aborts the waits between the tries of their messages. */
-  private readonly _brokerConsumers = new Map<WireConsumer, AbortController>();
+  private readonly _brokerConsumers = new Map<WireConsumer, ConsumerEntry>();
+  /** The message whose handler makes a call: a consumer stopped from its own handler never waits for itself. */
+  private readonly _brokerTurns = new AsyncLocalStorage<Turn>();
   /** Grows with every close: a consumer that started across a close stops at once. */
   private _brokerEpoch = 0;
   private readonly _brokerReaders = new Set<BrokerReader>();
@@ -697,7 +735,9 @@ export abstract class BrokerBase<
 
   /**
    * Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. The hooks
-   * are told (`closed`) when it was open.
+   * are told (`closed`) when it was open. Called from a handler, it does not wait for that
+   * handler's own consumer to stop (that would wait for itself). The driver's close of the
+   * connection is given up after `callTimeoutMs`, with a warning.
    */
   async close(): Promise<void> {
     this._brokerEpoch++;
@@ -707,16 +747,18 @@ export abstract class BrokerBase<
     await Promise.allSettled(readers.map((r) => r.queue));
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
-    consumers.forEach(([, controller]) => {
+    consumers.forEach(([, { controller }]) => {
       controller.abort();
     });
-    await Promise.allSettled(consumers.map(([c]) => c.stop()));
+    // From a handler, its own consumer's stop waits for that handler: it is not waited for.
+    const isFromHandler = consumers.some(([, { turns }]) => this._isOwnTurn(turns));
+    await Promise.allSettled(
+      consumers.map(([c, { turns }]) => this._stopWire(c, this._isOwnTurn(turns))),
+    );
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
     this._brokerOpenedAt = undefined;
-    try {
-      await this.disconnect();
-    } finally {
+    const closing = this._disconnectWithin().finally(() => {
       if (openedAt !== undefined) {
         sourceHookTool.closed(brokerHooks, {
           area: 'broker',
@@ -726,7 +768,17 @@ export abstract class BrokerBase<
           own: this._brokerOwnHooks,
         });
       }
+    });
+    if (isFromHandler) {
+      // A library whose close waits for its consumers (RabbitMQ) would wait for this handler: the
+      // close is begun, not waited for; the driver forgets its client at once, and a failure of
+      // the close is logged.
+      closing.catch((e: unknown) => {
+        log.warn('a broker closed from its own handler did not close', e, { broker: this.name });
+      });
+      return;
     }
+    await closing;
   }
 
   /**
@@ -840,7 +892,7 @@ export abstract class BrokerBase<
     };
     const consumer = await this._run(
       'replay',
-      async () => {
+      async (callSignal) => {
         await this._ensure([topic, dlq]);
         return this.consume({
           group: `${owner}.dlq-replay`,
@@ -848,6 +900,7 @@ export abstract class BrokerBase<
           fromBeginning: true,
           isBroadcast: false,
           isKept: true,
+          signal: callSignal,
           // The wait for the next dead letter starts once the partitions are there.
           onAssigned: () => {
             idle();
@@ -986,6 +1039,29 @@ export abstract class BrokerBase<
   protected abstract consume(options: WireConsumerOptions): Promise<WireConsumer>;
   /** Closes the connection; consumers are stopped already. */
   protected abstract disconnect(): Promise<void>;
+
+  /**
+   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
+   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
+   * warning; the driver forgot its client already, so a later `connect` opens a new one. A broker
+   * whose options were never read (never opened) closes without a limit.
+   */
+  private async _disconnectWithin(): Promise<void> {
+    if (this._resolved === undefined) {
+      await this.disconnect();
+      return;
+    }
+    try {
+      await this.bounded('close', () => this.disconnect());
+    } catch (e) {
+      if (!(e instanceof BrokerTimeoutError)) {
+        throw e;
+      }
+      log.warn('a broker did not close within callTimeoutMs; the close is given up', e, {
+        broker: this.name,
+      });
+    }
+  }
 
   /**
    * Opens the driver, then tells the hooks. A broker closed meanwhile (`epoch`) is closed again:
@@ -1173,10 +1249,11 @@ export abstract class BrokerBase<
             assigned = resolve;
           })
         : undefined;
+    const turns: Turns = { active: new Set() };
     const start = (signal: AbortSignal): Promise<WireConsumer> =>
       this._run(
         'subscribe',
-        async () => {
+        async (callSignal) => {
           await this._ensure([
             ...topics,
             ...topics.filter((t) => !t.endsWith(DLQ)).map((t) => t + DLQ),
@@ -1187,9 +1264,16 @@ export abstract class BrokerBase<
             fromBeginning: options.fromBeginning === true,
             isBroadcast: options.isBroadcast === true,
             maxHandlingMs,
+            signal: callSignal,
             onMessage: (topic, wire) => {
               readers.get(topic)?.();
-              return this._handle(topic, group, wire, options.handler, retry, signal);
+              const turn: Turn = { owner: turns };
+              turns.active.add(turn);
+              return this._brokerTurns
+                .run(turn, () => this._handle(topic, group, wire, options.handler, retry, signal))
+                .finally(() => {
+                  turns.active.delete(turn);
+                });
             },
             onAssigned: (topic, details) => {
               assigned();
@@ -1213,7 +1297,7 @@ export abstract class BrokerBase<
         await consumer.stop();
         throw new BrokerUnavailableError({ broker: this.name, op: 'subscribe' });
       }
-      this._brokerConsumers.set(consumer, controller);
+      this._brokerConsumers.set(consumer, { controller, turns });
       await this._assignment(isAssigned, group);
       return {
         group,
@@ -1224,6 +1308,7 @@ export abstract class BrokerBase<
     // It is known before it starts, so a pause or a close meanwhile reaches it.
     const reader: BrokerReader = {
       endpoints: [...endpoints.values()],
+      turns,
       start,
       consumer: undefined,
       isPaused: false,
@@ -1284,15 +1369,45 @@ export abstract class BrokerBase<
       return false;
     }
     reader.consumer = consumer;
-    this._brokerConsumers.set(consumer, controller);
+    this._brokerConsumers.set(consumer, { controller, turns: reader.turns });
     return true;
   }
 
-  /** Stops a consumer: its waits between tries end first, so the stop does not wait for them. */
+  /**
+   * Stops a consumer: its waits between tries end first, so the stop does not wait for them. From
+   * its own handler the consumer's stop is begun and not waited for (it waits for that handler).
+   */
   private async _stopConsumer(consumer: WireConsumer): Promise<void> {
-    this._brokerConsumers.get(consumer)?.abort();
+    const entry = this._brokerConsumers.get(consumer);
+    entry?.controller.abort();
     this._brokerConsumers.delete(consumer);
-    await consumer.stop();
+    await this._stopWire(consumer, entry !== undefined && this._isOwnTurn(entry.turns));
+  }
+
+  /**
+   * Stops a consumer of the driver. Called from one of its own handlers (`isOwn`), the driver's
+   * stop waits for that handler to end, so it is begun and not waited for: it ends after the
+   * handler, and a failure of it is logged.
+   */
+  private async _stopWire(consumer: WireConsumer, isOwn: boolean): Promise<void> {
+    if (!isOwn) {
+      await consumer.stop();
+      return;
+    }
+    consumer.stop().catch((e: unknown) => {
+      log.warn('a broker consumer stopped from its own handler did not stop', e, {
+        broker: this.name,
+      });
+    });
+  }
+
+  /**
+   * Whether the caller runs inside a handler of the subscription, on a message not handled yet: a
+   * call of that handler, not one it left behind after it ended.
+   */
+  private _isOwnTurn(turns: Turns): boolean {
+    const turn = this._brokerTurns.getStore();
+    return turn?.owner === turns && turns.active.has(turn);
   }
 
   /** The pause of the hub that holds one of the reader's endpoints, when one does. */
@@ -1484,7 +1599,22 @@ export abstract class BrokerBase<
     }
     // A timed-out try that did not end within its grace: it still runs.
     let overrun: Promise<void> | undefined;
+    // A function: the driver aborts the lease meanwhile, which the compiler does not see.
+    const isLost = (): boolean => wire.leaseLost?.aborted === true;
     while (message !== undefined && attempts <= retries) {
+      if (isLost()) {
+        // Another consumer has it now: no try here (fencing), not even a first one.
+        log.warn('a message lost its lease before a try; it is not handled here', {
+          broker: this.name,
+          topic,
+          group,
+          attempts,
+        });
+        throw BrokerUnavailableError.from(wire.leaseLost?.reason, {
+          broker: this.name,
+          op: 'lease',
+        });
+      }
       attempts++;
       const current = message;
       const attempt = attempts;
@@ -1509,6 +1639,7 @@ export abstract class BrokerBase<
               (running) => {
                 overrun = running;
               },
+              wire.leaseLost,
             );
           },
           correlationId === undefined ? {} : { correlationId },
@@ -1516,6 +1647,20 @@ export abstract class BrokerBase<
         return attempt === 1 ? 'ok' : 'retried';
       } catch (e) {
         lastError = e;
+        if (isLost()) {
+          // Another consumer has it now (fencing): failed back, never tried again or dead-lettered.
+          log.warn(
+            'a message lost its lease while its handler ran; it is not tried again here',
+            e,
+            {
+              broker: this.name,
+              topic,
+              group,
+              attempt,
+            },
+          );
+          throw e;
+        }
         if (overrun !== undefined) {
           // A second try would run next to the first: the message fails back to the driver, and
           // the broker's own redelivery decides when it comes again.
@@ -1636,16 +1781,48 @@ export abstract class BrokerBase<
     work: (signal: AbortSignal) => Promise<void>,
     retry: RetryPolicy,
     onOverrun: (running: Promise<void>) => void,
+    lease?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
     // A handler that throws at once fails like one that rejects.
     const running = Promise.resolve().then(() => work(controller.signal));
-    const isTimedOut = await this._within(running, retry.timeoutMs);
-    if (!isTimedOut) {
+    const state = { isSettled: false };
+    const settled = (): void => {
+      state.isSettled = true;
+    };
+    running.then(settled, settled);
+    // A lease the driver lost ends the wait like the timeout, with its reason (fencing).
+    let onLost: (() => void) | undefined;
+    const lost = new Promise<void>((resolve) => {
+      if (lease === undefined) {
+        return;
+      }
+      onLost = resolve;
+      if (lease.aborted) {
+        resolve();
+      } else {
+        lease.addEventListener('abort', onLost, { once: true });
+      }
+    });
+    let isTimedOut: boolean;
+    try {
+      isTimedOut = await this._within(Promise.race([running, lost]), retry.timeoutMs);
+    } finally {
+      if (onLost !== undefined) {
+        lease?.removeEventListener('abort', onLost);
+      }
+    }
+    const isLost = lease?.aborted === true && !state.isSettled;
+    if (!isTimedOut && !isLost) {
       // Ended in time: its result, or its failure.
       return running;
     }
-    const error = new HandlerTimeoutError({ timeoutMs: retry.timeoutMs });
+    const reason: unknown = lease?.reason;
+    const error = isLost
+      ? reason instanceof Error
+        ? reason
+        : new BrokerUnavailableError({ broker: this.name, op: 'lease' })
+      : new HandlerTimeoutError({ timeoutMs: retry.timeoutMs });
     controller.abort(error);
     const ended = running.then(
       () => undefined,
@@ -1773,7 +1950,7 @@ export abstract class BrokerBase<
    */
   private async _run<T>(
     op: string,
-    call: () => Promise<T>,
+    call: (signal: AbortSignal) => Promise<T>,
     onLate?: (value: T) => Promise<void> | void,
   ): Promise<T> {
     const connection = connections.find('broker', this.name);

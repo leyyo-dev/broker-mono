@@ -312,7 +312,13 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     const state = { failures: 0 };
     subscription.on('message', (message: Message) => {
       state.failures = 0;
-      chain = chain.then(() => this._handleOne(topic, message, options));
+      // A message that cannot be settled (the stream closed under its ack) is logged; the chain
+      // goes on with the next one and never rejects unobserved.
+      chain = chain
+        .then(() => this._handleOne(topic, message, options))
+        .catch((e: unknown) => {
+          log.error('a message could not be settled', e, { topic, group: options.group });
+        });
     });
     subscription.on('error', (e: unknown) => {
       lastError = e;

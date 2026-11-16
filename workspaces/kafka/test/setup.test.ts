@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   asl,
@@ -6,6 +6,7 @@ import {
   ConfigLoadError,
   DeveloperError,
   envSource,
+  logger,
   registry,
   Sealed,
   stereotypes,
@@ -25,6 +26,7 @@ import {
   BrokerKafkaConfig,
   kafkaCall,
 } from '@leyyo/broker-kafka';
+import confluent from '@confluentinc/kafka-javascript';
 
 afterEach(() => {
   brokers.$testReset();
@@ -290,6 +292,100 @@ describe('[3.8] the health check and refused grants', () => {
     for (const code of [-169, 29, 30, 31, 58]) {
       const refused = map(Object.assign(new Error('refused'), { name: 'KafkaJSError', code }));
       assert.ok(refused instanceof BrokerAuthenticationError, String(code));
+    }
+  });
+});
+
+describe('[3.9] what cannot crash or leak', () => {
+  test('[3.9.1] a hook that throws while the partitions are told is logged; the process goes on', async () => {
+    const broker = BrokerKafka.create('rebalanced')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    let rebalance: () => void = () => undefined;
+    (broker as unknown as { _connected: unknown })._connected = {
+      kafka: {
+        consumer: (given: { rebalance_cb: () => void }) => {
+          rebalance = given.rebalance_cb;
+          return {
+            connect: () => Promise.resolve(),
+            subscribe: () => Promise.resolve(),
+            run: () => Promise.resolve(),
+            disconnect: () => Promise.resolve(),
+            assignment: () => [{ topic: 'orders.order-placed', partitions: [0] }],
+          };
+        },
+      },
+    };
+    const lines = logger.$testCapture();
+    try {
+      let told = 0;
+      await (broker as unknown as { consume(options: object): Promise<unknown> }).consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-placed'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+        onAssigned: () => {
+          told++;
+          throw new Error('a hook failed');
+        },
+      });
+      rebalance();
+      await testTool.settle(10);
+      assert.equal(told, 1);
+      assert.equal(
+        lines.some((l) => l.message === 'the partitions of a consumer could not be told'),
+        true,
+      );
+    } finally {
+      logger.$testReset();
+      (broker as unknown as { _connected: unknown })._connected = undefined;
+    }
+  });
+
+  test('[3.9.2] an open whose admin client is refused disconnects the producer it connected', async () => {
+    const calls: string[] = [];
+    const producer = vi.spyOn(confluent.KafkaJS.Kafka.prototype, 'producer').mockImplementation(
+      () =>
+        ({
+          connect: () => {
+            calls.push('producer.connect');
+            return Promise.resolve();
+          },
+          disconnect: () => {
+            calls.push('producer.disconnect');
+            return Promise.resolve();
+          },
+        }) as never,
+    );
+    const admin = vi.spyOn(confluent.KafkaJS.Kafka.prototype, 'admin').mockImplementation(
+      () =>
+        ({
+          connect: () => {
+            calls.push('admin.connect');
+            return Promise.reject(new Error('not authorized'));
+          },
+          disconnect: () => {
+            calls.push('admin.disconnect');
+            return Promise.resolve();
+          },
+        }) as never,
+    );
+    try {
+      const broker = BrokerKafka.create('half-open')
+        .configure({ brokers: ['localhost:1'] })
+        .attach();
+      await assert.rejects(broker.connect());
+      assert.equal(broker.isConnected, false);
+      testMatch.same(calls, [
+        'producer.connect',
+        'admin.connect',
+        'producer.disconnect',
+        'admin.disconnect',
+      ]);
+    } finally {
+      producer.mockRestore();
+      admin.mockRestore();
     }
   });
 });

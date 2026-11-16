@@ -65,6 +65,14 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   `request` is answered with a `HookReply` of core, opened with `hookReplyTool.unwrap`; anything
   else fails with `HookReplyInvalidError`. `brokerHookReplier` is the answering side
   (`hookReplyTool.ok` / `fail`), used by the reference server of leyyo/playbook-mono.
+- A handler may stop its own subscription or close its own broker (`[n.7]` of `brokerSuite`): the
+  base knows from an `AsyncLocalStorage` which subscription's handler calls, begins that
+  consumer's stop without waiting for it (a driver's stop waits for its running handlers) and logs
+  a failure of it; until 2026-11-16 the handler waited for itself until `handlerTimeoutMs`. A
+  close from a handler also begins the driver's close of the connection without waiting for it
+  (RabbitMQ's close waits for its consumers, so for that handler). A call from anywhere else still
+  waits. `drain()` of `BrokerMemory` (a test helper) still waits for every
+  group.
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 
@@ -80,6 +88,19 @@ to one of them is made in all four:
   field of every driver's config (`BROKER_{DRIVER}_CALL_TIMEOUT_MS`). The base runs every call of
   a driver within it (`bounded`); past it the call fails with `{Area}TimeoutError` (504), which
   never marks the connection down, and what the call makes later (a consumer) is stopped.
+- Fencing (2026-11-16): a driver whose server lends a message or a job for a while (a visibility,
+  a lock, an ack deadline, a claim) and that cannot keep it (no extension worked for the lease
+  less one interval, or the library says the lease is gone) aborts the `leaseLost` signal of the
+  wire message; the base aborts the handler's signal with that reason, stops waiting like at the
+  timeout and fails the try back without retrying it here, so it never runs next to the consumer
+  that has it now. SQS (broker and queue), NATS `working()`, RabbitMQ (the channel of the
+  message closed), BullMQ (`lockRenewalFailed`, or no `locksRenewed` in time) and the pg-boss
+  claim do it; GCP, Service Bus and Kafka keep their leases inside the library; pub/sub and MQTT
+  lend nothing.
+- A close gives the driver's close of the connection `callTimeoutMs` too: past it the close is
+  given up with one warning, so a half-open socket never holds the shutdown. A call a driver makes
+  on its own, outside the base (a receive, a delete or a visibility change of an SQS loop), gets
+  the same limit through its library's abort signal; a library without one is bounded by the base.
 - Health check (`inf.8.2`, `inf.3.4`): `ping` asks the server one cheap question (`pingServer`)
   that reads and writes no data; a driver whose library has none only checks the connection, and
   its README says so. The host probes a connection known to be down with

@@ -62,6 +62,9 @@ await main.subscribe({
   its `@Input` is not tried again. `retries` is at most 100, the waits at most 300000 ms. A stop
   (of the subscription, a pause, a close) ends the wait at once: the message is not handled and
   comes again, never to the dead letters.
+- A handler may stop its own subscription or close its own broker: the call does not wait for
+  that consumer to stop, which would wait for the handler itself; the consumer stops once the
+  handler ends.
 - One try of a handler takes at most `handlerTimeoutMs` (60000 by default, 1 to 3600000). When it
   passes, the try's `message.signal` (`ctx.get(EVENT_MESSAGE).signal` in a listener) is aborted
   with `HandlerTimeoutError` of `@leyyo/core`, and the broker waits up to `handlerGraceMs` (5 % of

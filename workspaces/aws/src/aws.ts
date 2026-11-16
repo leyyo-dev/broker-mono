@@ -10,6 +10,7 @@ import {
   BrokerQuotaError,
   BrokerSetup,
   BrokerTimeoutError,
+  BrokerUnavailableError,
   type BrokerSettings,
   type BrokerTopicCache,
   type WireConsumer,
@@ -89,6 +90,16 @@ const HEADERS_ATTRIBUTE = 'headers';
 const MAX_QUEUE_NAME = 80;
 const FIFO = '.fifo';
 const WAIT_SECONDS = 20;
+/** The time limit of a call without `callTimeoutMs`, as in the base (`dsr.10.3`). */
+const CALL_TIMEOUT_MS = 120_000;
+
+/** A message kept hidden while it waits and runs (`_keep`). */
+interface Kept {
+  /** Aborted once the message could not be kept hidden any longer (fencing). */
+  readonly lost: AbortSignal;
+  /** Stops keeping it hidden. */
+  readonly stop: () => void;
+}
 /** Dead letters and unread messages are kept as long as SQS allows: 14 days. */
 const RETENTION_SECONDS = 14 * 24 * 3600;
 /** The shortest retention SQS allows. */
@@ -280,7 +291,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       if (QUOTA_NAMES.has(name)) {
         return BrokerQuotaError;
       }
-      if (TIMEOUT_NAMES.has(name)) {
+      if (TIMEOUT_NAMES.has(name) || BrokerAws._isLimitAbort(e, name)) {
         return BrokerTimeoutError;
       }
       if (AUTH_NAMES.has(name)) {
@@ -373,9 +384,17 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         if (options.isBroadcast) {
           this._broadcasts.release(bound.url);
           for (const arn of bound.subscriptions) {
-            await sns.send(new UnsubscribeCommand({ SubscriptionArn: arn })).catch(() => undefined);
+            await sns
+              .send(new UnsubscribeCommand({ SubscriptionArn: arn }), {
+                abortSignal: this._limitOf(0),
+              })
+              .catch(() => undefined);
           }
-          await sqs.send(new DeleteQueueCommand({ QueueUrl: bound.url })).catch(() => undefined);
+          await sqs
+            .send(new DeleteQueueCommand({ QueueUrl: bound.url }), {
+              abortSignal: this._limitOf(0),
+            })
+            .catch(() => undefined);
         }
       },
     };
@@ -503,7 +522,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             // The group of each message, so a failed one holds back the rest of its group (FIFO).
             ...(this._isFifo() ? { MessageSystemAttributeNames: ['MessageGroupId' as const] } : {}),
           }),
-          { abortSignal: signal },
+          // The long poll and callTimeoutMs: a receive on a half-open socket never holds the loop.
+          { abortSignal: this._limitOf(WAIT_SECONDS * 1000, signal) },
         );
         messages = received.Messages ?? [];
         if (failures > 0) {
@@ -544,7 +564,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         for (const [index, message] of messages.entries()) {
           const group = this._isFifo() ? message.Attributes?.MessageGroupId : undefined;
           if (group !== undefined && failedGroups.has(group)) {
-            keeps[index]?.();
+            keeps[index]?.stop();
             await this._release(url, message.ReceiptHandle ?? '');
             continue;
           }
@@ -554,51 +574,114 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
           }
         }
       } finally {
-        keeps.forEach((stop) => {
-          stop();
+        keeps.forEach((keep) => {
+          keep.stop();
         });
       }
     }
   }
 
   /**
-   * Extends the visibility of a message every half of it, so retries in the process may outlast
-   * it; answers what stops it.
+   * Whether the SDK aborted a call at its time limit (`_limitOf`): an `AbortError` caused by the
+   * `TimeoutError` of `AbortSignal.timeout`.
    */
-  private _keep(url: string, receipt: string, group: string): () => void {
+  private static _isLimitAbort(e: object, name: string): boolean {
+    const cause = (e as { readonly cause?: unknown }).cause;
+    return (
+      name === 'AbortError' &&
+      typeof cause === 'object' &&
+      cause !== null &&
+      (cause as { readonly name?: unknown }).name === 'TimeoutError'
+    );
+  }
+
+  /**
+   * The signal of one call a consumer makes on its own (outside `bounded`): aborted after
+   * `callTimeoutMs` plus `extraMs` (`dsr.10.3`), and by `stopping` when given. The SDK has no
+   * socket timeout by default, so a call on a half-open connection would hold the consumer's loop
+   * forever. A delete or a visibility change is never cut by a stop, only by the limit.
+   */
+  private _limitOf(extraMs: number, stopping?: AbortSignal): AbortSignal {
+    const timeoutMs = this.resolved().callTimeoutMs ?? CALL_TIMEOUT_MS;
+    if (timeoutMs === 0) {
+      // No limit: only the stop ends it, or nothing.
+      return stopping ?? new AbortController().signal;
+    }
+    const limit = AbortSignal.timeout(timeoutMs + extraMs);
+    return stopping === undefined ? limit : AbortSignal.any([stopping, limit]);
+  }
+
+  /**
+   * Extends the visibility of a message every third of it, so retries in the process may outlast
+   * it and one failed extension is tried again before the message shows. When no extension worked
+   * for the visibility less one interval, the next would come too late: `lost` aborts (fencing),
+   * so the base stops the handler instead of running the message next to the consumer that gets
+   * it now. An extension that hangs counts as failed after half an interval.
+   */
+  private _keep(url: string, receipt: string, group: string): Kept {
     const { sqs } = this._ready();
     const visibility = this._visibility();
-    const timer = setInterval(
-      () => {
-        sqs
-          .send(
-            new ChangeMessageVisibilityCommand({
-              QueueUrl: url,
-              ReceiptHandle: receipt,
-              VisibilityTimeout: visibility,
-            }),
-          )
-          .catch((e: unknown) => {
-            log.warn('could not keep a message hidden', e, { group });
-          });
-      },
-      Math.max(1000, (visibility * 1000) / 2),
-    );
-    return () => {
+    const intervalMs = Math.max(1000, (visibility * 1000) / 3);
+    const lease = new AbortController();
+    const kept = { at: Date.now(), isKeeping: false };
+    const isLate = (): boolean => Date.now() - kept.at >= visibility * 1000 - intervalMs;
+    const lose = (): void => {
       clearInterval(timer);
+      if (!lease.signal.aborted) {
+        log.warn('a message could not be kept hidden; its handler is stopped', { group });
+        lease.abort(new BrokerUnavailableError({ broker: this.name, op: 'keep-hidden' }));
+      }
+    };
+    const timer = setInterval(() => {
+      if (kept.isKeeping) {
+        if (isLate()) {
+          lose();
+        }
+        return;
+      }
+      kept.isKeeping = true;
+      sqs
+        .send(
+          new ChangeMessageVisibilityCommand({
+            QueueUrl: url,
+            ReceiptHandle: receipt,
+            VisibilityTimeout: visibility,
+          }),
+          { abortSignal: AbortSignal.timeout(intervalMs / 2) },
+        )
+        .then(
+          () => {
+            kept.at = Date.now();
+          },
+          (e: unknown) => {
+            log.warn('could not keep a message hidden', e, { group });
+            if (isLate()) {
+              lose();
+            }
+          },
+        )
+        .finally(() => {
+          kept.isKeeping = false;
+        });
+    }, intervalMs);
+    return {
+      lost: lease.signal,
+      stop: () => {
+        clearInterval(timer);
+      },
     };
   }
 
   /**
    * Hands one message to the base; deletes it when handled, or shows it again at once. One that
-   * is not an SNS envelope goes to the dead letters at once (`_deadLetter`). `settled` stops
+   * is not an SNS envelope goes to the dead letters at once (`_deadLetter`). `kept` stops
    * keeping it hidden. Answers whether it was handled (a message given back is not).
    */
   private async _handleOne(
     url: string,
     message: Message,
     options: WireConsumerOptions,
-    settled: (() => void) | undefined,
+    kept: Kept | undefined,
   ): Promise<boolean> {
     const { sqs } = this._ready();
     const receipt = message.ReceiptHandle ?? '';
@@ -609,7 +692,10 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         return true;
       }
       try {
-        await options.onMessage(unwrapped.topic, unwrapped.wire);
+        await options.onMessage(
+          unwrapped.topic,
+          kept === undefined ? unwrapped.wire : { ...unwrapped.wire, leaseLost: kept.lost },
+        );
       } catch {
         // The base logged why (`onMessage`); the error is not logged twice.
         log.debug('a message comes again', { group: options.group });
@@ -617,7 +703,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         return false;
       }
       try {
-        await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }));
+        await sqs.send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
+          abortSignal: this._limitOf(0),
+        });
       } catch (e) {
         log.warn('a handled message could not be deleted; it comes again', e, {
           group: options.group,
@@ -626,7 +714,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       }
       return true;
     } finally {
-      settled?.();
+      kept?.stop();
     }
   }
 
@@ -639,6 +727,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
           ReceiptHandle: receipt,
           VisibilityTimeout: 0,
         }),
+        { abortSignal: this._limitOf(0) },
       )
       .catch(() => undefined);
   }
@@ -729,16 +818,18 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       log.error('a dead letter that is not an SNS envelope is dropped', error, context);
     } else {
       try {
-        await this.send(topic + BROKER_DLQ_SUFFIX, [
-          {
-            value: message.Body ?? '',
-            headers: {
-              'dlq-error': error.name,
-              'dlq-attempts': '0',
-              'dlq-topic': topic,
+        await this.bounded('dead-letter', () =>
+          this.send(topic + BROKER_DLQ_SUFFIX, [
+            {
+              value: message.Body ?? '',
+              headers: {
+                'dlq-error': error.name,
+                'dlq-attempts': '0',
+                'dlq-topic': topic,
+              },
             },
-          },
-        ]);
+          ]),
+        );
       } catch (e) {
         log.error('a message that is not an SNS envelope could not go to the dead letters', e, {
           ...context,
@@ -749,7 +840,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       log.error('a message that is not an SNS envelope goes to the dead letters', error, context);
     }
     await sqs
-      .send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }))
+      .send(new DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: receipt }), {
+        abortSignal: this._limitOf(0),
+      })
       .catch((e: unknown) => {
         log.warn('could not delete a message that is not an SNS envelope', e, context);
       });

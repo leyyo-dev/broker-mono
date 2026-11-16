@@ -78,6 +78,11 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
   `overflow: reject-publish`) or `RESOURCE_ERROR` `BrokerQuotaError` (429), a message over the
   server's `max_message_size` `BrokerMessageTooLargeError` (413); none of them marks the broker
   down.
+- Fencing: a message can be acknowledged only on the channel it came on. When that channel
+  closes (the connection went, the server closed it), the queue gives the message to another
+  consumer, so its handler's signal is aborted and it is neither tried again nor dead-lettered
+  here. rabbitmq-client tells a consumer of no closed channel; the driver watches the consumer's
+  current channel (`_ch`, not public) for its `'close'`.
 
 <!-- lists:start -->
 

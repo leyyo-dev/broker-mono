@@ -6,6 +6,7 @@ import {
   ConfigLoadError,
   DeveloperError,
   envSource,
+  logger,
   registry,
   Sealed,
   stereotypes,
@@ -156,6 +157,61 @@ describe('[3.6] progress signals', () => {
       release();
       await done;
       assert.equal(signals, 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[3.6.2] a progress signal that cannot go loses the lease: the handler is told (fencing)', async () => {
+    vi.useFakeTimers();
+    try {
+      const broker = BrokerNats.create('fenced')
+        .configure({ servers: ['localhost:1'] })
+        .attach();
+      const message = {
+        headers: undefined,
+        seq: 1,
+        info: { stream: 'orders', streamSequence: 1 },
+        string: () => '{}',
+        working: () => {
+          throw new ClosedConnectionError();
+        },
+        ack: () => undefined,
+        nak: () => undefined,
+      };
+      const reasons: unknown[] = [];
+      const handleOne = (
+        broker as unknown as {
+          _handleOne(
+            topic: string,
+            message: unknown,
+            options: {
+              group: string;
+              onMessage: (topic: string, wire: { leaseLost?: AbortSignal }) => Promise<void>;
+            },
+            ackWaitMs: number,
+          ): Promise<void>;
+        }
+      )._handleOne.bind(broker);
+      const done = handleOne(
+        'orders',
+        message,
+        {
+          group: 'g',
+          onMessage: (_topic, wire) =>
+            new Promise<void>((_resolve, reject) => {
+              wire.leaseLost?.addEventListener('abort', () => {
+                reasons.push(wire.leaseLost?.reason as unknown);
+                reject(wire.leaseLost?.reason as Error);
+              });
+            }),
+        },
+        2000,
+      );
+      await vi.advanceTimersByTimeAsync(1500);
+      await done;
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof BrokerUnavailableError);
     } finally {
       vi.useRealTimers();
     }
@@ -440,6 +496,48 @@ describe('[3.9] the health check and refused grants', () => {
         map(Object.assign(new Error('refused'), { name })) instanceof BrokerAuthenticationError,
         name,
       );
+    }
+  });
+});
+
+describe('[3.10] a consumer whose loop ends', () => {
+  test('[3.10.1] a restart that fails is logged, never an unhandled rejection, and the stop ends', async () => {
+    const broker = BrokerNats.create('restarting')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
+    const inner = broker as unknown as {
+      _startStream(): Promise<unknown>;
+      _restartStream(): Promise<unknown>;
+      _consumeStream(topic: string, options: object): Promise<{ stop(): Promise<void> }>;
+    };
+    // A run whose loop ended at once (its connection went), and a restart that fails.
+    inner._startStream = () =>
+      Promise.resolve({
+        messages: { close: () => Promise.resolve() },
+        done: Promise.resolve(),
+        stream: 'orders_order-placed',
+        name: 'billing_invoices',
+      });
+    inner._restartStream = () => Promise.reject(new Error('the run could not close'));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    const lines = logger.$testCapture();
+    try {
+      const loop = await inner._consumeStream('orders.order-placed', {
+        group: 'billing.invoices',
+        isBroadcast: false,
+      });
+      await testTool.settle(20);
+      await loop.stop();
+      testMatch.same(unhandled, []);
+      assert.equal(
+        lines.some((l) => l.message === 'a consumer could not start again'),
+        true,
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      logger.$testReset();
     }
   });
 });

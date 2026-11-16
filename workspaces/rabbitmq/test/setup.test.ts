@@ -1,5 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { EventEmitter, getEventListeners } from 'node:events';
 import {
   config,
   ConfigLoadError,
@@ -307,6 +308,106 @@ describe('[3.9] the health check and refused grants', () => {
         map(Object.assign(new Error('refused'), { code })) instanceof BrokerAuthenticationError,
         code,
       );
+    }
+  });
+});
+
+describe('[3.10] a consumer the server never makes ready', () => {
+  test('[3.10.1] past the call limit it is closed, never left trying in the background', async () => {
+    const broker = BrokerRabbitmq.create('never-ready')
+      .configure({ url: 'amqp://127.0.0.1:1' })
+      .attach();
+    const consumer = Object.assign(new EventEmitter(), {
+      closed: 0,
+      close(): Promise<void> {
+        this.closed++;
+        return Promise.resolve();
+      },
+    });
+    (broker as unknown as { _connected: unknown })._connected = {
+      client: { createConsumer: () => consumer },
+    };
+    const limit = new AbortController();
+    try {
+      const consuming = (
+        broker as unknown as { consume(options: object): Promise<unknown> }
+      ).consume({
+        group: 'orders-service.billing',
+        topics: ['orders.order-placed'],
+        isBroadcast: false,
+        signal: limit.signal,
+        onMessage: () => Promise.resolve(),
+      });
+      limit.abort(new BrokerTimeoutError({ broker: 'never-ready', op: 'subscribe', timeoutMs: 1 }));
+      await assert.rejects(consuming, BrokerTimeoutError);
+      assert.equal(consumer.closed, 1);
+      // A late ready of the client changes nothing; only the permanent error listener is left.
+      consumer.emit('ready');
+      assert.equal(consumer.listenerCount('ready'), 0);
+      assert.equal(consumer.listenerCount('error'), 1);
+      assert.equal(getEventListeners(limit.signal, 'abort').length, 0);
+    } finally {
+      (broker as unknown as { _connected: unknown })._connected = undefined;
+    }
+  });
+});
+
+describe('[3.11] the channel of running messages', () => {
+  test('[3.11.1] a channel that closes under a running message loses its lease: the handler is told, nothing is dead-lettered', async () => {
+    const broker = BrokerRabbitmq.create('channel-lost')
+      .configure({ url: 'amqp://127.0.0.1:1', deliveryLimit: 1 })
+      .attach();
+    const channel = new EventEmitter();
+    const consumer = Object.assign(new EventEmitter(), {
+      _ch: channel,
+      close: () => Promise.resolve(),
+    });
+    let handle: (message: object) => Promise<unknown> = () => Promise.resolve();
+    const sent: unknown[] = [];
+    (broker as unknown as { _connected: unknown })._connected = {
+      client: {
+        createConsumer: (_options: object, handler: (message: object) => Promise<unknown>) => {
+          handle = handler;
+          setImmediate(() => consumer.emit('ready'));
+          return consumer;
+        },
+      },
+      publisher: {
+        send: (...args: unknown[]) => {
+          sent.push(args);
+          return Promise.resolve();
+        },
+      },
+    };
+    const reasons: unknown[] = [];
+    try {
+      await (broker as unknown as { consume(options: object): Promise<unknown> }).consume({
+        group: 'orders-service.billing',
+        topics: ['orders.order-placed'],
+        isBroadcast: false,
+        onMessage: (_topic: string, wire: { leaseLost?: AbortSignal }) =>
+          new Promise<void>((_resolve, reject) => {
+            wire.leaseLost?.addEventListener('abort', () => {
+              reasons.push(wire.leaseLost?.reason as unknown);
+              reject(wire.leaseLost?.reason as Error);
+            });
+          }),
+      });
+      const handled = handle({
+        exchange: 'orders.order-placed',
+        rawBody: Buffer.from('{}'),
+        // Its last delivery: without the lease it would go to the dead letters.
+        headers: { 'x-delivery-count': 5 },
+      }).catch((e: unknown) => e);
+      channel.emit('close');
+      const result = await handled;
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof BrokerUnavailableError);
+      assert.ok(result instanceof BrokerUnavailableError);
+      testMatch.same(sent, []);
+      assert.equal(channel.listenerCount('close'), 0);
+    } finally {
+      (broker as unknown as { _connected: unknown })._connected = undefined;
     }
   });
 });

@@ -54,6 +54,8 @@ export class RefusingBroker extends BrokerMemory {
   openGate: Promise<void> | undefined;
   /** When set, a consumer starts once it settles. */
   consumeGate: Promise<void> | undefined;
+  /** When set, closing the connection waits for it (the broker counts as closed meanwhile). */
+  closeGate: Promise<void> | undefined;
   /** Consumers started and not stopped. */
   running = 0;
   /** The answer of the server to the health check's question; resolves by default. */
@@ -81,9 +83,28 @@ export class RefusingBroker extends BrokerMemory {
     await super.open();
   }
 
+  /** Forgets the connection at once, as a driver does, then waits for `closeGate`. */
+  protected override async disconnect(): Promise<void> {
+    await super.disconnect();
+    await this.closeGate;
+  }
+
+  /** When set, every message carries its signal as `leaseLost`, as a driver that may lose it. */
+  lease: AbortController | undefined;
+  /** The signals the base handed to the starts of consumers, in order. */
+  readonly consumeSignals: (AbortSignal | undefined)[] = [];
+
   protected override async consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    this.consumeSignals.push(options.signal);
     await this.consumeGate;
-    const consumer = await super.consume(options);
+    const consumer = await super.consume({
+      ...options,
+      onMessage: (topic, message) =>
+        options.onMessage(
+          topic,
+          this.lease === undefined ? message : { ...message, leaseLost: this.lease.signal },
+        ),
+    });
     this.running++;
     return {
       stop: async () => {

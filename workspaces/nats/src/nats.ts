@@ -435,12 +435,18 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     const watch = (current: StreamRun): void => {
       void current.done.then(() => {
         if (!stopping.signal.aborted && !this._closing.signal.aborted) {
-          restarting = this._restartStream(topic, options, stopping.signal).then((next) => {
-            if (next !== undefined) {
-              run = next;
-              watch(next);
-            }
-          });
+          // Observed at once: a restart that fails (a run stopped while it started could not
+          // close) is logged, never an unhandled rejection that ends the process.
+          restarting = this._restartStream(topic, options, stopping.signal)
+            .then((next) => {
+              if (next !== undefined) {
+                run = next;
+                watch(next);
+              }
+            })
+            .catch((e: unknown) => {
+              log.error('a consumer could not start again', e, { topic, group: options.group });
+            });
         }
       });
     };
@@ -522,13 +528,15 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       const running = new Set<Promise<void>>();
       try {
         for await (const message of messages) {
-          // A taken message keeps its place on the server while it waits for a free slot.
-          const waiting = this._keepWorking(message, ackWaitMs, topic, options);
+          // A taken message keeps its place on the server while it waits for a free slot; its
+          // lease is lost once a progress signal cannot go (fencing).
+          const lease = new AbortController();
+          const waiting = this._keepWorking(message, ackWaitMs, topic, options, lease);
           while (running.size >= concurrency) {
             await Promise.race(running);
           }
           clearInterval(waiting);
-          const one: Promise<void> = this._handleOne(topic, message, options, ackWaitMs)
+          const one: Promise<void> = this._handleOne(topic, message, options, ackWaitMs, lease)
             .catch((e: unknown) => {
               log.error('a message could not be settled', e, { stream, group: options.group });
             })
@@ -573,6 +581,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     message: JsMsg,
     options: WireConsumerOptions,
     ackWaitMs: number,
+    lease: AbortController = new AbortController(),
   ): Promise<void> {
     const headers: Record<string, string> = {};
     let key: string | undefined;
@@ -588,9 +597,10 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       }
     }
     // Retries in the process may outlast the server's wait; progress signals keep the message.
-    const working = this._keepWorking(message, ackWaitMs, topic, options);
+    const working = this._keepWorking(message, ackWaitMs, topic, options, lease);
     try {
       await options.onMessage(topic, {
+        leaseLost: lease.signal,
         ...(key === undefined ? {} : { key }),
         value: message.string(),
         headers,
@@ -609,12 +619,18 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     }
   }
 
-  /** Sends progress signals for a message every half of `ackWaitMs`, until the timer is cleared. */
+  /**
+   * Sends progress signals for a message every half of `ackWaitMs`, until the timer is cleared.
+   * One that cannot go (the connection closed) loses the lease: the next would come after
+   * `ackWaitMs`, when the server gives the message to another consumer, so `lease` aborts and the
+   * base stops the handler (fencing).
+   */
   private _keepWorking(
     message: JsMsg,
     ackWaitMs: number,
     topic: string,
     options: WireConsumerOptions,
+    lease: AbortController,
   ): NodeJS.Timeout {
     const working = setInterval(
       () => {
@@ -624,7 +640,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
           // The connection closed while the handler runs (the client throws synchronously here);
           // an error escaping the timer would end the process. The message comes again anyway.
           clearInterval(working);
-          log.warn('progress signals stopped', e, { topic, group: options.group });
+          log.warn('progress signals stopped; the handler is stopped', e, {
+            topic,
+            group: options.group,
+          });
+          lease.abort(BrokerUnavailableError.from(e, { broker: this.name, op: 'working' }));
         }
       },
       Math.max(1000, Math.floor(ackWaitMs / 2)),

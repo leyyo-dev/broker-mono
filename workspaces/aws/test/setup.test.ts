@@ -986,3 +986,161 @@ describe('[3.14] FIFO order within a batch', () => {
     }
   });
 });
+
+describe('[3.15] calls of a consumer outside the base', () => {
+  test('[3.15.1] a delete that never answers is cut at callTimeoutMs; the loop goes on, the broker stays up', async () => {
+    const broker = BrokerAws.create('half-open').configure({ callTimeoutMs: 50 }).attach();
+    const envelope = JSON.stringify({
+      TopicArn: 'arn:aws:sns:us-east-1:1:orders_order-created.fifo',
+      Message: JSON.stringify('a1'),
+      MessageAttributes: { headers: { Value: '{}' } },
+    });
+    const stop = new AbortController();
+    const cut: unknown[] = [];
+    const inner = broker as unknown as {
+      _client: unknown;
+      _loop(
+        url: string,
+        rebind: () => Promise<string>,
+        options: object,
+        signal: AbortSignal,
+      ): Promise<void>;
+      mapError(e: unknown, op: string): unknown;
+    };
+    let receives = 0;
+    inner._client = {
+      sns: {},
+      sqs: {
+        send: (command: unknown, options?: { abortSignal?: AbortSignal }) => {
+          if (command instanceof sqs.ReceiveMessageCommand) {
+            receives++;
+            if (receives > 1) {
+              stop.abort();
+              return Promise.resolve({ Messages: [] });
+            }
+            return Promise.resolve({ Messages: [{ ReceiptHandle: 'a1', Body: envelope }] });
+          }
+          if (command instanceof sqs.DeleteMessageCommand) {
+            // A half-open socket: only the signal ends it, as the SDK does.
+            return new Promise((_resolve, reject) => {
+              options?.abortSignal?.addEventListener('abort', () => {
+                const aborted = Object.assign(new Error('Request aborted'), {
+                  name: 'AbortError',
+                  cause: options.abortSignal?.reason as unknown,
+                });
+                cut.push(aborted);
+                reject(aborted);
+              });
+            });
+          }
+          return Promise.resolve({});
+        },
+      },
+    };
+    try {
+      await inner._loop(
+        'https://sqs/q.fifo',
+        () => Promise.resolve('https://sqs/q.fifo'),
+        {
+          group: 'billing.invoices',
+          topics: ['orders.order-created'],
+          onMessage: () => Promise.resolve(),
+        },
+        stop.signal,
+      );
+      assert.equal(receives, 2);
+      assert.equal(cut.length, 1);
+      assert.ok(inner.mapError(cut[0], 'delete') instanceof BrokerTimeoutError);
+    } finally {
+      inner._client = undefined;
+    }
+  });
+});
+
+describe('[3.16] a message that cannot be kept hidden', () => {
+  test('[3.16.1] its lease is lost before it shows again: the handler is told, the message is not deleted', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerAws.create('fenced').configure({ visibilitySeconds: 60 }).attach();
+    const envelope = JSON.stringify({
+      TopicArn: 'arn:aws:sns:us-east-1:1:orders_order-created.fifo',
+      Message: JSON.stringify('a1'),
+      MessageAttributes: { headers: { Value: '{}' } },
+    });
+    const stop = new AbortController();
+    const commands: string[] = [];
+    const inner = broker as unknown as {
+      _client: unknown;
+      _loop(
+        url: string,
+        rebind: () => Promise<string>,
+        options: object,
+        signal: AbortSignal,
+      ): Promise<void>;
+    };
+    let receives = 0;
+    inner._client = {
+      sns: {},
+      sqs: {
+        send: (command: {
+          constructor: { name: string };
+          input: { VisibilityTimeout?: number };
+        }) => {
+          commands.push(`${command.constructor.name}:${String(command.input.VisibilityTimeout)}`);
+          if (command instanceof sqs.ReceiveMessageCommand) {
+            receives++;
+            if (receives > 1) {
+              stop.abort();
+              return Promise.resolve({ Messages: [] });
+            }
+            return Promise.resolve({ Messages: [{ ReceiptHandle: 'a1', Body: envelope }] });
+          }
+          if (
+            command instanceof sqs.ChangeMessageVisibilityCommand &&
+            command.input.VisibilityTimeout === 60
+          ) {
+            return Promise.reject(Object.assign(new Error('throttled'), { name: 'Throttling' }));
+          }
+          return Promise.resolve({});
+        },
+      },
+    };
+    const lines = logger.$testCapture();
+    const reasons: unknown[] = [];
+    try {
+      const looping = inner._loop(
+        'https://sqs/q.fifo',
+        () => Promise.resolve('https://sqs/q.fifo'),
+        {
+          group: 'billing.invoices',
+          topics: ['orders.order-created'],
+          onMessage: (_topic: string, wire: { leaseLost?: AbortSignal }) =>
+            new Promise<void>((_resolve, reject) => {
+              wire.leaseLost?.addEventListener('abort', () => {
+                reasons.push(wire.leaseLost?.reason as unknown);
+                reject(wire.leaseLost?.reason as Error);
+              });
+            }),
+        },
+        stop.signal,
+      );
+      // Extensions every 20 s fail; at 40 s none worked for 60 s less one interval.
+      await vi.advanceTimersByTimeAsync(20_500);
+      assert.equal(reasons.length, 0);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await looping;
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof BrokerUnavailableError);
+      assert.equal(commands.includes('DeleteMessageCommand:undefined'), false);
+      assert.equal(
+        lines.filter(
+          (l) => l.message === 'a message could not be kept hidden; its handler is stopped',
+        ).length,
+        1,
+      );
+    } finally {
+      logger.$testReset();
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
+  });
+});

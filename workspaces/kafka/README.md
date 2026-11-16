@@ -66,6 +66,11 @@ BrokerKafka.create('events')
   producer queue or a quota of the cluster `BrokerQuotaError` (429), a timed-out request or
   delivery `BrokerTimeoutError` (504); none of them marks the broker down. A consumer that cannot
   connect, subscribe or run is disconnected before the error is thrown.
+- A limit of the library: with an OAuth token callback (`sasl.oauthBearerProvider` of
+  `.native(...)`), a callback that throws makes the admin client of librdkafka emit `'error'`. The
+  KafkaJS layer of the Confluent client keeps that client private and puts no listener on it (it
+  does for the producer and the consumers), so the driver cannot catch it and the process ends. A
+  token callback must catch its own errors and return a token or reject; never throw.
 
 <!-- lists:start -->
 

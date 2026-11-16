@@ -270,8 +270,9 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         // A message the base could not handle (nor move to its dead letters) comes again.
         requeue: true,
       },
-      (message) => this._handleMessage(queue, message, options),
+      (message) => this._handleMessage(queue, message, options, leases.take()),
     );
+    const leases = new ChannelLeases(consumer, this.name, options.group);
     // Kept for the consumer's life: a failed handler, ack or channel setup and a cancel by the
     // server are emitted as 'error', which would end the process without a listener. The client
     // sets the consumer up again on its own.
@@ -279,22 +280,45 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       log.error('a RabbitMQ consumer failed', e, { broker: this.name, group: options.group });
     });
     return new Promise((resolve, reject) => {
-      const onError = (e: unknown): void => {
+      const signal = options.signal;
+      const settle = (): void => {
         consumer.off('ready', onReady);
+        consumer.off('error', onError);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onError = (e: unknown): void => {
+        settle();
         // The caller gets no consumer to stop, so this one stops trying.
         consumer.close().catch(() => undefined);
         reject(BrokerUnavailableError.from(e, { broker: this.name, op: 'subscribe' }));
       };
+      const onAbort = (): void => {
+        // The call ran out of time while the client still sets the consumer up (it tries again
+        // on its own without end): it is closed, never left trying in the background.
+        settle();
+        consumer.close().catch(() => undefined);
+        const reason: unknown = signal?.reason;
+        reject(
+          reason instanceof Error
+            ? reason
+            : new BrokerUnavailableError({ broker: this.name, op: 'subscribe' }),
+        );
+      };
       const onReady = (): void => {
-        consumer.off('error', onError);
+        settle();
         resolve({
           stop: async () => {
             await consumer.close();
           },
         });
       };
+      if (signal?.aborted === true) {
+        onAbort();
+        return;
+      }
       consumer.once('ready', onReady);
       consumer.once('error', onError);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -321,6 +345,21 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     queue: string,
     message: AsyncMessage,
     options: WireConsumerOptions,
+    lease: Lease = { lost: new AbortController().signal, end: () => undefined },
+  ): Promise<ConsumerStatus> {
+    try {
+      return await this._handleLeased(queue, message, options, lease.lost);
+    } finally {
+      lease.end();
+    }
+  }
+
+  /** `_handleMessage` with the lease of the message's channel. */
+  private async _handleLeased(
+    queue: string,
+    message: AsyncMessage,
+    options: WireConsumerOptions,
+    lost: AbortSignal,
   ): Promise<ConsumerStatus> {
     const headers: Record<string, string> = {};
     let key: string | undefined;
@@ -346,10 +385,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       value: message.rawBody.toString('utf8'),
       headers,
       ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
+      leaseLost: lost,
     };
     try {
       await options.onMessage(topic, wire);
     } catch (e) {
+      if (lost.aborted) {
+        // Its channel closed: it comes again to another consumer, never to the dead letters here.
+        throw e;
+      }
       // Earlier deliveries returned without being handled; this is one more.
       const delivery = Number(message.headers?.[DELIVERY_COUNT_HEADER] ?? 0) + 1;
       const limit = this.resolved().deliveryLimit ?? DEFAULT_DELIVERY_LIMIT;
@@ -450,3 +494,80 @@ const DELIVERY_COUNT_HEADER = 'x-delivery-count';
 
 /** The delivery-limit of a quorum queue since RabbitMQ 4.0, when no policy sets another. */
 const DEFAULT_DELIVERY_LIMIT = 20;
+
+/** The lease of one message: lost when its channel closes; `end` once it is settled. */
+interface Lease {
+  readonly lost: AbortSignal;
+  readonly end: () => void;
+}
+
+/** A channel of the client, as far as its close is watched. */
+interface WatchedChannel {
+  once(event: 'close', listener: () => void): unknown;
+}
+
+/**
+ * The leases of the messages a consumer handles, per channel. A message can be acknowledged only
+ * on the channel it came on; once that channel closes (the connection went, the server closed it)
+ * the queue gives the message to another consumer, so its lease is lost and the base stops its
+ * handler (fencing). rabbitmq-client tells no consumer of a closed channel, so the consumer's
+ * current channel (`_ch`, not public) is watched; without one only the connection's errors are
+ * logged and the handler runs on (the ack then fails and the message comes again).
+ */
+class ChannelLeases {
+  private readonly _consumer: object;
+  private readonly _broker: string;
+  private readonly _group: string;
+  private readonly _byChannel = new Map<object, Set<AbortController>>();
+
+  constructor(consumer: object, broker: string, group: string) {
+    this._consumer = consumer;
+    this._broker = broker;
+    this._group = group;
+  }
+
+  /** The lease of a message that came now, on the consumer's current channel. */
+  take(): Lease {
+    const controller = new AbortController();
+    const channel = (this._consumer as { readonly _ch?: unknown })._ch;
+    if (!ChannelLeases._isWatchable(channel)) {
+      return { lost: controller.signal, end: () => undefined };
+    }
+    let held = this._byChannel.get(channel);
+    if (held === undefined) {
+      const fresh = new Set<AbortController>();
+      held = fresh;
+      this._byChannel.set(channel, fresh);
+      channel.once('close', () => {
+        this._byChannel.delete(channel);
+        if (fresh.size > 0) {
+          log.warn('the channel of running messages closed; their handlers are stopped', {
+            broker: this._broker,
+            group: this._group,
+            messages: fresh.size,
+          });
+        }
+        for (const lease of fresh) {
+          lease.abort(new BrokerUnavailableError({ broker: this._broker, op: 'channel' }));
+        }
+        fresh.clear();
+      });
+    }
+    const leases = held;
+    leases.add(controller);
+    return {
+      lost: controller.signal,
+      end: () => {
+        leases.delete(controller);
+      },
+    };
+  }
+
+  private static _isWatchable(channel: unknown): channel is WatchedChannel & object {
+    return (
+      typeof channel === 'object' &&
+      channel !== null &&
+      typeof (channel as { once?: unknown }).once === 'function'
+    );
+  }
+}

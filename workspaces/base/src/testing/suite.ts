@@ -318,4 +318,51 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       testMatch.same(await transport.request(channel, { n: 2 }), { pong: 2 });
     });
   });
+
+  describe(`[${n}.7] from a handler`, () => {
+    test(`[${n}.7.1] a handler stops its own subscription without waiting for itself`, async () => {
+      const name = topic('stopped-inside');
+      used.push(name);
+      const finished: boolean[] = [];
+      const started = Date.now();
+      const sub = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('stopping'),
+        fromBeginning: true,
+        // Short: a stop that waits for its own handler times out.
+        handlerTimeoutMs: 2000,
+        handler: async (m) => {
+          await sub.stop();
+          finished.push(!m.signal.aborted);
+        },
+      });
+      await broker.publish(name, { data: 1 });
+      await until(() => finished.length > 0, waitMs);
+      assert.equal(finished[0], true);
+      assert.ok(Date.now() - started < waitMs);
+    });
+
+    test(`[${n}.7.2] a handler closes its own broker without waiting for itself`, async () => {
+      const name = topic('closed-inside');
+      used.push(name);
+      const finished: boolean[] = [];
+      await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('closing'),
+        fromBeginning: true,
+        handlerTimeoutMs: 2000,
+        handler: async (m) => {
+          if (finished.length === 0) {
+            await broker.close();
+            finished.push(!m.signal.aborted);
+          }
+        },
+      });
+      await broker.publish(name, { data: 1 });
+      await until(() => finished.length > 0, waitMs);
+      assert.equal(finished[0], true);
+      assert.equal(broker.isConnected, false);
+      await broker.connect();
+    });
+  });
 }

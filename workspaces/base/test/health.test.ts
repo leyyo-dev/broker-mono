@@ -1,6 +1,13 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, connections, DeveloperError, ServiceUnavailableError, tasks } from '@leyyo/core';
+import {
+  config,
+  connections,
+  DeveloperError,
+  logger,
+  ServiceUnavailableError,
+  tasks,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import '@leyyo/app-infra';
 import { health } from '@leyyo/app-infra';
@@ -268,5 +275,44 @@ describe('[7.4] the time limit of a call and the health check', () => {
     } finally {
       await host.close();
     }
+  });
+  test('[7.4.7] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+    const lines = logger.$testCapture();
+    try {
+      const broker = RefusingBroker.refusing('stuck-close')
+        .configure({ callTimeoutMs: 30 })
+        .attach();
+      await broker.connect();
+      broker.closeGate = new Promise(() => undefined);
+      const started = Date.now();
+      await broker.close();
+      assert.ok(Date.now() - started < 1000);
+      assert.equal(broker.isConnected, false);
+      assert.equal(
+        lines.filter((l) => l.message.startsWith('a broker did not close within callTimeoutMs'))
+          .length,
+        1,
+      );
+    } finally {
+      logger.$testReset();
+    }
+  });
+  test('[7.4.8] the start of a consumer gets a signal that aborts when its call runs out of time', async () => {
+    const broker = RefusingBroker.refusing('signalled').configure({ callTimeoutMs: 20 }).attach();
+    await broker.connect();
+    broker.consumeGate = new Promise(() => undefined);
+    await assert.rejects(
+      broker.subscribe({
+        topics: 'orders.order-created',
+        purpose: 'signalled',
+        handler: () => Promise.resolve(),
+      }),
+      BrokerTimeoutError,
+    );
+    const [signal] = broker.consumeSignals;
+    assert.equal(signal?.aborted, true);
+    assert.ok(signal.reason instanceof BrokerTimeoutError);
+    broker.consumeGate = undefined;
+    await broker.close();
   });
 });

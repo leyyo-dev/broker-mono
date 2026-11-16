@@ -3,8 +3,8 @@ import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing';
 import { BrokerGcp, pubsub } from '@leyyo/broker-gcp';
 
-// Runs against the Pub/Sub emulator when BROKER_GCP_EMULATOR_HOST is set (e.g. `localhost:8085`);
-// skipped otherwise. Every run uses topics and subscriptions of its own and deletes them.
+// Runs against the Pub/Sub emulator when BROKER_GCP_EMULATOR_HOST is set (locally
+// `my-pubsub-emulator`, `127.0.0.1:8085`); skipped otherwise. Every run uses topics and subscriptions of its own and deletes them.
 const emulator = testTool.envOf('BROKER_GCP')['emulatorHost'];
 const projectId = 'leyyo-test';
 

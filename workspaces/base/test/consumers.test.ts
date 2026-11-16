@@ -12,8 +12,10 @@ import {
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
+  BrokerUnavailableError,
 } from '@leyyo/broker';
 import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
+import { RefusingBroker } from './fixtures/support.ts';
 
 /** A memory broker whose consumers start only when the test lets them, and that counts them. */
 class GatedMemory extends BrokerMemory {
@@ -405,6 +407,38 @@ describe('[14.4] timed-out handlers', () => {
       );
       brokers.$testReset();
     }
+  });
+
+  test('[14.4.4] a message whose lease the driver lost has its handler aborted and is failed back, never tried again or dead-lettered', async () => {
+    const broker = RefusingBroker.refusing('leased')
+      .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 60_000 })
+      .attach();
+    await broker.connect();
+    broker.lease = new AbortController();
+    const lease = broker.lease;
+    const reasons: unknown[] = [];
+    let tries = 0;
+    await broker.subscribe({
+      topics: 'orders.order-leased',
+      purpose: 'billing',
+      handler: (m) =>
+        new Promise<void>((_resolve, reject) => {
+          tries++;
+          m.signal.addEventListener('abort', () => {
+            reasons.push(m.signal.reason as unknown);
+            reject(m.signal.reason as Error);
+          });
+          lease.abort(new BrokerUnavailableError({ broker: 'leased', op: 'keep-hidden' }));
+        }),
+    });
+    await broker.publish('orders.order-leased', { data: 1 });
+    await testTool.settle(50);
+    assert.equal(tries, 1);
+    assert.equal(reasons.length, 1);
+    assert.ok(reasons[0] instanceof BrokerUnavailableError);
+    testMatch.same(broker.native.get('orders.order-leased.dlq') ?? [], []);
+    broker.lease = undefined;
+    await broker.close();
   });
 });
 

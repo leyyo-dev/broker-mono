@@ -1,5 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { EventEmitter } from 'node:events';
 import { config, DeveloperError, envSource, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -354,6 +355,61 @@ describe('[3.10] long tries', () => {
       assert.equal(given[1]?.maxExtensionTime?.totalOf('millisecond'), 6 * 3_600_000 + 60_000);
     } finally {
       inner._client = undefined;
+    }
+  });
+});
+
+describe('[3.11] messages that cannot be settled', () => {
+  test('[3.11.1] a message whose nack throws is logged; the next one is still handled, nothing is unhandled', async () => {
+    const broker = BrokerGcp.create('settling').configure({ projectId: 'acme' }).attach();
+    const inner = broker as unknown as {
+      _listen(
+        subscription: EventEmitter,
+        name: string,
+        topic: string,
+        options: object,
+        stopping: AbortSignal,
+      ): { drain(): Promise<void> };
+    };
+    const subscription = new EventEmitter();
+    const handled: string[] = [];
+    const chain = inner._listen(
+      subscription,
+      'billing_invoices',
+      'orders.order-placed',
+      {
+        group: 'billing.invoices',
+        onMessage: (_topic: string, wire: { value: string }) => {
+          handled.push(wire.value);
+          return wire.value === 'first'
+            ? Promise.reject(new Error('not handled'))
+            : Promise.resolve();
+        },
+      },
+      new AbortController().signal,
+    );
+    const message = (value: string) => ({
+      id: value,
+      attributes: {},
+      data: Buffer.from(value),
+      ack: () => undefined,
+      // The stream closed under it: the client throws at once.
+      nack: () => {
+        throw new Error('the subscription is closed');
+      },
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      subscription.emit('message', message('first'));
+      subscription.emit('message', message('second'));
+      await chain.drain();
+      await testTool.settle(10);
+      testMatch.same(handled, ['first', 'second']);
+      testMatch.same(unhandled, []);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 });
