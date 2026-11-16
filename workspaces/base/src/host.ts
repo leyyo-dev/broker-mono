@@ -3,14 +3,13 @@ import {
   Injectable,
   type Connection,
   OnBootstrap,
+  healthChecks,
   OnShutdown,
-  packageGuard,
   tasks,
 } from '@leyyo/core';
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
-import { brokerMetrics } from './metrics.ts';
 import { brokers, type BrokerPoolImpl } from './pool.ts';
 import { producers } from './producer.ts';
 
@@ -19,9 +18,10 @@ const brokerPool = brokers as BrokerPoolImpl;
 
 /**
  * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
- * When the application has imported `@leyyo/app-infra`, every broker gets a non-critical
- * health check, `broker-<name>`, and `brokerMetrics` measures the messages. Joins the application when the package is imported; never
- * call it yourself.
+ * Every broker gets a non-critical health check, `broker-<name>`, through `healthChecks` of
+ * `@leyyo/core`, and `brokerMetrics` measures the messages; both reach the endpoints once the
+ * application plugs a health and metrics package into the core.
+ * Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
 export class BrokerHost {
@@ -47,7 +47,7 @@ export class BrokerHost {
         }),
       ),
     );
-    await this._attachInfra();
+    this._registerChecks();
     producers.declare();
     if (!tasks.isTask) {
       await listeners.mount();
@@ -62,27 +62,17 @@ export class BrokerHost {
     await Promise.allSettled(brokerPool.list().map((c) => c.close()));
   }
 
-  /**
-   * A check per broker and the metrics of `brokerMetrics`, when the application has imported
-   * `@leyyo/app-infra`; it is never
-   * loaded from here, so an application without it gets no infra endpoints.
-   */
-  private async _attachInfra(): Promise<void> {
-    if (!packageGuard.has('@leyyo/app-infra')) {
-      return;
-    }
-    const infra = await import('@leyyo/app-infra');
-    brokerMetrics.attach(infra.metrics);
+  /** A non-critical health check per broker, once per process. */
+  private _registerChecks(): void {
     for (const connection of brokerPool.list()) {
       const name = `broker-${connection.name}`;
-      if (!brokerPool.checked.has(name)) {
-        infra.health.register({
+      if (!healthChecks.has(name)) {
+        healthChecks.register({
           name,
           critical: false,
           ...this._connectionOf(connection.name),
           check: () => connection.ping(),
         });
-        brokerPool.checked.add(name);
       }
     }
   }

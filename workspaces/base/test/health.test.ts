@@ -7,10 +7,9 @@ import {
   logger,
   ServiceUnavailableError,
   tasks,
+  testResets,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import '@leyyo/app-infra';
-import { health } from '@leyyo/app-infra';
 import {
   BrokerAuthenticationError,
   BrokerHost,
@@ -35,8 +34,8 @@ afterEach(async () => {
   connections.$testReset();
   listeners.$testReset();
   brokers.$testReset();
-  health.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
 
 describe('[7.1] health checks', () => {
@@ -60,17 +59,17 @@ describe('[7.1] health checks', () => {
         return published(data);
       }
     }
+    const infra = testTool.infra();
     const events = FlakyBroker.flaky('events').configure({}).optional().attach();
     events.failOpen = new BrokerUnavailableError({ broker: 'events', op: 'connect' });
     const host = new BrokerHost();
     await host.connect();
     assert.equal(listeners.list().length, 0);
-    testMatch.like((await health.check()).components['broker-events'], {
-      status: 'DOWN',
-      critical: false,
-      required: false,
-      usedBy: [AuditProducer.name, AuditListener.name],
-    });
+    const check = infra.checks.get('broker-events');
+    assert.equal(check?.critical, false);
+    assert.equal(check.connection?.isRequired, false);
+    testMatch.same(check.connection.users, [AuditProducer.name, AuditListener.name]);
+    await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(
       events.publish('audits.entry-written', { data: 1 }),
       BrokerUnavailableError,

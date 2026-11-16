@@ -52,11 +52,6 @@ export interface BrokerPool {
 export class BrokerPoolImpl implements BrokerPool {
   private readonly _brokers = new Map<string, BrokerBase>();
   private readonly _pending = new Set<object>();
-  /**
-   * Names of the health checks the host registered; a check is registered once per process.
-   * `$testReset` forgets them with the connections, so a test that resets the checks gets new ones.
-   */
-  readonly checked = new Set<string>();
 
   get(name = BROKER_DEFAULT_NAME): BrokerBase {
     const found = this._brokers.get(name);
@@ -84,7 +79,6 @@ export class BrokerPoolImpl implements BrokerPool {
   }
 
   $testReset(): void {
-    this.checked.clear();
     this._brokers.clear();
     this._pending.clear();
     brokerHooks.$testReset();

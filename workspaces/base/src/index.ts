@@ -43,7 +43,7 @@ export { brokerHubTopics } from './hub-topics.ts';
 export { brokerReplayTask, type BrokerReplayTask } from './replay-task.ts';
 export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
-export { brokerMetrics, type BrokerMetrics, type MetricFactory } from './metrics.ts';
+export { brokerMetrics, type BrokerMetrics } from './metrics.ts';
 export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';

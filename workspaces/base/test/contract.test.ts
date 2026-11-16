@@ -1,6 +1,4 @@
 import { connections } from '@leyyo/core';
-import '@leyyo/app-infra';
-import { health, metrics, MetricsService } from '@leyyo/app-infra';
 import { BrokerHost, brokerMetrics, brokers, BrokerUnavailableError } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { dataSourceContractSuite } from '@leyyo/test/vitest';
@@ -37,19 +35,9 @@ dataSourceContractSuite(15, {
       ? new BrokerUnavailableError({ broker: broker.name, op: 'connect' })
       : undefined;
   },
-  health,
-  metrics: {
-    service: () => new MetricsService(),
-    attach: (service) => {
-      brokerMetrics.attach(service);
-    },
-    render: (service) => service.render(),
-  },
+  infra: true,
   reset: () => {
     connections.$testReset();
-    health.$testReset();
-    brokerMetrics.$testReset();
-    // The host attaches the metrics to the service of the process; a new attach needs it empty.
-    metrics.registry.clear();
+    brokerMetrics.$testReset(); // forgets its metrics; they are created again at their first use
   },
 });

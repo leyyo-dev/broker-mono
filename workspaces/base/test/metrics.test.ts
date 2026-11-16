@@ -1,23 +1,21 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
-import { MetricsService } from '@leyyo/app-infra';
+import { config, testResets } from '@leyyo/core';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokerMetrics, brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
-afterEach(() => {
+afterEach(async () => {
   brokerMetrics.$testReset();
   brokers.$testReset();
   config.$testReset();
+  await testResets.$testRun();
 });
 
 describe('[9.1] metrics', () => {
   test('[9.1.1] published and consumed messages are counted by how their handling ended', async () => {
     config.load({ sources: [testTool.source()] });
-    const service = new MetricsService();
-    brokerMetrics.attach(service);
-    brokerMetrics.attach(service);
+    const infra = testTool.infra();
     const broker = BrokerMemory.create('main').configure({}).attach();
     await broker.connect();
     let calls = 0;
@@ -34,27 +32,17 @@ describe('[9.1] metrics', () => {
     });
     await broker.publishMany('orders.order-created', [{ data: 1 }, { data: 2 }]);
     await broker.drain();
-    const text = await service.render();
-    assert.ok(
-      text.includes(
-        'broker_messages_published_total{connection="main",topic="orders.order-created"} 2',
-      ),
-    );
-    assert.ok(
-      text.includes(
-        'broker_messages_consumed_total{connection="main",topic="orders.order-created",result="retried"} 1',
-      ),
-    );
-    assert.ok(
-      text.includes(
-        'broker_messages_consumed_total{connection="main",topic="orders.order-created",result="ok"} 1',
-      ),
-    );
-    assert.ok(
-      text.includes(
-        'broker_message_duration_seconds_count{connection="main",topic="orders.order-created"} 2',
-      ),
-    );
+    const labels = { connection: 'main', topic: 'orders.order-created' };
+    testMatch.same(infra.metrics.get('broker_messages_published_total')?.calls, [
+      { op: 'inc', labels, value: 2 },
+    ]);
+    testMatch.same(infra.metrics.get('broker_messages_consumed_total')?.calls, [
+      { op: 'inc', labels: { ...labels, result: 'retried' }, value: 1 },
+      { op: 'inc', labels: { ...labels, result: 'ok' }, value: 1 },
+    ]);
+    const durations = infra.metrics.get('broker_message_duration_seconds')?.calls ?? [];
+    assert.equal(durations.length, 2);
+    assert.ok(durations.every((c) => c.op === 'observe' && c.labels['topic'] === labels.topic));
     await broker.close();
   });
 });

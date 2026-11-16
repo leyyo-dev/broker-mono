@@ -228,9 +228,10 @@ listeners do not stop the start: they subscribe once the broker is back. Its hea
 
 ## Health and metrics
 
-When the application has imported `@leyyo/app-infra`, `BrokerHost` gives every broker a
-non-critical health check, `broker-<name>`, and `brokerMetrics` measures the messages on the
-metrics endpoint. The check (`Broker.ping`) fails when the connection is not open, and otherwise
+`BrokerHost` gives every broker a non-critical health check, `broker-<name>`, through
+`healthChecks` of `@leyyo/core`, and `brokerMetrics` measures the messages through `metricFactory`
+of the core. `@leyyo/app-infra` plugs into these contracts when the application imports it, so the
+checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package never imports it. The check (`Broker.ping`) fails when the connection is not open, and otherwise
 asks the server one cheap question within `callTimeoutMs`, which reads and writes no data:
 
 | Driver   | Question                                                         |
@@ -254,7 +255,8 @@ A host probes a broker known to be down with `ping` while its client is connecte
 
 `result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed, or
 a message with an invalid `data-version`).
-The duration covers the retries. Without `@leyyo/app-infra` nothing is measured.
+The duration covers the retries. Without a metrics package plugged into the core (the application
+imports no `@leyyo/app-infra`) nothing is measured.
 
 ## Hooks
 

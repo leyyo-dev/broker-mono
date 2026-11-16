@@ -1,42 +1,16 @@
-import { testResets } from '@leyyo/core';
+import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
 import type { ConsumeResult } from './consume-result.ts';
 
-/** A counter of `@leyyo/app-infra`, as far as the broker uses it. */
-interface MetricCounter {
-  inc(labels: Readonly<Record<string, string>>, value?: number): void;
-}
-
-/** A histogram of `@leyyo/app-infra`, as far as the broker uses it. */
-interface MetricHistogram {
-  observe(labels: Readonly<Record<string, string>>, value: number): void;
-}
-
-/** The part of `metrics` of `@leyyo/app-infra` the broker needs. */
-export interface MetricFactory {
-  createCounter(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricCounter;
-  createHistogram(config: {
-    name: string;
-    help: string;
-    labelNames: readonly string[];
-  }): MetricHistogram;
-}
-
 /**
- * The Prometheus metrics of the brokers. Nothing is measured until the host attaches them, which
- * it does only when the application has imported `@leyyo/app-infra`.
+ * The Prometheus metrics of the brokers, created through `metricFactory` of `@leyyo/core` at their
+ * first use. Nothing is measured until the application plugs a metrics package into the core.
  */
 export interface BrokerMetrics {
-  /** Creates the metrics once; later calls do nothing. */
-  attach(factory: MetricFactory): void;
   /** Counts messages published to a topic. */
   published(connection: string, topic: string, count: number): void;
   /** Counts a consumed message and how long its handling took, retries included. */
   consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void;
-  /** Only for tests: forgets the metrics, so another factory can be attached. */
+  /** Only for tests: forgets the metrics, so they are created again at their next use. */
   $testReset(): void;
 }
 
@@ -45,34 +19,28 @@ class BrokerMetricsImpl implements BrokerMetrics {
   private _consumed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
 
-  attach(factory: MetricFactory): void {
-    if (this._published !== undefined) {
-      return;
-    }
-    this._published = factory.createCounter({
+  published(connection: string, topic: string, count: number): void {
+    this._published ??= metricFactory.createCounter({
       name: 'broker_messages_published_total',
       help: 'Messages published to a topic',
       labelNames: ['connection', 'topic'],
     });
-    this._consumed = factory.createCounter({
+    this._published.inc({ connection, topic }, count);
+  }
+
+  consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void {
+    this._consumed ??= metricFactory.createCounter({
       name: 'broker_messages_consumed_total',
       help: 'Messages consumed from a topic, by how their handling ended',
       labelNames: ['connection', 'topic', 'result'],
     });
-    this._duration = factory.createHistogram({
+    this._duration ??= metricFactory.createHistogram({
       name: 'broker_message_duration_seconds',
       help: 'How long handling a consumed message took, retries included',
       labelNames: ['connection', 'topic'],
     });
-  }
-
-  published(connection: string, topic: string, count: number): void {
-    this._published?.inc({ connection, topic }, count);
-  }
-
-  consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void {
-    this._consumed?.inc({ connection, topic, result });
-    this._duration?.observe({ connection, topic }, seconds);
+    this._consumed.inc({ connection, topic, result });
+    this._duration.observe({ connection, topic }, seconds);
   }
 
   $testReset(): void {
