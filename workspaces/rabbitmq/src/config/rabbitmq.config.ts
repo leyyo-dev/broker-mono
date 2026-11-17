@@ -29,25 +29,25 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
 @Config(BROKER_RABBITMQ_CONFIG, { prefix: 'BROKER_RABBITMQ', onDemand: true })
 export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   /** `BROKER_RABBITMQ_URL`: `amqp://user:password@localhost:5672`. */
-  @Field('text') @Secret() @Sealed() url!: string;
+  @Field('leyyo.core.PlainText') @Secret() @Sealed() url!: string;
   /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
-  @Field('integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
   /** `BROKER_RABBITMQ_DELIVERY_LIMIT`: the delivery-limit of the quorum queues; 20 when missing. */
-  @Field('integer | undefined') deliveryLimit: number | undefined;
+  @Field('leyyo.core.Integer | undefined') deliveryLimit: number | undefined;
   /** `BROKER_RABBITMQ_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
   /** `BROKER_RABBITMQ_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_RABBITMQ_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `BROKER_RABBITMQ_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
   /** `BROKER_RABBITMQ_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

@@ -31,28 +31,29 @@ export interface BrokerGcpOptions extends BrokerOptions {
 @Config(BROKER_GCP_CONFIG, { prefix: 'BROKER_GCP', onDemand: true })
 export class BrokerGcpConfig implements BrokerGcpOptions {
   /** `BROKER_GCP_PROJECT_ID`, or `GOOGLE_CLOUD_PROJECT`. */
-  @Field('text | undefined') @Alias('GOOGLE_CLOUD_PROJECT') @Sealed() projectId: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Alias('GOOGLE_CLOUD_PROJECT') @Sealed() projectId:
+    string | undefined;
   /** `BROKER_GCP_EMULATOR_HOST`, or `PUBSUB_EMULATOR_HOST`. */
-  @Field('text | undefined') @Alias('PUBSUB_EMULATOR_HOST') @Sealed() emulatorHost:
+  @Field('leyyo.core.PlainText | undefined') @Alias('PUBSUB_EMULATOR_HOST') @Sealed() emulatorHost:
     string | undefined;
   /** `BROKER_GCP_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
-  @Field('integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
   /** `BROKER_GCP_ORDERING`: messages of one key keep their order; true when missing. */
   @Field('boolean | undefined') @Sealed() ordering: boolean | undefined;
   /** `BROKER_GCP_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `BROKER_GCP_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `BROKER_GCP_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_GCP_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
   /** `BROKER_GCP_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_GCP_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `BROKER_GCP_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
   /** `BROKER_GCP_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

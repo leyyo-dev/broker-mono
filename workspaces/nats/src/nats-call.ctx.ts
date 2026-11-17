@@ -15,7 +15,7 @@ export interface NatsCallFields {
 export const natsCall: AslRuleSet<NatsCallFields> = defineAslRules<NatsCallFields>(
   'leyyo.broker.NatsCall',
   {
-    stream: { type: 'text', kinds: ['event'] },
-    sequence: { type: 'integer', kinds: ['event'] },
+    stream: { type: 'leyyo.core.PlainText', kinds: ['event'] },
+    sequence: { type: 'leyyo.core.Integer', kinds: ['event'] },
   },
 );

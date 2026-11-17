@@ -43,8 +43,8 @@ interface SecretMemoryOptions extends BrokerOptions {
 
 @Config('broker.test.SecretMemoryConfig', { prefix: 'BROKER_SECRET_MEMORY', onDemand: true })
 class SecretMemoryConfig implements SecretMemoryOptions {
-  @Field('text | undefined') user: string | undefined;
-  @Field('text | undefined') @Secret() password: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') user: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Secret() password: string | undefined;
 }
 
 /** A memory broker whose config class marks `password` as a secret, like NATS or RabbitMQ. */

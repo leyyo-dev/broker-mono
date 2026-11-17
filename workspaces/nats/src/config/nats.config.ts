@@ -53,37 +53,37 @@ export interface BrokerNatsOptions extends BrokerOptions {
 @Config(BROKER_NATS_CONFIG, { prefix: 'BROKER_NATS', onDemand: true })
 export class BrokerNatsConfig implements BrokerNatsOptions {
   /** `BROKER_NATS_SERVERS`: `host:port` of the servers, separated by `;`. */
-  @Field('List<text>') @Sealed() servers!: string[];
+  @Field('List<leyyo.core.PlainText>') @Sealed() servers!: string[];
   /** `BROKER_NATS_USER`: the user, with `BROKER_NATS_PASSWORD`. */
-  @Field('text | undefined') @Sealed() user: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Sealed() user: string | undefined;
   /** `BROKER_NATS_PASSWORD`: the password of the user. */
-  @Field('text | undefined') @Secret() @Sealed() password: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() password: string | undefined;
   /** `BROKER_NATS_TOKEN`: a token, instead of a user and a password. */
-  @Field('text | undefined') @Secret() @Sealed() token: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() token: string | undefined;
   /** `BROKER_NATS_CONCURRENCY`: messages a consumer pulls at once; 1 when missing. */
-  @Field('integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
   /** `BROKER_NATS_ACK_WAIT_MS`: how long the server waits for an acknowledgement; 60000 when missing. */
-  @Field('integer | undefined') ackWaitMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') ackWaitMs: number | undefined;
   /** `BROKER_NATS_STREAM_MAX_AGE_MS`: how long a stream of the application keeps a message; 7 days when missing. */
-  @Field('integer | undefined') streamMaxAgeMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') streamMaxAgeMs: number | undefined;
   /** `BROKER_NATS_DLQ_MAX_AGE_MS`: how long a stream of dead letters keeps one; 14 days when missing. */
-  @Field('integer | undefined') dlqMaxAgeMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') dlqMaxAgeMs: number | undefined;
   /** `BROKER_NATS_STREAM_MAX_BYTES`: the most bytes a stream of the application keeps; no limit when missing. */
-  @Field('integer | undefined') streamMaxBytes: number | undefined;
+  @Field('leyyo.core.Integer | undefined') streamMaxBytes: number | undefined;
   /** `BROKER_NATS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `BROKER_NATS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `BROKER_NATS_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_NATS_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
   /** `BROKER_NATS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_NATS_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `BROKER_NATS_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
   /** `BROKER_NATS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

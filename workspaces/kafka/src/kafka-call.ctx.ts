@@ -16,10 +16,10 @@ export const kafkaCall: AslRuleSet<KafkaCallFields> = defineAslRules<KafkaCallFi
   'leyyo.broker.KafkaCall',
   {
     partition: {
-      type: 'integer',
+      type: 'leyyo.core.Integer',
       kinds: ['event'],
       attribute: 'messaging.destination.partition.id',
     },
-    offset: { type: 'text', kinds: ['event'], attribute: 'messaging.kafka.offset' },
+    offset: { type: 'leyyo.core.PlainText', kinds: ['event'], attribute: 'messaging.kafka.offset' },
   },
 );

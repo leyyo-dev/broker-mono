@@ -32,10 +32,10 @@ import { BrokerMemory } from '@leyyo/broker/testing';
 import { openMemory } from './fixtures/support.ts';
 
 class OrderCreated {
-  @Field('text')
+  @Field('leyyo.core.PlainText')
   orderId!: string;
 
-  @Field('integer')
+  @Field('leyyo.core.Integer')
   amount!: number;
 }
 
@@ -233,7 +233,7 @@ describe('[5.2] producer', () => {
 describe('[5.3] propagation', () => {
   test('[5.3.1] the propagated context fields reach the listener, in the baggage header', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
-      tenantId: { type: 'text', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
     const broker = BrokerMemory.create().configure({ isBaggageTrusted: true }).attach();
     await broker.connect();
@@ -259,7 +259,7 @@ describe('[5.3] propagation', () => {
 
   test('[5.3.2] a broker that does not trust baggage (the default) leaves its fields out', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.UntrustedTenant', {
-      tenantId: { type: 'text', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
     const broker = await openMemory();
     const seen: (string | undefined)[] = [];

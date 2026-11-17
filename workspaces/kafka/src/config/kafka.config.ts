@@ -27,27 +27,27 @@ export interface BrokerKafkaOptions extends BrokerOptions {
 @Config(BROKER_KAFKA_CONFIG, { prefix: 'BROKER_KAFKA', onDemand: true })
 export class BrokerKafkaConfig implements BrokerKafkaOptions {
   /** `BROKER_KAFKA_BROKERS`: `host:port` of the brokers, separated by `;`. */
-  @Field('List<text>') @Sealed() brokers!: string[];
+  @Field('List<leyyo.core.PlainText>') @Sealed() brokers!: string[];
   /** `BROKER_KAFKA_CLIENT_ID`: the client id; the service name when missing. */
-  @Field('text | undefined') @Sealed() clientId: string | undefined;
+  @Field('leyyo.core.PlainText | undefined') @Sealed() clientId: string | undefined;
   /** `BROKER_KAFKA_SSL`: TLS with the system's certificates. */
   @Field('boolean | undefined') @Sealed() ssl: boolean | undefined;
   /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
-  @Field('integer | undefined') partitions: number | undefined;
+  @Field('leyyo.core.Integer | undefined') partitions: number | undefined;
   /** `BROKER_KAFKA_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `BROKER_KAFKA_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
   /** `BROKER_KAFKA_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
   /** `BROKER_KAFKA_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
   /** `BROKER_KAFKA_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
   /** `BROKER_KAFKA_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `BROKER_KAFKA_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
   /** `BROKER_KAFKA_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }
