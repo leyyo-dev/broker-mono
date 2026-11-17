@@ -7,3 +7,12 @@
   not run against Service Bus or its emulator; run it with `BROKER_AZURE_CONNECTION_STRING`. Their
   replay (`isKept`: the SQS queue and the `dead-letters` subscription of `<topic>.dlq`, 2026-11-12)
   has not run on a server either.
+
+## From the notes (user, 2026-11-17)
+
+- [5][mid] **Stop running handlers on shutdown**: `close()` aborts only the waits between tries
+  (`base/src/base.ts` near 742), not the running try; the aws batch loop (`aws/src/aws.ts` near 563)
+  handles the rest of a batch without a stop check. A drain waits for the full handler timeout
+  (audit 3, g3 M3).
+- [6][low] The replay timer (`base/src/base.ts` near 948) overwrites a timer `onAssigned` → `idle()`
+  may have set, so a replay can end early (audit 3, L6).
