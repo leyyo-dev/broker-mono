@@ -92,6 +92,13 @@ const STREAM_MAX_AGE_MS = 7 * 24 * 3600_000;
 const DLQ_MAX_AGE_MS = 14 * 24 * 3600_000;
 /** The longest age a stream may be given: a year. */
 const MAX_STREAM_AGE_MS = 365 * 24 * 3600_000;
+/**
+ * How often the client pings the server, and how many pings may stay unanswered before it drops
+ * the connection and reconnects: a half-open connection is found in about 40 s instead of the
+ * library's 4 to 6 minutes (2 minutes x 2), while publishes on it time out. `.native(...)` wins.
+ */
+const PING_INTERVAL_MS = 20_000;
+const MAX_PING_OUT = 2;
 
 const log = logger.named('leyyo.broker.nats');
 
@@ -124,10 +131,12 @@ const FULL_TEXT = /maximum (messages|bytes|messages per subject) exceeded/i;
  * an hour (`leyyo.*.reply`); those of the application seven days (`streamMaxAgeMs`), their dead
  * letters fourteen (`dlqMaxAgeMs`), and at most `streamMaxBytes` each when given.
  *
- * The client reconnects without end (`maxReconnectAttempts: -1`, unless `.native(...)` says
- * otherwise). When the connection closes for good anyway (e.g. its credentials were refused), the
- * broker reports it down (its health check fails), opens a new one with a growing wait, and the
- * consumers start again on it; a consumer whose loop ends otherwise starts again the same way.
+ * The client reconnects without end (`maxReconnectAttempts: -1`) and pings the server every 20 s,
+ * dropping a connection after 2 unanswered pings (`pingInterval`, `maxPingOut`), unless
+ * `.native(...)` says otherwise. When the connection closes for good anyway (e.g. its credentials
+ * were refused), the broker reports it down (its health check fails), opens a new one with a
+ * growing wait, and the consumers start again on it; a consumer whose loop ends otherwise starts
+ * again the same way.
  */
 export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   private readonly _library: BrokerNatsNative;
@@ -203,16 +212,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     }
     const own = { servers, user, pass: password, token };
     this.warnOverridden(own, this._library);
-    const client = await connectNats({
-      name: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
-      // The library gives up after 10 tries by default; a broker of a service never does.
-      maxReconnectAttempts: -1,
-      ...this._library,
-      servers: [...servers],
-      ...(user === undefined ? {} : { user }),
-      ...(password === undefined ? {} : { pass: password }),
-      ...(token === undefined ? {} : { token }),
-    });
+    const client = await connectNats(this._connectOptions());
     try {
       this._connected = { client, js: jetstream(client), jsm: await jetstreamManager(client) };
     } catch (e) {
@@ -222,6 +222,26 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     void client.closed().then((e) => {
       this._lost(client, e);
     });
+  }
+
+  /**
+   * The options of the connection: the defaults of the broker (reconnects without end, pings every
+   * `PING_INTERVAL_MS`), then `.native(...)`, then the servers and the credentials of the config.
+   */
+  private _connectOptions(): NodeConnectionOptions {
+    const { servers, user, password, token } = this.resolved();
+    return {
+      name: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
+      // The library gives up after 10 tries by default; a broker of a service never does.
+      maxReconnectAttempts: -1,
+      pingInterval: PING_INTERVAL_MS,
+      maxPingOut: MAX_PING_OUT,
+      ...this._library,
+      servers: [...servers],
+      ...(user === undefined ? {} : { user }),
+      ...(password === undefined ? {} : { pass: password }),
+      ...(token === undefined ? {} : { token }),
+    };
   }
 
   protected async disconnect(): Promise<void> {
@@ -523,7 +543,10 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     // next message: a message never waits in the client's buffer, where nothing would send its
     // progress signals and the server would send it again to another instance after ackWaitMs.
     // Up to `concurrency` messages are handled at once, each with its own progress signals.
-    const messages = await consumer.consume({ max_messages: 1 });
+    // A consumer or stream removed on the server (the server removes a broadcast consumer after
+    // `BROADCAST_INACTIVE_MS` offline) ends the loop instead of waiting for it forever: the loop is
+    // reported down and starts again with a growing wait, creating its consumer again.
+    const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
     const done = (async () => {
       const running = new Set<Promise<void>>();
       try {

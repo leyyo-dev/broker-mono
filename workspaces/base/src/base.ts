@@ -175,6 +175,8 @@ interface BrokerReader {
   isPaused: boolean;
   /** The start, pauses and resumes of the reader, run one after another. */
   queue: Promise<void>;
+  /** Ends the tries in the background after a resume that failed (`_retryResume`). */
+  resuming?: AbortController | undefined;
 }
 
 /** The options of consumers that are numbers, with the smallest and the largest value each takes. */
@@ -744,6 +746,7 @@ export abstract class BrokerBase<
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
     this._brokerReaders.clear();
+    readers.forEach((r) => r.resuming?.abort());
     await Promise.allSettled(readers.map((r) => r.queue));
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
@@ -1338,6 +1341,7 @@ export abstract class BrokerBase<
       group,
       stop: async () => {
         this._brokerReaders.delete(reader);
+        reader.resuming?.abort();
         // A start under way stops its own consumer once it sees the reader is gone.
         await reader.queue;
         const consumer = reader.consumer;
@@ -1427,6 +1431,8 @@ export abstract class BrokerBase<
       if (!reader.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
       }
+      // A pause ends the tries of a failed resume; the next resume begins them again.
+      reader.resuming?.abort();
       await this._inQueue(reader, async () => {
         if (reader.isPaused || !this._brokerReaders.has(reader)) {
           return;
@@ -1442,34 +1448,104 @@ export abstract class BrokerBase<
     }
   }
 
-  /** Starts again the paused consumers the command names, when no other pause holds them. */
+  /**
+   * Starts again the paused consumers the command names, when no other pause holds them. A reader
+   * that cannot start stays paused and is tried again in the background, with a growing wait
+   * (`_retryResume`), so it never stays paused once nothing holds it; the other readers still
+   * resume.
+   */
   private async _resumeReaders(command: MessagingReaderCommand): Promise<void> {
     for (const reader of [...this._brokerReaders]) {
       if (!reader.endpoints.some((e) => messagingCommandTool.matches(command, e))) {
         continue;
       }
       await this._inQueue(reader, async () => {
-        if (
-          !reader.isPaused ||
-          !this._brokerReaders.has(reader) ||
-          this._pauseOf(reader) !== undefined
-        ) {
-          return;
-        }
-        reader.isPaused = false;
-        try {
-          if (await this._startReader(reader)) {
-            this._tellPaused(reader, command, false);
-          }
-        } catch (e) {
-          // It stays paused, so a later resume tries again; the other readers still resume.
-          reader.isPaused = true;
-          log.error('a paused reader could not start again; it stays paused', e, {
+        const result = await this._tryResume(reader, command);
+        if (result !== undefined) {
+          log.error('a paused reader could not start again; trying later', result, {
             broker: this.name,
           });
+          this._retryResume(reader, command);
         }
       });
     }
+  }
+
+  /**
+   * One try to start a paused reader again: `undefined` when it runs or need not (it is not paused,
+   * gone, or a pause holds it), otherwise why it could not start. It stays paused then.
+   */
+  private async _tryResume(
+    reader: BrokerReader,
+    command: MessagingReaderCommand,
+  ): Promise<unknown> {
+    if (
+      !reader.isPaused ||
+      !this._brokerReaders.has(reader) ||
+      this._pauseOf(reader) !== undefined
+    ) {
+      return undefined;
+    }
+    reader.isPaused = false;
+    try {
+      if (await this._startReader(reader)) {
+        this._tellPaused(reader, command, false);
+      }
+      return undefined;
+    } catch (e) {
+      reader.isPaused = true;
+      return e ?? new BrokerUnavailableError({ broker: this.name, op: 'resume' });
+    }
+  }
+
+  /**
+   * Tries to start a reader whose resume failed again in the background, with the growing wait of
+   * `retryDelayOf`, until it runs, a pause holds it, it is stopped or the broker closes. Each
+   * failure is logged.
+   */
+  private _retryResume(reader: BrokerReader, command: MessagingReaderCommand): void {
+    if (reader.resuming !== undefined && !reader.resuming.signal.aborted) {
+      return;
+    }
+    const controller = new AbortController();
+    reader.resuming = controller;
+    const signal = controller.signal;
+    // Read anew after every await: the compiler would narrow `signal.aborted`.
+    const isStopped = (): boolean => signal.aborted;
+    void (async () => {
+      for (let failures = 1; !isStopped(); failures++) {
+        await this.wait(this.retryDelayOf(failures), signal);
+        if (isStopped()) {
+          return;
+        }
+        const state = { isDone: false };
+        await this._inQueue(reader, async () => {
+          if (isStopped()) {
+            state.isDone = true;
+            return;
+          }
+          const result = await this._tryResume(reader, command);
+          if (result === undefined) {
+            state.isDone = true;
+            if (!reader.isPaused) {
+              log.info('a paused reader started again', { broker: this.name });
+            }
+            return;
+          }
+          log.warn('a paused reader could not start again; trying later', result, {
+            broker: this.name,
+            failures,
+          });
+        }).catch(() => undefined);
+        if (state.isDone) {
+          return;
+        }
+      }
+    })().finally(() => {
+      if (reader.resuming === controller) {
+        reader.resuming = undefined;
+      }
+    });
   }
 
   /** Reports the new state of every endpoint of a reader. */

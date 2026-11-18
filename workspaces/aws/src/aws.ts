@@ -413,7 +413,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         ...(this._isFifo() ? { Attributes: { FifoTopic: 'true' } } : {}),
       }),
     );
-    const arn = created.TopicArn ?? '';
+    const arn = this._answered(created.TopicArn, 'create-topic');
     this._arns.set(topic, arn);
     return arn;
   }
@@ -448,19 +448,19 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
           Attributes: { ...changeable, ...(this._isFifo() ? { FifoQueue: 'true' } : {}) },
         }),
       );
-      url = created.QueueUrl ?? '';
+      url = this._answered(created.QueueUrl, 'create-queue');
     } catch (e) {
       if ((e as { name?: unknown }).name !== 'QueueNameExists') {
         throw e;
       }
       const found = await sqs.send(new GetQueueUrlCommand({ QueueName: queue }));
-      url = found.QueueUrl ?? '';
+      url = this._answered(found.QueueUrl, 'get-queue-url');
       await sqs.send(new SetQueueAttributesCommand({ QueueUrl: url, Attributes: changeable }));
     }
     const attributes = await sqs.send(
       new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['QueueArn', 'Policy'] }),
     );
-    const queueArn = attributes.Attributes?.QueueArn ?? '';
+    const queueArn = this._answered(attributes.Attributes?.QueueArn, 'get-queue-attributes');
     const known = this._sourcesOf(attributes.Attributes?.Policy);
     const sources = [...new Set([...known, ...arns])].sort();
     if (sources.length !== known.length || !known.every((i, index) => i === sources[index])) {
@@ -616,12 +616,15 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * it and one failed extension is tried again before the message shows. When no extension worked
    * for the visibility less one interval, the next would come too late: `lost` aborts (fencing),
    * so the base stops the handler instead of running the message next to the consumer that gets
-   * it now. An extension that hangs counts as failed after half an interval.
+   * it now. An extension that hangs counts as failed after half an interval. Both times are whole
+   * milliseconds (`AbortSignal.timeout` refuses a fraction), and a tick never throws: an error
+   * thrown in a timer would end the process.
    */
   private _keep(url: string, receipt: string, group: string): Kept {
     const { sqs } = this._ready();
     const visibility = this._visibility();
-    const intervalMs = Math.max(1000, (visibility * 1000) / 3);
+    const intervalMs = Math.max(1000, Math.floor((visibility * 1000) / 3));
+    const hangMs = Math.floor(intervalMs / 2);
     const lease = new AbortController();
     const kept = { at: Date.now(), isKeeping: false };
     const isLate = (): boolean => Date.now() - kept.at >= visibility * 1000 - intervalMs;
@@ -640,15 +643,25 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         return;
       }
       kept.isKeeping = true;
-      sqs
-        .send(
+      let sent: Promise<unknown>;
+      try {
+        sent = sqs.send(
           new ChangeMessageVisibilityCommand({
             QueueUrl: url,
             ReceiptHandle: receipt,
             VisibilityTimeout: visibility,
           }),
-          { abortSignal: AbortSignal.timeout(intervalMs / 2) },
-        )
+          { abortSignal: AbortSignal.timeout(hangMs) },
+        );
+      } catch (e) {
+        kept.isKeeping = false;
+        log.warn('could not keep a message hidden', e, { group });
+        if (isLate()) {
+          lose();
+        }
+        return;
+      }
+      sent
         .then(
           () => {
             kept.at = Date.now();
@@ -926,6 +939,17 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         },
       );
     }
+  }
+
+  /**
+   * A name SNS or SQS answers with (an ARN, a queue URL). One that is missing or empty is refused
+   * with `BrokerUnavailableError`, so an empty string is never cached or used as a found value.
+   */
+  private _answered(value: string | undefined, op: string): string {
+    if (value === undefined || value === '') {
+      throw new BrokerUnavailableError({ broker: this.name, op });
+    }
+    return value;
   }
 
   private _isFifo(): boolean {

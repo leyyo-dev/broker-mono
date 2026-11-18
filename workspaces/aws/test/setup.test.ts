@@ -1143,4 +1143,83 @@ describe('[3.16] a message that cannot be kept hidden', () => {
       vi.useRealTimers();
     }
   });
+
+  test('[3.16.2] a visibility that is no multiple of 3 s keeps whole-millisecond timers, and a tick never throws', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerAws.create('fraction').configure({ visibilitySeconds: 4 }).attach();
+    const inner = broker as unknown as {
+      _client: unknown;
+      _keep(
+        url: string,
+        receipt: string,
+        group: string,
+      ): { readonly lost: AbortSignal; readonly stop: () => void };
+    };
+    let sends = 0;
+    inner._client = {
+      sns: {},
+      sqs: {
+        send: (_command: unknown, options: { abortSignal?: AbortSignal }) => {
+          sends++;
+          assert.ok(options.abortSignal instanceof AbortSignal);
+          if (sends === 2) {
+            // A library that throws instead of rejecting.
+            throw new Error('broken client');
+          }
+          return Promise.resolve({});
+        },
+      },
+    };
+    const lines = logger.$testCapture();
+    try {
+      const kept = inner._keep('https://sqs/q.fifo', 'r-1', 'billing.invoices');
+      // 4 s / 3 is 1333.3 ms: the interval and the timeout of an extension are floored.
+      await vi.advanceTimersByTimeAsync(1_333);
+      assert.equal(sends, 1);
+      await vi.advanceTimersByTimeAsync(1_333);
+      assert.equal(sends, 2);
+      assert.equal(lines.filter((l) => l.message === 'could not keep a message hidden').length, 1);
+      await vi.advanceTimersByTimeAsync(1_333);
+      assert.equal(sends, 3);
+      assert.equal(kept.lost.aborted, false);
+      kept.stop();
+    } finally {
+      logger.$testReset();
+      inner._client = undefined;
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('[3.17] names SNS and SQS answer with', () => {
+  test('[3.17.1] a topic created without an ARN is refused and never cached; the next call asks again', async () => {
+    const broker = BrokerAws.create('no-arn').configure({ region: 'eu-central-1' }).attach();
+    const inner = broker as unknown as {
+      _client: unknown;
+      _arnOf(topic: string): Promise<string>;
+    };
+    let creates = 0;
+    inner._client = {
+      sqs: {},
+      sns: {
+        send: (command: unknown) => {
+          if (command instanceof sns.CreateTopicCommand) {
+            creates++;
+            return Promise.resolve(
+              creates === 1 ? {} : { TopicArn: 'arn:aws:sns:eu-central-1:1:orders' },
+            );
+          }
+          return Promise.resolve({});
+        },
+      },
+    };
+    try {
+      await assert.rejects(inner._arnOf('orders.order-created'), BrokerUnavailableError);
+      assert.equal(await inner._arnOf('orders.order-created'), 'arn:aws:sns:eu-central-1:1:orders');
+      assert.equal(await inner._arnOf('orders.order-created'), 'arn:aws:sns:eu-central-1:1:orders');
+      assert.equal(creates, 2);
+    } finally {
+      inner._client = undefined;
+    }
+  });
 });

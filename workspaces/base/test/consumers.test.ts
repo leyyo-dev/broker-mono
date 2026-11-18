@@ -163,6 +163,52 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     assert.equal(broker.running, 1);
     await broker.close();
   });
+
+  test('[14.1.4] a resume that cannot start is tried again in the background until the reader runs', async () => {
+    const broker = GatedMemory.createGated('race-retry').configure({}).attach();
+    await broker.connect();
+    await broker.subscribe({
+      topics: 'orders.order-raced',
+      purpose: 'billing',
+      handler: () => Promise.resolve(),
+    });
+    await broker.$leyyo.pauseReaders({ target: 'orders.order-raced' });
+    // The consumer cannot start twice: the resume and the first try in the background fail.
+    let failures = 2;
+    const inner = broker as unknown as {
+      createTopics: (t: readonly string[]) => Promise<void>;
+      _brokerTopics: Set<string>;
+    };
+    const create = inner.createTopics.bind(broker);
+    inner.createTopics = (topics) => {
+      if (failures > 0) {
+        failures--;
+        return Promise.reject(new BrokerUnavailableError({ broker: 'race-retry', op: 'x' }));
+      }
+      return create(topics);
+    };
+    inner._brokerTopics.clear();
+    const lines = logger.$testCapture();
+    vi.useFakeTimers();
+    try {
+      await broker.$leyyo.resumeReaders({ target: 'orders.order-raced' });
+      assert.equal(broker.running, 0);
+      // No other resume comes: the waits of the tries (about 1 s, then 2 s) start it.
+      await vi.advanceTimersByTimeAsync(5_000);
+      assert.equal(broker.running, 1);
+      assert.equal(failures, 0);
+      assert.equal(
+        lines.filter((l) => l.message === 'a paused reader could not start again; trying later')
+          .length,
+        2,
+      );
+    } finally {
+      vi.useRealTimers();
+      logger.$testReset();
+    }
+    await broker.close();
+    assert.equal(broker.running, 0);
+  });
 });
 
 describe('[14.2] handler timeout, limits and data versions', () => {

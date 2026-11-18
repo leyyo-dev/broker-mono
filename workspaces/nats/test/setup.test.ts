@@ -47,6 +47,25 @@ describe('[3.1] setup without a server', () => {
   test('[3.1.3] a stream is named after its topic, without dots', () => {
     assert.equal(BrokerNats.streamOf('orders.order-created.dlq'), 'orders_order-created_dlq');
   });
+
+  test('[3.1.4] the connection pings every 20 s and drops after 2 unanswered pings; .native(...) wins', () => {
+    const optionsOf = (broker: BrokerNats): Record<string, unknown> =>
+      (broker as unknown as { _connectOptions(): Record<string, unknown> })._connectOptions();
+    const plain = BrokerNats.create('pinging')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
+    const own = optionsOf(plain);
+    assert.equal(own['pingInterval'], 20_000);
+    assert.equal(own['maxPingOut'], 2);
+    assert.equal(own['maxReconnectAttempts'], -1);
+    const tuned = BrokerNats.create('tuned')
+      .configure({ servers: ['localhost:1'] })
+      .native({ pingInterval: 5_000, maxPingOut: 3 })
+      .attach();
+    const native = optionsOf(tuned);
+    assert.equal(native['pingInterval'], 5_000);
+    assert.equal(native['maxPingOut'], 3);
+  });
 });
 
 describe('[3.2] stereotype', () => {
@@ -420,7 +439,7 @@ describe('[3.8] consumers', () => {
           });
         },
       });
-      testMatch.same(pulls, [{ max_messages: 1 }]);
+      testMatch.same(pulls, [{ max_messages: 1, abort_on_missing_resource: true }]);
       queue.push(message(0), message(1), message(2));
       wake();
       await vi.advanceTimersByTimeAsync(0);
@@ -538,6 +557,89 @@ describe('[3.10] a consumer whose loop ends', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
       logger.$testReset();
+    }
+  });
+
+  test('[3.10.2] a consumer removed on the server ends the loop, which starts again and creates the consumer again', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerNats.create('removed')
+      .configure({ servers: ['localhost:1'] })
+      .attach();
+    const pulls: { abort_on_missing_resource?: boolean }[] = [];
+    let adds = 0;
+    const closers: (() => void)[] = [];
+    /** Messages of a consumer: none; a removed consumer ends them only when asked to abort. */
+    const messagesOf = (options: { abort_on_missing_resource?: boolean }, isRemoved: boolean) => {
+      let close: () => void = () => undefined;
+      const closed = new Promise<void>((r) => {
+        close = r;
+      });
+      closers.push(close);
+      return {
+        close: () => {
+          close();
+          return Promise.resolve();
+        },
+        async *[Symbol.asyncIterator]() {
+          if (isRemoved && options.abort_on_missing_resource === true) {
+            throw new Error('consumer not found');
+          }
+          await closed;
+          yield* [];
+        },
+      };
+    };
+    const inner = broker as unknown as {
+      _connected: unknown;
+      _consumeStream(topic: string, options: object): Promise<{ stop(): Promise<void> }>;
+    };
+    inner._connected = {
+      jsm: {
+        consumers: {
+          add: () => {
+            adds++;
+            return Promise.resolve({ name: 'billing_invoices' });
+          },
+        },
+      },
+      js: {
+        consumers: {
+          get: () =>
+            Promise.resolve({
+              consume: (options: { abort_on_missing_resource?: boolean }) => {
+                pulls.push(options);
+                return Promise.resolve(messagesOf(options, pulls.length === 1));
+              },
+            }),
+        },
+      },
+    };
+    const lines = logger.$testCapture();
+    try {
+      const loop = await inner._consumeStream('orders.order-placed', {
+        group: 'billing.invoices',
+        topics: ['orders.order-placed'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      assert.equal(pulls[0]?.abort_on_missing_resource, true);
+      assert.equal(adds, 2);
+      assert.equal(
+        lines.some((l) => l.message === 'a consumer stopped'),
+        true,
+      );
+      const stopping = loop.stop();
+      await vi.advanceTimersByTimeAsync(0);
+      await stopping;
+    } finally {
+      closers.forEach((c) => {
+        c();
+      });
+      inner._connected = undefined;
+      logger.$testReset();
+      vi.useRealTimers();
     }
   });
 });
