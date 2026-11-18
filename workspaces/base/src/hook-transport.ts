@@ -147,6 +147,9 @@ class BrokerHookTransportImpl implements HookTransport {
         },
       });
     });
+    // The answer may settle while the publish still waits (a timeout shorter than the publish, a
+    // quick error reply): handled here so it never rejects unobserved; the caller still gets it.
+    answer.catch(() => undefined);
     try {
       await this._broker.$leyyo.publish(topicOf(channel), {
         key: id,

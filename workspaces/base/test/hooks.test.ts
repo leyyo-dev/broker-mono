@@ -430,6 +430,19 @@ describe('[10.2] brokerHookTransport', () => {
       'leyyo.broker.invalid-instance',
     );
   });
+  test('[10.2.16] a timeout while the publish still waits rejects the request, never the process', async () => {
+    const broker = await openMemory();
+    const leyyo = broker.$leyyo;
+    const publish = leyyo.publish.bind(leyyo);
+    // A publish slower than the hook's timeout (a leader election, a broker holding confirms).
+    leyyo.publish = async (...args: Parameters<typeof publish>) => {
+      await testTool.settle(60);
+      return publish(...args);
+    };
+    const transport = brokerHookTransport(broker, { timeoutMs: 10 });
+    const error = await transport.request('scheduler.state').catch((e: unknown) => e);
+    assert.ok(error instanceof HookRequestTimeoutError);
+  });
 });
 
 describe('[10.3] leyyo. topics', () => {
