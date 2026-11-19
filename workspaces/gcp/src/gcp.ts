@@ -57,7 +57,7 @@ const MAX_EXTENSION_MS = 60 * 60_000;
 /** Time beyond the tries of a message for its dead letter's publish and its acknowledgement. */
 const EXTENSION_MARGIN_MS = 60_000;
 
-const log = logger.named('leyyo.broker.gcp');
+const log = logger.named('leyyo.broker.BrokerGcp');
 
 /** The gRPC status of a call that ran out of time (`DEADLINE_EXCEEDED`). */
 const DEADLINE_EXCEEDED = 4;

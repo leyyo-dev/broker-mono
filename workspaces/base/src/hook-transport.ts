@@ -74,7 +74,8 @@ const replyTopicOf = (channel: string): string => `${topicOf(channel)}.reply`;
 /** The purpose of the consumers of a hook channel: `hook-<channel>`. */
 const purposeOf = (channel: string): string => `hook-${dashed(channel)}`;
 
-const log = logger.named('leyyo.broker');
+const transportLog = logger.named('leyyo.broker.BrokerHookTransport');
+const replierLog = logger.named('leyyo.broker.BrokerHookReplier');
 
 /** How often `_probe` sends a probe again while none came back. */
 const PROBE_EVERY_MS = 250;
@@ -259,7 +260,7 @@ class BrokerHookTransportImpl implements HookTransport {
       this._pending.delete(id);
     }
     if (!state.isBack) {
-      log.warn('the answers of a hook channel may be missed: no probe came back', {
+      transportLog.warn('the answers of a hook channel may be missed: no probe came back', {
         channel,
         waitedMs: this._timeoutMs,
       });
@@ -336,7 +337,7 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
   ): Promise<void> {
     const id = message.headers[HOOK_REQUEST_ID_HEADER];
     if (id === undefined) {
-      log.warn('a hook message without a request id was not answered', { channel });
+      replierLog.warn('a hook message without a request id was not answered', { channel });
       return;
     }
     let reply;
@@ -345,7 +346,7 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
     } catch (e) {
       if (!(e instanceof BaseError)) {
         // Only an InternalServerError leaves; the cause stays in this log.
-        log.error('a hook request failed', e, { channel });
+        replierLog.error('a hook request failed', e, { channel });
       }
       reply = hookReplyTool.fail(e);
     }
@@ -356,7 +357,7 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
         headers: { [HOOK_REQUEST_ID_HEADER]: id },
       });
     } catch (e) {
-      log.error('the reply of a hook request could not be published; it is dropped', e, {
+      replierLog.error('the reply of a hook request could not be published; it is dropped', e, {
         channel,
       });
     }

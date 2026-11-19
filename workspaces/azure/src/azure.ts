@@ -75,7 +75,7 @@ interface NextSession {
   readonly error?: unknown;
 }
 
-const log = logger.named('leyyo.broker.azure');
+const log = logger.named('leyyo.broker.BrokerAzure');
 
 /** The codes of `ServiceBusError` for a busy namespace or a quota of it. */
 const QUOTA_CODES = new Set(['QuotaExceeded', 'ServiceBusy']);

@@ -111,7 +111,7 @@ const QUEUE_GONE: ReadonlySet<string> = new Set([
   'AWS.SimpleQueueService.NonExistentQueue',
 ]);
 
-const log = logger.named('leyyo.broker.aws');
+const log = logger.named('leyyo.broker.BrokerAws');
 
 /** The names of the SDK's errors for a call SNS or SQS throttled, or a limit it reached. */
 const QUOTA_NAMES = new Set([

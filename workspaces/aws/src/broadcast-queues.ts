@@ -40,7 +40,7 @@ const MAX_SUBSCRIPTION_PAGES = 20;
 /** Errors of a queue or a subscription another instance removed meanwhile. */
 const GONE = new Set(['QueueDoesNotExist', 'AWS.SimpleQueueService.NonExistentQueue', 'NotFound']);
 
-const log = logger.named('leyyo.broker.aws');
+const log = logger.named('leyyo.broker.BroadcastQueues');
 
 /**
  * The broadcast queues of a broker. SQS has no idle deletion (Azure's `autoDeleteOnIdle`, GCP's

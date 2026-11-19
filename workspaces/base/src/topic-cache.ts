@@ -24,7 +24,7 @@ export interface BrokerTopicCache<V> {
   clear(): V[];
 }
 
-const log = logger.named('leyyo.broker');
+const log = logger.named('leyyo.broker.TopicCache');
 
 /** A `BrokerTopicCache` on a `Map`, which keeps its keys in the order they were set. */
 export class TopicCacheImpl<V> implements BrokerTopicCache<V> {

@@ -21,7 +21,7 @@ import type { BrokerMessage, SubscribeOptions, Subscription } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokers } from './pool.ts';
 
-const log = logger.named('leyyo.broker.listeners');
+const log = logger.named('leyyo.broker.ListenerPool');
 
 /** A listener of an optional broker that is down, subscribed once the broker is back. */
 interface WaitingListener {

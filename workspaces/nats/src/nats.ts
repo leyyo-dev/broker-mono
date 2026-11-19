@@ -100,7 +100,7 @@ const MAX_STREAM_AGE_MS = 365 * 24 * 3600_000;
 const PING_INTERVAL_MS = 20_000;
 const MAX_PING_OUT = 2;
 
-const log = logger.named('leyyo.broker.nats');
+const log = logger.named('leyyo.broker.BrokerNats');
 
 /**
  * The `err_code`s of JetStream for a limit of the server or of the account: insufficient resources

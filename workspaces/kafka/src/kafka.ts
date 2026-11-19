@@ -55,7 +55,7 @@ const MAX_POLL_INTERVAL_MS = 43_200_000;
 /** Time beyond the tries for the dead letter's publish and the commit. */
 const POLL_MARGIN_MS = 30_000;
 
-const log = logger.named('leyyo.broker.kafka');
+const log = logger.named('leyyo.broker.BrokerKafka');
 
 /**
  * librdkafka's codes of a message over the size the client or the cluster takes:

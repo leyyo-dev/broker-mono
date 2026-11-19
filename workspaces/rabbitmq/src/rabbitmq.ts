@@ -42,7 +42,7 @@ export class BrokerRabbitmqSetup extends BrokerSetup<
   BrokerRabbitmqNative
 > {}
 
-const log = logger.named('leyyo.broker.rabbitmq');
+const log = logger.named('leyyo.broker.BrokerRabbitmq');
 
 /** The codes of rabbitmq-client for a call that ran out of time. */
 const TIMEOUT_CODES = new Set(['TIMEOUT', 'RPC_TIMEOUT']);

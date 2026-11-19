@@ -409,7 +409,7 @@ const REPLAY_ASSIGN_MS = 60_000;
 /** Topics of Leyyo itself (the hook transport); an application never names one. */
 const LEYYO_TOPIC = 'leyyo.';
 
-const log = logger.named('leyyo.broker');
+const log = logger.named('leyyo.broker.BrokerBase');
 
 /** What `bounded` races a call with. */
 const LATE = Symbol('late');
@@ -585,6 +585,7 @@ export abstract class BrokerBase<
       if (value !== undefined && given?.[key] !== undefined) {
         log.warn(`${prefix}${key} of .native(...) is overridden by the options`, {
           broker: this.name,
+          driver: this.tech,
         });
       }
     }
@@ -665,6 +666,7 @@ export abstract class BrokerBase<
       .catch((e: unknown) => {
         log.warn('what a timed-out call made later could not be released', e, {
           broker: this.name,
+          driver: this.tech,
           op,
         });
       });
@@ -777,7 +779,10 @@ export abstract class BrokerBase<
       // close is begun, not waited for; the driver forgets its client at once, and a failure of
       // the close is logged.
       closing.catch((e: unknown) => {
-        log.warn('a broker closed from its own handler did not close', e, { broker: this.name });
+        log.warn('a broker closed from its own handler did not close', e, {
+          broker: this.name,
+          driver: this.tech,
+        });
       });
       return;
     }
@@ -934,6 +939,7 @@ export abstract class BrokerBase<
               moved--;
               log.error('a dead letter could not be moved back; it stays', e, {
                 broker: this.name,
+                driver: this.tech,
                 topic,
               });
               throw e;
@@ -960,7 +966,7 @@ export abstract class BrokerBase<
       }
       await consumer.stop();
     }
-    log.info('dead letters replayed', { broker: this.name, topic, moved });
+    log.info('dead letters replayed', { broker: this.name, driver: this.tech, topic, moved });
     return { topic, moved: Math.min(moved, limit) };
   }
 
@@ -1062,6 +1068,7 @@ export abstract class BrokerBase<
       }
       log.warn('a broker did not close within callTimeoutMs; the close is given up', e, {
         broker: this.name,
+        driver: this.tech,
       });
     }
   }
@@ -1089,7 +1096,10 @@ export abstract class BrokerBase<
     try {
       options = this.resolved();
     } catch (e) {
-      log.warn('the opened hook of a broker could not be told', e, { broker: this.name });
+      log.warn('the opened hook of a broker could not be told', e, {
+        broker: this.name,
+        driver: this.tech,
+      });
       return;
     }
     sourceHookTool.opened(brokerHooks, {
@@ -1401,6 +1411,7 @@ export abstract class BrokerBase<
     consumer.stop().catch((e: unknown) => {
       log.warn('a broker consumer stopped from its own handler did not stop', e, {
         broker: this.name,
+        driver: this.tech,
       });
     });
   }
@@ -1464,6 +1475,7 @@ export abstract class BrokerBase<
         if (result !== undefined) {
           log.error('a paused reader could not start again; trying later', result, {
             broker: this.name,
+            driver: this.tech,
           });
           this._retryResume(reader, command);
         }
@@ -1528,12 +1540,13 @@ export abstract class BrokerBase<
           if (result === undefined) {
             state.isDone = true;
             if (!reader.isPaused) {
-              log.info('a paused reader started again', { broker: this.name });
+              log.info('a paused reader started again', { broker: this.name, driver: this.tech });
             }
             return;
           }
           log.warn('a paused reader could not start again; trying later', result, {
             broker: this.name,
+            driver: this.tech,
             failures,
           });
         }).catch(() => undefined);
@@ -1652,6 +1665,7 @@ export abstract class BrokerBase<
     ) {
       log.warn('a message with an invalid data-version is dropped', {
         broker: this.name,
+        driver: this.tech,
         topic,
         dataVersion: version.slice(0, 32),
       });
@@ -1682,6 +1696,7 @@ export abstract class BrokerBase<
         // Another consumer has it now: no try here (fencing), not even a first one.
         log.warn('a message lost its lease before a try; it is not handled here', {
           broker: this.name,
+          driver: this.tech,
           topic,
           group,
           attempts,
@@ -1730,6 +1745,7 @@ export abstract class BrokerBase<
             e,
             {
               broker: this.name,
+              driver: this.tech,
               topic,
               group,
               attempt,
@@ -1745,6 +1761,7 @@ export abstract class BrokerBase<
             e,
             {
               broker: this.name,
+              driver: this.tech,
               topic,
               group,
               attempt,
@@ -1776,6 +1793,7 @@ export abstract class BrokerBase<
             // The consumer stops: the message is not handled and comes again.
             log.warn('a consumer stops between two tries; the message comes again', e, {
               broker: this.name,
+              driver: this.tech,
               topic,
               group,
               attempt,
@@ -1786,10 +1804,18 @@ export abstract class BrokerBase<
       }
     }
     if (topic.endsWith(DLQ)) {
-      log.error('a dead letter could not be handled', lastError, { topic, attempts });
+      log.error('a dead letter could not be handled', lastError, {
+        driver: this.tech,
+        topic,
+        attempts,
+      });
       return 'dropped';
     }
-    log.error('a message goes to the dead letters', lastError, { topic, attempts });
+    log.error('a message goes to the dead letters', lastError, {
+      driver: this.tech,
+      topic,
+      attempts,
+    });
     const name = lastError instanceof Error ? lastError.name : typeof lastError;
     try {
       await this.bounded('dead-letter', () =>
@@ -1809,6 +1835,7 @@ export abstract class BrokerBase<
     } catch (e) {
       log.error('a message could not go to the dead letters; it comes again', e, {
         broker: this.name,
+        driver: this.tech,
         topic,
         group,
       });
@@ -1957,6 +1984,7 @@ export abstract class BrokerBase<
       this._brokerVersioned.add(base);
       log.warn('a topic name carries a version; the version belongs in dataVersion', {
         broker: this.name,
+        driver: this.tech,
         topic: base,
         segment: version,
         hint: 'Topic names never carry a version (nam.9.2): a breaking change of the payload raises dataVersion on the same topic, and consumers handle each version.',
@@ -1995,6 +2023,7 @@ export abstract class BrokerBase<
     if (isLate) {
       log.warn('a consumer got no assignment in time; it may miss what came meanwhile', {
         broker: this.name,
+        driver: this.tech,
         group,
         waitedMs: ASSIGN_WAIT_MS,
       });
