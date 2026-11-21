@@ -19,12 +19,12 @@ describe('[12.1] domain topics of the hub', () => {
     await broker.connect();
     hub.useTopics(brokerHubTopics('topics'));
     const heard: string[] = [];
-    hub.need('entity', 'com.acme.brand.pair-changed', (data, key) => {
+    hub.need('entity', 'velo.brand.pair-changed', (data, key) => {
       heard.push(`${String(key)}:${JSON.stringify(data)}`);
     });
     await hub.start();
-    testMatch.same(hub.topics, ['com.acme.brand.pair-changed']);
-    await broker.publish('com.acme.brand.pair-changed', { key: 'b1', data: { id: 'b1' } });
+    testMatch.same(hub.topics, ['velo.brand.pair-changed']);
+    await broker.publish('velo.brand.pair-changed', { key: 'b1', data: { id: 'b1' } });
     await vi.waitFor(() => {
       testMatch.same(heard, ['b1:{"id":"b1"}']);
     });
@@ -43,7 +43,7 @@ describe('[12.1] domain topics of the hub', () => {
     let tries = 0;
     hub.need(
       'entity',
-      'com.acme.brand.portion-changed',
+      'velo.brand.portion-changed',
       () => {
         tries += 1;
         if (tries === 1) {
@@ -53,7 +53,7 @@ describe('[12.1] domain topics of the hub', () => {
       { mode: 'shared' },
     );
     await hub.start();
-    await broker.publish('com.acme.brand.portion-changed', { data: { id: 'b1' } });
+    await broker.publish('velo.brand.portion-changed', { data: { id: 'b1' } });
     await vi.waitFor(() => {
       assert.equal(tries, 2);
     });
