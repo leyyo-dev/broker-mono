@@ -1,4 +1,4 @@
-// samet-define:literal
+// leyyo-define:literal
 const ITEMS = ['ok', 'retried', 'dead-letter', 'dropped'] as const;
 /** How a consumed message ended: at the first try, after retries, in the dead letters, or dropped. */
 export type ConsumeResult = (typeof ITEMS)[number];
