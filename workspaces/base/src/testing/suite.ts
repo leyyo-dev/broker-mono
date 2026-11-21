@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { asl, DeveloperError, messaging } from '@leyyo/core';
 import {
   brokerHookReplier,
@@ -22,15 +22,6 @@ export interface BrokerSuiteTarget {
 export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
-async function until(check: () => boolean, timeoutMs: number): Promise<void> {
-  const end = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > end) {
-      throw new Error('timed out');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
 
 /**
  * The behaviour every broker driver must have:
@@ -93,7 +84,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
           correlationId: 'corr-1',
         },
       );
-      await until(() => got.length === 1, waitMs);
+      await testTool.until(() => got.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
       testMatch.like(got[0], {
         topic: name,
         key: 'o1',
@@ -130,7 +121,10 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       });
       await broker.publishMany(name, [{ data: 1 }, { data: 2 }, { data: 3 }]);
-      await until(() => a.length === 3 && b.length === 3, waitMs);
+      await testTool.until(() => a.length === 3 && b.length === 3, {
+        timeoutMs: waitMs,
+        intervalMs: 50,
+      });
       testMatch.same(a, [1, 2, 3]);
       testMatch.same(b, [1, 2, 3]);
       await subA.stop();
@@ -156,7 +150,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       });
       await broker.publish(name, { data: 1 });
-      await until(() => seen.length === 2, waitMs);
+      await testTool.until(() => seen.length === 2, { timeoutMs: waitMs, intervalMs: 50 });
       const fields = { system: broker.tech, destination: name, group: sub.group };
       testMatch.same(seen, [
         { ...fields, attempt: 1 },
@@ -183,7 +177,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       });
       await broker.publish(name, { data: 1 });
-      await until(() => calls === 3, waitMs);
+      await testTool.until(() => calls === 3, { timeoutMs: waitMs, intervalMs: 50 });
       await sub.stop();
     });
 
@@ -209,7 +203,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         handler: () => Promise.reject(new Error('broken')),
       });
       await broker.publish(name, { key: 'k', data: { a: 1 } });
-      await until(() => dead.length === 1, waitMs);
+      await testTool.until(() => dead.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
       testMatch.like(dead[0], { key: 'k', data: { a: 1 } });
       testMatch.like(dead[0]?.headers, {
         'dlq-error': 'Error',
@@ -242,7 +236,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       });
       await broker.publish(name, { key: 'a', data: 1 });
       await broker.publish(name, { key: 'b', data: 2 });
-      await until(() => failures === 2, waitMs);
+      await testTool.until(() => failures === 2, { timeoutMs: waitMs, intervalMs: 50 });
       isBroken = false;
       // The moves to the dead letters may still be on their way: replay until both came back.
       let moved = 0;
@@ -251,7 +245,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 3000) })).moved;
       }
       assert.equal(moved, 2);
-      await until(() => handled.length === 2, waitMs);
+      await testTool.until(() => handled.length === 2, { timeoutMs: waitMs, intervalMs: 50 });
       testMatch.same(handled.map((m) => m.data).sort(), [1, 2]);
       testMatch.same(handled.map((m) => m.key).sort(), ['a', 'b']);
       for (const m of handled) {
@@ -337,7 +331,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       });
       await broker.publish(name, { data: 1 });
-      await until(() => finished.length > 0, waitMs);
+      await testTool.until(() => finished.length > 0, { timeoutMs: waitMs, intervalMs: 50 });
       assert.equal(finished[0], true);
       assert.ok(Date.now() - started < waitMs);
     });
@@ -359,7 +353,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
         },
       });
       await broker.publish(name, { data: 1 });
-      await until(() => finished.length > 0, waitMs);
+      await testTool.until(() => finished.length > 0, { timeoutMs: waitMs, intervalMs: 50 });
       assert.equal(finished[0], true);
       assert.equal(broker.isConnected, false);
       await broker.connect();
