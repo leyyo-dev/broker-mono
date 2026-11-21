@@ -1,12 +1,13 @@
 import {
   attachGuard,
-  connections,
-  DeveloperError,
-  sourceSettings,
   type ConfigClass,
   type ConfigRef,
+  connections,
+  DeveloperError,
   HookSet,
   type HookTransport,
+  setupChecks,
+  sourceSettings,
   type TransportHookOptions,
 } from '@leyyo/core';
 import type { BrokerHook } from './hooks.ts';
@@ -31,7 +32,7 @@ export interface BrokerSetupLeyyo<D extends BrokerBase> {
    * Creates the broker without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `brokers`; the package opens and closes it.
    * @throws {DeveloperError} `leyyo.broker.missing-options`, `leyyo.broker.no-config`,
-   * `leyyo.broker.attached`.
+   * `leyyo.core.setup.attached`.
    */
   build(): D;
 }
@@ -79,7 +80,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
    * bootstrap from the environment and the config files: the FQN token (`BROKER_KAFKA_CONFIG`), the
    * config class, or an arrow returning it. A broker named other than `main` reads
    * `<PREFIX>_<NAME>_*` (`BROKER_KAFKA_EVENTS_BROKERS`).
-   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   configure(value: O | ConfigRef<C>): this {
     this._assertOpen();
@@ -91,7 +92,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
   /**
    * The library's own options, which no environment variable carries (TLS objects, credentials,
    * timeouts of the client). Leyyo's own settings win over them; the driver says which.
-   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   native(options: L): this {
     this._assertOpen();
@@ -105,7 +106,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
    * logged once as down and tried again in the background; its publishes fail at once with
    * `BrokerUnavailableError` until it is back, and its listeners subscribe once it is back. Every
    * broker is required otherwise.
-   * @throws {DeveloperError} `leyyo.broker.repeated-option`, `leyyo.broker.attached`.
+   * @throws {DeveloperError} `leyyo.core.setup.repeated-option`, `leyyo.core.setup.attached`.
    */
   optional(): this {
     this._assertOpen();
@@ -123,7 +124,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
    * unless one of those was attached with `override` (`docs/hooks.md` of leyyo/common-mono,
    * section 1.1). With a `digestKey`, secrets of the config go out as digests. Only the
    * application attaches.
-   * @throws {DeveloperError} `leyyo.broker.attached`, `leyyo.core.pool.attach-in-construction`,
+   * @throws {DeveloperError} `leyyo.core.setup.attached`, `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package`.
    */
   hook(value: BrokerHook | HookTransport, options?: TransportHookOptions): this {
@@ -137,7 +138,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
    * Creates the broker and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.broker.missing-options` without
-   * `.configure(...)`, `leyyo.broker.no-config`, `leyyo.broker.attached`,
+   * `.configure(...)`, `leyyo.broker.no-config`, `leyyo.core.setup.attached`,
    * `leyyo.broker.duplicate-name` and the checks of the broker.
    */
   attach(): D {
@@ -193,31 +194,10 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
   }
 
   private _assertOnce(value: unknown, method: string): void {
-    if (value !== undefined) {
-      throw new DeveloperError(
-        'leyyo.broker.repeated-option',
-        `.${method}() can be called once on a broker setup`,
-        {
-          name: this._name,
-          method,
-          hint: 'Each setup method but .hook(...) sets one thing once; a second call would silently replace the first.',
-          fix: `Keep one .${method}(...) call on the "${this._name}" setup and merge what the calls gave into it.`,
-        },
-      );
-    }
+    setupChecks.once(value, method, { area: 'broker', name: this._name });
   }
 
   private _assertOpen(): void {
-    if (this._isUsed) {
-      throw new DeveloperError(
-        'leyyo.broker.attached',
-        'This broker setup is already attached; create a new one',
-        {
-          name: this._name,
-          hint: 'A setup builds its broker once, when it is attached; later calls on it would not reach the broker.',
-          fix: 'Call .configure(...), .native(...) and .hook(...) before .attach(), or leave .attach() out; for another broker create a new setup with its own name.',
-        },
-      );
-    }
+    setupChecks.open(this._isUsed, { area: 'broker', name: this._name });
   }
 }

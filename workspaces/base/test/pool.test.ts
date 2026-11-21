@@ -14,7 +14,7 @@ describe('[3.2] setup', () => {
     const setup = BrokerMemory.create('a').configure({ retries: 1 });
     assert.equal(
       testTool.codeOf(() => setup.configure({ retries: 2 })),
-      'leyyo.broker.repeated-option',
+      'leyyo.core.setup.repeated-option',
     );
   });
 

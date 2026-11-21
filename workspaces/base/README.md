@@ -432,7 +432,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 
 | Code                                   | Message                                                                           |
 | -------------------------------------- | --------------------------------------------------------------------------------- |
-| `leyyo.broker.attached`                | This broker setup is already attached; create a new one                           |
+| `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                           |
 | `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                         |
 | `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
 | `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                              |
@@ -447,7 +447,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                 |
 | `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                  |
 | `leyyo.broker.not-found`               | No broker of this name                                                            |
-| `leyyo.broker.repeated-option`         | .${method}() can be called once on a broker setup                                 |
+| `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                 |
 | `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                |
 | `leyyo.broker.reserved-header`         | The broker writes this header                                                     |
 
