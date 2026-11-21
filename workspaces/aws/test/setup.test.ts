@@ -92,6 +92,27 @@ describe('[3.4] config', () => {
       fifo: false,
     });
   });
+
+  test('[3.4.2] the credential fields of @leyyo/cloud-aws are read under BROKER_AWS_*', () => {
+    vi.stubEnv('BROKER_AWS_PROFILE', 'dev');
+    vi.stubEnv('BROKER_AWS_WEB_IDENTITY_TOKEN_FILE', '/var/run/token');
+    vi.stubEnv('BROKER_AWS_ROLE_ARN', 'arn:aws:iam::1:role/events');
+    const main = BrokerAws.create().configure(BROKER_AWS_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    testMatch.like(main.$leyyo.options(), {
+      profile: 'dev',
+      webIdentityTokenFile: '/var/run/token',
+      roleArn: 'arn:aws:iam::1:role/events',
+    });
+  });
+
+  test('[3.4.3] credential options that do not fit together fail at connect, before AWS', async () => {
+    const broker = BrokerAws.create('misfit')
+      .configure({ region: 'eu-central-1', secretAccessKey: 'secret' })
+      .attach();
+    const error = await testTool.rejectionOf(broker.connect());
+    assert.equal((error as { code?: string }).code, 'leyyo.cloud.aws.partial-credentials');
+  });
 });
 
 describe('[3.5] queue policy', () => {
@@ -166,7 +187,19 @@ describe('[3.6] sealed fields', () => {
       .decoratorsOf(BrokerAwsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['endpoint', 'fifo', 'region']);
+    testMatch.same(sealed, [
+      'accessKeyId',
+      'endpoint',
+      'externalId',
+      'fifo',
+      'profile',
+      'region',
+      'roleArn',
+      'roleSessionName',
+      'secretAccessKey',
+      'sessionToken',
+      'webIdentityTokenFile',
+    ]);
   });
 });
 

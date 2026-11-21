@@ -26,6 +26,7 @@ import {
   type ServiceBusClientOptions,
   type ServiceBusSender,
 } from '@azure/service-bus';
+import { azureCredentials } from '@leyyo/cloud-azure';
 import {
   BrokerAzureConfig,
   type BrokerAzureConf,
@@ -95,7 +96,9 @@ const isNoSession = (e: unknown): boolean =>
  * subscription of each of its topics, named after the group, so every group gets every message and
  * the instances of a group share them:
  * `BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach()` reads `BROKER_AZURE_*`,
- * `.configure({ connectionString })` or `.configure({ namespace, credential })` takes the options.
+ * `.configure({ connectionString })` or `.configure({ namespace, credential })` takes the options; a
+ * namespace without a credential uses the Entra ID options of `@leyyo/cloud-azure`
+ * (`DefaultAzureCredential` without a source).
  *
  * Subscriptions use sessions by default: a message's key is its session, so messages of one key keep
  * their order. A broadcast group gets subscriptions removed when it stops (or five minutes after its
@@ -153,18 +156,47 @@ export class BrokerAzure extends BrokerBase<
   }
 
   /**
-   * Opens the clients and checks that the namespace answers.
+   * Opens the clients and checks that the namespace answers. The credential is the `credential`
+   * of the code, else the connection string, else the Entra ID credentials of `@leyyo/cloud-azure`
+   * for `namespace` (`DefaultAzureCredential` without a source).
    * @throws {ConfigLoadError} when the config of the broker is wrong;
    * {DeveloperError} `leyyo.broker.azure.missing-connection` without a connection string or a
-   * namespace with its credential.
+   * namespace, `leyyo.broker.azure.repeated-credential` with more than one of the code's
+   * `credential`, the connection string and an Entra ID source; `leyyo.cloud.azure.*` when the
+   * Entra ID options don't fit together.
    */
   protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const { namespace, credential, connectionString, adminConnectionString } = this.resolved();
+    const options = this.resolved();
+    const { namespace, connectionString, adminConnectionString } = options;
+    const hasString = connectionString !== undefined && connectionString !== '';
+    const given = [
+      options.credential === undefined ? undefined : 'credential',
+      hasString ? 'connectionString' : undefined,
+      azureCredentials.hasSource(options) ? 'entra-id' : undefined,
+    ].filter((i) => i !== undefined);
+    if (given.length > 1) {
+      throw new DeveloperError(
+        'leyyo.broker.azure.repeated-credential',
+        'A Service Bus broker takes one credential: credential, a connection string or Entra ID options',
+        {
+          broker: this.name,
+          given,
+          hint: 'The client authenticates one way; with more it would be unclear which one the calls use.',
+          fix: `Keep one on the "${this.name}" broker: credential in .configure(...), BROKER_AZURE_CONNECTION_STRING, or the Entra ID options (BROKER_AZURE_CLIENT_SECRET, _CLIENT_CERTIFICATE_PATH, _FEDERATED_TOKEN_FILE, _MANAGED_IDENTITY_CLIENT_ID) with BROKER_AZURE_NAMESPACE.`,
+        },
+      );
+    }
     let client: AzureServiceBusClient;
-    if (namespace !== undefined && credential !== undefined) {
+    if (hasString) {
+      client = {
+        messages: new ServiceBusClient(connectionString, this._library),
+        admin: new ServiceBusAdministrationClient(adminConnectionString ?? connectionString),
+      };
+    } else if (namespace !== undefined && namespace !== '') {
+      const credential = options.credential ?? azureCredentials.credentialOf(options);
       client = {
         messages: new ServiceBusClient(namespace, credential, this._library),
         admin:
@@ -173,22 +205,15 @@ export class BrokerAzure extends BrokerBase<
             : new ServiceBusAdministrationClient(adminConnectionString),
       };
     } else {
-      const connection = connectionString;
-      if (connection === undefined || connection === '') {
-        throw new DeveloperError(
-          'leyyo.broker.azure.missing-connection',
-          'Give the Service Bus connection string, or a namespace with its credential',
-          {
-            broker: this.name,
-            hint: 'The Service Bus client needs a connection string, or a namespace and a token credential, to reach the namespace.',
-            fix: `Set BROKER_AZURE_CONNECTION_STRING (BROKER_AZURE_<NAME>_CONNECTION_STRING for "${this.name}"), or .configure({ namespace: 'acme.servicebus.windows.net', credential: new DefaultAzureCredential() }).`,
-          },
-        );
-      }
-      client = {
-        messages: new ServiceBusClient(connection, this._library),
-        admin: new ServiceBusAdministrationClient(adminConnectionString ?? connection),
-      };
+      throw new DeveloperError(
+        'leyyo.broker.azure.missing-connection',
+        'Give the Service Bus connection string, or its namespace',
+        {
+          broker: this.name,
+          hint: 'The Service Bus client needs a connection string, or a namespace with an Entra ID credential, to reach the namespace.',
+          fix: `Set BROKER_AZURE_CONNECTION_STRING or BROKER_AZURE_NAMESPACE (BROKER_AZURE_<NAME>_... for "${this.name}"); with the namespace the Entra ID options of @leyyo/cloud-azure, a credential in .configure(...), or DefaultAzureCredential authenticate.`,
+        },
+      );
     }
     try {
       await client.admin.topicExists('leyyo-connection-check');

@@ -46,8 +46,11 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
 ```
 
 - `BROKER_GCP_*` (`BrokerGcpConfig`) is read at bootstrap when the broker is configured with it;
-  `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST` are its aliases. Credentials come from
-  Application Default Credentials or from `.native({ credentials })`.
+  `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST` are its aliases. The credentials are those of
+  `@leyyo/cloud-gcp`: `BROKER_GCP_CREDENTIALS_JSON` (a service account key or a Workload Identity
+  Federation configuration) and `_IMPERSONATE_SERVICE_ACCOUNT`, given to the client as its
+  `authClient`; without them Application Default Credentials. Credentials of `.native(...)`
+  (`authClient`, `credentials`, `keyFilename`) win, and the emulator takes none.
 
 - A topic is a Pub/Sub topic of the same name; a consumer group is a subscription per topic,
   `<group>--<topic>` (`BrokerGcp.subscriptionOf`). Every group gets every message; the
@@ -82,15 +85,17 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
 
 ## Environment variables
 
-| Key                             | Type                 | Default    | Secret | Aliases                |
-| ------------------------------- | -------------------- | ---------- | ------ | ---------------------- |
-| `BROKER_GCP_PROJECT_ID`         | text \| undefined    | (optional) |        | `GOOGLE_CLOUD_PROJECT` |
-| `BROKER_GCP_EMULATOR_HOST`      | text \| undefined    | (optional) |        | `PUBSUB_EMULATOR_HOST` |
-| `BROKER_GCP_CONCURRENCY`        | integer \| undefined | (optional) |        |                        |
-| `BROKER_GCP_ORDERING`           | boolean \| undefined | (optional) |        |                        |
-| `BROKER_GCP_RETRIES`            | integer \| undefined | (optional) |        |                        |
-| `BROKER_GCP_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                        |
-| `BROKER_GCP_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |                        |
+| Key                                      | Type                 | Default    | Secret | Aliases                |
+| ---------------------------------------- | -------------------- | ---------- | ------ | ---------------------- |
+| `BROKER_GCP_PROJECT_ID`                  | text \| undefined    | (optional) |        | `GOOGLE_CLOUD_PROJECT` |
+| `BROKER_GCP_CREDENTIALS_JSON`            | text \| undefined    | (optional) | secret |                        |
+| `BROKER_GCP_IMPERSONATE_SERVICE_ACCOUNT` | text \| undefined    | (optional) |        |                        |
+| `BROKER_GCP_EMULATOR_HOST`               | text \| undefined    | (optional) |        | `PUBSUB_EMULATOR_HOST` |
+| `BROKER_GCP_CONCURRENCY`                 | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_ORDERING`                    | boolean \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRIES`                     | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |                        |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

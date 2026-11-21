@@ -25,6 +25,7 @@ import {
   type Subscription,
   type Topic,
 } from '@google-cloud/pubsub';
+import { gcpCredentials } from '@leyyo/cloud-gcp';
 import { BrokerGcpConfig, type BrokerGcpOptions } from './config/gcp.config.ts';
 
 /** The client of the Google Cloud library. */
@@ -132,17 +133,35 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
 
   /**
    * Opens the client and checks that Pub/Sub answers. The project and the emulator of the options
-   * win over those of `.native(...)`.
+   * win over those of `.native(...)`. The credentials of `.native(...)` win; else, when the
+   * options name a source, the `authClient` of `@leyyo/cloud-gcp`; else Application Default
+   * Credentials. The emulator takes none.
    * @throws {ConfigLoadError} when the config of the broker is wrong.
+   * @throws {DeveloperError} `leyyo.cloud.gcp.invalid-credentials` for a credentials JSON that is
+   * not an object.
    */
   protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
-    const { projectId, emulatorHost } = this.resolved();
+    const options = this.resolved();
+    const { projectId, emulatorHost } = options;
     this.warnOverridden({ projectId, apiEndpoint: emulatorHost }, this._library);
+    // Read by name: the library deprecates `credentials` and `keyFilename`, but a caller may give them.
+    const hasNativeAuth = ['authClient', 'credentials', 'keyFilename'].some(
+      (key) => (this._library as Record<string, unknown>)[key] !== undefined,
+    );
+    const authClient =
+      emulatorHost === undefined && !hasNativeAuth && gcpCredentials.hasSource(options)
+        ? // google-gax wraps any auth client in a GoogleAuth of its own. Its type lists the concrete
+          // clients of its own copy of google-auth-library, which may be another copy than ours.
+          ((await (
+            await gcpCredentials.authOf(options)
+          ).getClient()) as unknown as BrokerGcpNative['authClient'])
+        : undefined;
     const client = new PubSub({
       ...this._library,
+      ...(authClient === undefined ? {} : { authClient }),
       ...(projectId === undefined ? {} : { projectId }),
       ...(emulatorHost === undefined ? {} : { apiEndpoint: emulatorHost, emulatorMode: true }),
     });

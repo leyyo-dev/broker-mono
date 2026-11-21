@@ -10,6 +10,8 @@ import {
   BrokerTimeoutError,
   BrokerUnavailableError,
 } from '@leyyo/broker';
+import { ServiceBusAdministrationClient } from '@azure/service-bus';
+import { azureCredentials } from '@leyyo/cloud-azure';
 import { BROKER_AZURE_CONFIG, BrokerAzure, BrokerAzureConfig } from '@leyyo/broker-azure';
 
 afterEach(() => {
@@ -76,6 +78,75 @@ describe('[3.4] config', () => {
       connectionString: 'Endpoint=sb://x/',
       sessions: false,
     });
+  });
+
+  test('[3.4.2] the Entra ID fields of @leyyo/cloud-azure are read under BROKER_AZURE_*', () => {
+    const broker = BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source(
+          {
+            BROKER_AZURE_NAMESPACE: 'acme.servicebus.windows.net',
+            BROKER_AZURE_TENANT_ID: 'tenant',
+            BROKER_AZURE_CLIENT_ID: 'app',
+            BROKER_AZURE_CLIENT_SECRET: 'secret',
+          },
+          'env',
+        ),
+      ],
+    });
+    testMatch.like(broker.$leyyo.options(), {
+      namespace: 'acme.servicebus.windows.net',
+      tenantId: 'tenant',
+      clientId: 'app',
+      clientSecret: 'secret',
+    });
+  });
+
+  test('[3.4.3] a namespace without a credential gets the Entra ID credential of the options', async () => {
+    const credential = { getToken: () => Promise.resolve(null) };
+    const credentialOf = vi.spyOn(azureCredentials, 'credentialOf').mockReturnValue(credential);
+    const exists = vi
+      .spyOn(ServiceBusAdministrationClient.prototype, 'topicExists')
+      .mockResolvedValue(false);
+    try {
+      const broker = BrokerAzure.create('entra')
+        .configure({ namespace: 'acme.servicebus.windows.net', managedIdentityClientId: 'mi' })
+        .attach();
+      await broker.connect();
+      assert.equal(credentialOf.mock.calls.length, 1);
+      assert.equal(credentialOf.mock.calls[0]?.[0].managedIdentityClientId, 'mi');
+      await broker.close();
+      // A connection string needs no Entra ID credential.
+      const byString = BrokerAzure.create('string')
+        .configure({
+          connectionString:
+            'Endpoint=sb://acme.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=s',
+        })
+        .attach();
+      await byString.connect();
+      assert.equal(credentialOf.mock.calls.length, 1);
+      await byString.close();
+    } finally {
+      credentialOf.mockRestore();
+      exists.mockRestore();
+    }
+  });
+
+  test('[3.4.4] a connection string with Entra ID options or a credential is a developer error', async () => {
+    const connectionString = 'Endpoint=sb://x/;SharedAccessKeyName=k;SharedAccessKey=s';
+    for (const [name, options] of [
+      ['string-and-entra', { connectionString, managedIdentityClientId: 'mi' }],
+      [
+        'string-and-credential',
+        { connectionString, credential: { getToken: () => Promise.resolve(null) } },
+      ],
+    ] as const) {
+      const error = await testTool.rejectionOf(
+        BrokerAzure.create(name).configure(options).attach().connect(),
+      );
+      assert.equal((error as DeveloperError).code, 'leyyo.broker.azure.repeated-credential');
+    }
   });
 });
 
@@ -210,7 +281,20 @@ describe('[3.6] sealed fields', () => {
       .decoratorsOf(BrokerAzureConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['adminConnectionString', 'connectionString', 'namespace', 'sessions']);
+    testMatch.same(sealed, [
+      'adminConnectionString',
+      'authorityHost',
+      'clientCertificatePassword',
+      'clientCertificatePath',
+      'clientId',
+      'clientSecret',
+      'connectionString',
+      'federatedTokenFile',
+      'managedIdentityClientId',
+      'namespace',
+      'sessions',
+      'tenantId',
+    ]);
   });
 });
 

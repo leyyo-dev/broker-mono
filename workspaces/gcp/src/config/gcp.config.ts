@@ -1,16 +1,17 @@
 import { Alias, Config, Field, Sealed } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
+import { gcpCredentials, type GcpCredentialsOptions } from '@leyyo/cloud-gcp';
 
 /** The FQN of `BrokerGcpConfig`, its token in `.configure(...)`. */
 export const BROKER_GCP_CONFIG = 'leyyo.broker.gcp.BrokerGcpConfig';
 
 /**
- * The options of a Google Cloud Pub/Sub broker. Credentials come from Application Default
- * Credentials or from `.native({ credentials })`.
+ * The options of a Google Cloud Pub/Sub broker: the project and the credentials of
+ * `@leyyo/cloud-gcp` (a credentials JSON, a service account to act as; Application Default
+ * Credentials without them), and those of Pub/Sub. Credentials of `.native({ credentials,
+ * authClient, ... })` win.
  */
-export interface BrokerGcpOptions extends BrokerOptions {
-  /** The Google Cloud project; from the credentials when missing. */
-  readonly projectId?: string | undefined;
+export interface BrokerGcpOptions extends BrokerOptions, GcpCredentialsOptions {
   /** `host:port` of the Pub/Sub emulator, for local runs. */
   readonly emulatorHost?: string | undefined;
   /** Messages a consumer handles at once; 1 when missing, one after the other. */
@@ -26,13 +27,12 @@ export interface BrokerGcpOptions extends BrokerOptions {
 /**
  * The config of a Google Cloud Pub/Sub broker, `BROKER_GCP_*`, read only when a broker uses it
  * (`.configure(BROKER_GCP_CONFIG)`). The client's own variables are aliases:
- * `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST`.
+ * `GOOGLE_CLOUD_PROJECT` and `PUBSUB_EMULATOR_HOST`. The credential fields come from
+ * `@leyyo/cloud-gcp` (`_PROJECT_ID` or `GOOGLE_CLOUD_PROJECT`, `_CREDENTIALS_JSON`,
+ * `_IMPERSONATE_SERVICE_ACCOUNT`).
  */
 @Config(BROKER_GCP_CONFIG, { prefix: 'BROKER_GCP', onDemand: true })
-export class BrokerGcpConfig implements BrokerGcpOptions {
-  /** `BROKER_GCP_PROJECT_ID`, or `GOOGLE_CLOUD_PROJECT`. */
-  @Field('leyyo.core.PlainText | undefined') @Alias('GOOGLE_CLOUD_PROJECT') @Sealed() projectId:
-    string | undefined;
+export class BrokerGcpConfig extends gcpCredentials.fieldsOf(Object) implements BrokerGcpOptions {
   /** `BROKER_GCP_EMULATOR_HOST`, or `PUBSUB_EMULATOR_HOST`. */
   @Field('leyyo.core.PlainText | undefined') @Alias('PUBSUB_EMULATOR_HOST') @Sealed() emulatorHost:
     string | undefined;

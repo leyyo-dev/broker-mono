@@ -12,6 +12,8 @@ import {
   BrokerUnavailableError,
 } from '@leyyo/broker';
 import { BROKER_GCP_CONFIG, BrokerGcp, BrokerGcpConfig } from '@leyyo/broker-gcp';
+import { gcpCredentials } from '@leyyo/cloud-gcp';
+import { PubSub } from '@google-cloud/pubsub';
 
 afterEach(() => {
   brokers.$testReset();
@@ -68,6 +70,76 @@ describe('[3.4] config', () => {
       projectId: 'acme',
       emulatorHost: 'localhost:1',
     });
+  });
+
+  test('[3.4.2] the credential fields of @leyyo/cloud-gcp are read under BROKER_GCP_*', () => {
+    vi.stubEnv('BROKER_GCP_EMULATOR_HOST', undefined);
+    vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
+    vi.stubEnv('BROKER_GCP_IMPERSONATE_SERVICE_ACCOUNT', 'events@acme.iam.gserviceaccount.com');
+    const main = BrokerGcp.create().configure(BROKER_GCP_CONFIG).attach();
+    config.load({ sources: [envSource()] });
+    testMatch.like(main.$leyyo.options(), {
+      impersonateServiceAccount: 'events@acme.iam.gserviceaccount.com',
+    });
+  });
+
+  test('[3.4.3] the auth client of @leyyo/cloud-gcp only with a source, never over .native(...) or on the emulator', async () => {
+    vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
+    const authClient = { fake: 'client' };
+    const authOf = vi
+      .spyOn(gcpCredentials, 'authOf')
+      .mockResolvedValue({ getClient: () => Promise.resolve(authClient) } as never);
+    const getTopics = vi.spyOn(PubSub.prototype, 'getTopics').mockResolvedValue([[]] as never);
+    const json = JSON.stringify({ type: 'service_account' });
+    const authOfBroker = async (broker: BrokerGcp): Promise<unknown> => {
+      await broker.connect();
+      const options = (broker.native as unknown as { options: Record<string, unknown> }).options;
+      await broker.close();
+      return options['authClient'];
+    };
+    try {
+      assert.equal(
+        await authOfBroker(
+          BrokerGcp.create('source').configure({ projectId: 'p', credentialsJson: json }).attach(),
+        ),
+        authClient,
+      );
+      assert.equal(
+        await authOfBroker(BrokerGcp.create('none').configure({ projectId: 'p' }).attach()),
+        undefined,
+      );
+      assert.deepEqual(
+        await authOfBroker(
+          BrokerGcp.create('native')
+            .configure({ projectId: 'p', credentialsJson: json })
+            .native({ authClient: { own: 'client' } as never })
+            .attach(),
+        ),
+        { own: 'client' },
+      );
+      assert.equal(
+        await authOfBroker(
+          BrokerGcp.create('emulator')
+            .configure({ projectId: 'p', credentialsJson: json, emulatorHost: 'localhost:1' })
+            .attach(),
+        ),
+        undefined,
+      );
+      assert.equal(authOf.mock.calls.length, 1);
+    } finally {
+      authOf.mockRestore();
+      getTopics.mockRestore();
+    }
+  });
+
+  test('[3.4.4] a credentials JSON that is not an object fails at connect', async () => {
+    vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
+    const broker = BrokerGcp.create('bad-json')
+      .configure({ projectId: 'p', credentialsJson: '{"private_key": ' })
+      .attach();
+    const error = await testTool.rejectionOf(broker.connect());
+    assert.ok(error instanceof DeveloperError);
+    assert.equal(error.code, 'leyyo.cloud.gcp.invalid-credentials');
   });
 });
 
@@ -137,7 +209,13 @@ describe('[3.6] sealed fields', () => {
       .decoratorsOf(BrokerGcpConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['emulatorHost', 'ordering', 'projectId']);
+    testMatch.same(sealed, [
+      'credentialsJson',
+      'emulatorHost',
+      'impersonateServiceAccount',
+      'ordering',
+      'projectId',
+    ]);
   });
 });
 

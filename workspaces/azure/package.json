@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-azure",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "The Azure driver of the Leyyo broker: Service Bus topics and subscriptions",
   "keywords": [
     "leyyo",
@@ -56,10 +56,12 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^2.0.0",
+    "@leyyo/cloud-azure": "^0.1.0",
     "@leyyo/core": "^2.0.0"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
+    "@leyyo/cloud-azure": "^0.1.0",
     "@leyyo/core": "^2.0.0",
     "@leyyo/test": "^2.0.0"
   },

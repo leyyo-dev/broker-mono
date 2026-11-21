@@ -1,16 +1,17 @@
 import { Alias, Config, Field, Sealed } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
+import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
 
 /** The FQN of `BrokerAwsConfig`, its token in `.configure(...)`. */
 export const BROKER_AWS_CONFIG = 'leyyo.broker.aws.BrokerAwsConfig';
 
 /**
- * The options of an AWS broker. Credentials come from the default chain of the AWS SDK or from
- * `.native({ sns: { credentials }, sqs: { credentials } })`.
+ * The options of an AWS broker: the region and the credentials of `@leyyo/cloud-aws` (keys,
+ * profile, role, web identity; the default chain of the AWS SDK without them), and those of SNS and
+ * SQS. A provider of `.native({ sns: { credentials }, sqs: { credentials } })` is used when the
+ * options name none.
  */
-export interface BrokerAwsOptions extends BrokerOptions {
-  /** The region; the SDK's own (the profile) when missing. */
-  readonly region?: string | undefined;
+export interface BrokerAwsOptions extends BrokerOptions, AwsCredentialsOptions {
   /** Another endpoint of SNS and SQS, e.g. LocalStack's `http://localhost:4566`. */
   readonly endpoint?: string | undefined;
   /** Messages a consumer receives at once, 1 to 10; 1 when missing. They are handled in order. */
@@ -48,14 +49,13 @@ export interface BrokerAwsOptions extends BrokerOptions {
 
 /**
  * The config of an AWS broker, `BROKER_AWS_*`, read only when a broker uses it
- * (`.configure(BROKER_AWS_CONFIG)`). The AWS SDK's own variables are aliases: `AWS_REGION` and
- * `AWS_ENDPOINT_URL`.
+ * (`.configure(BROKER_AWS_CONFIG)`). The credential fields come from `@leyyo/cloud-aws`
+ * (`BROKER_AWS_REGION` or `AWS_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`,
+ * `_PROFILE`, `_ROLE_ARN`, `_ROLE_SESSION_NAME`, `_EXTERNAL_ID`, `_WEB_IDENTITY_TOKEN_FILE`). The
+ * endpoint falls back to `AWS_ENDPOINT_URL`.
  */
 @Config(BROKER_AWS_CONFIG, { prefix: 'BROKER_AWS', onDemand: true })
-export class BrokerAwsConfig implements BrokerAwsOptions {
-  /** `BROKER_AWS_REGION`, or `AWS_REGION`. */
-  @Field('leyyo.core.PlainText | undefined') @Alias('AWS_REGION') @Sealed() region:
-    string | undefined;
+export class BrokerAwsConfig extends awsCredentials.fieldsOf(Object) implements BrokerAwsOptions {
   /** `BROKER_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL`. */
   @Field('leyyo.core.PlainText | undefined') @Alias('AWS_ENDPOINT_URL') @Sealed() endpoint:
     string | undefined;

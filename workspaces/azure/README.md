@@ -43,12 +43,21 @@ BrokerAzure.configure(BROKER_AZURE_CONFIG); // BROKER_AZURE_CONNECTION_STRING=..
 BrokerAzure.create('events')
   .configure({ namespace: 'velo.servicebus.windows.net', credential, concurrency: 4 })
   .attach();
+// a namespace with the Entra ID options of @leyyo/cloud-azure (DefaultAzureCredential without any)
+BrokerAzure.create('audit')
+  .configure({ namespace: 'velo.servicebus.windows.net', managedIdentityClientId })
+  .attach();
 ```
 
 - `BROKER_AZURE_*` (`BrokerAzureConfig`) is read at bootstrap when the broker is configured with
-  it. A namespace with a credential (e.g. a `DefaultAzureCredential` of `@azure/identity`, which the
-  application installs) is given only in the options: a credential is an object, so the config
-  (`BrokerAzureConf`) has no field for it.
+  it. The broker authenticates one way: a credential object of the code (`credential`, with
+  `namespace`), a connection string, or `namespace` with the Entra ID options of
+  `@leyyo/cloud-azure` (`BROKER_AZURE_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET`,
+  `_CLIENT_CERTIFICATE_PATH`, `_CLIENT_CERTIFICATE_PASSWORD`, `_FEDERATED_TOKEN_FILE`,
+  `_MANAGED_IDENTITY_CLIENT_ID`, `_AUTHORITY_HOST`; `DefaultAzureCredential` without a source).
+  A connection string with a credential or an Entra ID source is
+  `leyyo.broker.azure.repeated-credential`. `adminConnectionString` may still go with a
+  credential (the emulator answers the administration on another port).
 - A topic is a Service Bus topic of the same name; a consumer group is a subscription of each of its
   topics, named after the group (`BrokerAzure.subscriptionOf`; within 50 characters, a
   longer one ends with a hash). Every group gets every message; the instances of a group share them.
@@ -80,16 +89,24 @@ BrokerAzure.create('events')
 
 ## Environment variables
 
-| Key                                    | Type                 | Default    | Secret | Aliases |
-| -------------------------------------- | -------------------- | ---------- | ------ | ------- |
-| `BROKER_AZURE_CONNECTION_STRING`       | text \| undefined    | (optional) | secret |         |
-| `BROKER_AZURE_NAMESPACE`               | text \| undefined    | (optional) |        |         |
-| `BROKER_AZURE_ADMIN_CONNECTION_STRING` | text \| undefined    | (optional) | secret |         |
-| `BROKER_AZURE_CONCURRENCY`             | integer \| undefined | (optional) |        |         |
-| `BROKER_AZURE_SESSIONS`                | boolean \| undefined | (optional) |        |         |
-| `BROKER_AZURE_RETRIES`                 | integer \| undefined | (optional) |        |         |
-| `BROKER_AZURE_RETRY_DELAY_MS`          | integer \| undefined | (optional) |        |         |
-| `BROKER_AZURE_RETRY_MAX_DELAY_MS`      | integer \| undefined | (optional) |        |         |
+| Key                                        | Type                 | Default    | Secret | Aliases |
+| ------------------------------------------ | -------------------- | ---------- | ------ | ------- |
+| `BROKER_AZURE_CONNECTION_STRING`           | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_NAMESPACE`                   | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_TENANT_ID`                   | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_CLIENT_ID`                   | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_CLIENT_SECRET`               | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_CLIENT_CERTIFICATE_PATH`     | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_CLIENT_CERTIFICATE_PASSWORD` | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_FEDERATED_TOKEN_FILE`        | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_MANAGED_IDENTITY_CLIENT_ID`  | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_AUTHORITY_HOST`              | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_ADMIN_CONNECTION_STRING`     | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_CONCURRENCY`                 | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_SESSIONS`                    | boolean \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRIES`                     | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -101,10 +118,11 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                    | Message                                                                    |
-| --------------------------------------- | -------------------------------------------------------------------------- |
-| `leyyo.broker.azure.missing-connection` | Give the Service Bus connection string, or a namespace with its credential |
-| `leyyo.broker.not-open`                 | The Service Bus clients exist once the broker is connected                 |
+| Code                                     | Message                                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `leyyo.broker.azure.missing-connection`  | Give the Service Bus connection string, or its namespace                                       |
+| `leyyo.broker.azure.repeated-credential` | A Service Bus broker takes one credential: credential, a connection string or Entra ID options |
+| `leyyo.broker.not-open`                  | The Service Bus clients exist once the broker is connected                                     |
 
 ## Literals
 

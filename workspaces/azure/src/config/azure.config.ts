@@ -1,18 +1,23 @@
 import { Config, Field, Sealed, Secret } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import type { TokenCredential } from '@azure/service-bus';
+import { azureCredentials, type AzureCredentialsOptions } from '@leyyo/cloud-azure';
 
 /** The FQN of `BrokerAzureConfig`, its token in `.configure(...)`. */
 export const BROKER_AZURE_CONFIG = 'leyyo.broker.azure.BrokerAzureConfig';
 
 /**
  * The options of an Azure Service Bus broker, as its config carries them: a connection string, or
- * a namespace whose credential only the options give (`BrokerAzureOptions`).
+ * a namespace with the Entra ID credentials of `@leyyo/cloud-azure` (`DefaultAzureCredential`
+ * without a source). A credential object comes only from code (`BrokerAzureOptions`).
  */
-export interface BrokerAzureConf extends BrokerOptions {
+export interface BrokerAzureConf extends BrokerOptions, AzureCredentialsOptions {
   /** The connection string of the namespace. */
   readonly connectionString?: string | undefined;
-  /** The namespace, e.g. `acme.servicebus.windows.net`, with `credential`, instead of a string. */
+  /**
+   * The namespace, e.g. `acme.servicebus.windows.net`, instead of a string: with `credential` or
+   * the Entra ID options.
+   */
   readonly namespace?: string | undefined;
   /**
    * Another connection string for creating topics and subscriptions, when it differs from the
@@ -37,15 +42,20 @@ export interface BrokerAzureOptions extends BrokerAzureConf {
 /**
  * The config of an Azure Service Bus broker, `BROKER_AZURE_*`, read only when a broker uses it
  * (`.configure(BROKER_AZURE_CONFIG)`). The Azure library reads no environment variable of its own,
- * and the connection strings are secrets, so there are no aliases. A credential object cannot come
- * from the environment: with the config, the broker connects with a connection string.
+ * and the connection strings are secrets, so there are no aliases. The Entra ID fields come from
+ * `@leyyo/cloud-azure` (`_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_CLIENT_CERTIFICATE_PATH`,
+ * `_CLIENT_CERTIFICATE_PASSWORD`, `_FEDERATED_TOKEN_FILE`, `_MANAGED_IDENTITY_CLIENT_ID`,
+ * `_AUTHORITY_HOST`), used with `_NAMESPACE`; never together with a connection string.
  */
 @Config(BROKER_AZURE_CONFIG, { prefix: 'BROKER_AZURE', onDemand: true })
-export class BrokerAzureConfig implements BrokerAzureConf {
+export class BrokerAzureConfig
+  extends azureCredentials.fieldsOf(Object)
+  implements BrokerAzureConf
+{
   /** `BROKER_AZURE_CONNECTION_STRING`: the connection string of the namespace. */
   @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() connectionString:
     string | undefined;
-  /** `BROKER_AZURE_NAMESPACE`: the namespace; only with a credential given in the options. */
+  /** `BROKER_AZURE_NAMESPACE`: the namespace; with the Entra ID options or a credential of the code. */
   @Field('leyyo.core.PlainText | undefined') @Sealed() namespace: string | undefined;
   /** `BROKER_AZURE_ADMIN_CONNECTION_STRING`: the connection string for topics and subscriptions. */
   @Field('leyyo.core.PlainText | undefined') @Secret() @Sealed() adminConnectionString:

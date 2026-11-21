@@ -43,14 +43,16 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-aws
 BrokerAws.configure(BROKER_AWS_CONFIG); // BROKER_AWS_*, or AWS_REGION
 BrokerAws.named('events').configure({ region: 'eu-central-1', concurrency: 10 });
 BrokerAws.create('local')
-  .configure({ endpoint: 'http://localhost:4566' }) // LocalStack
-  .native({ sns: { credentials }, sqs: { credentials } })
+  .configure({ endpoint: 'http://localhost:4566', accessKeyId: 'test', secretAccessKey: 'test' }) // LocalStack
   .attach();
 ```
 
 - `BROKER_AWS_*` (`BrokerAwsConfig`) is read at bootstrap when the broker is configured with it;
-  `AWS_REGION` and `AWS_ENDPOINT_URL` are its aliases. Credentials come from the SDK's own chain
-  or from `.native(...)`.
+  `AWS_REGION` and `AWS_ENDPOINT_URL` are its aliases. The credentials are those of
+  `@leyyo/cloud-aws`: `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_SESSION_TOKEN`, a `_PROFILE`, a
+  `_ROLE_ARN` (with `_ROLE_SESSION_NAME`, `_EXTERNAL_ID`) or a `_WEB_IDENTITY_TOKEN_FILE`, one
+  provider for both clients; without them the SDK's own chain, or a provider of
+  `.native({ sns: { credentials }, sqs: { credentials } })`.
 
 - A topic is an SNS topic; a consumer group is an SQS queue subscribed to the topics of the
   group. Every group gets every message; the instances of a group share them.
@@ -147,16 +149,24 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
 
 ## Environment variables
 
-| Key                             | Type                 | Default    | Secret | Aliases            |
-| ------------------------------- | -------------------- | ---------- | ------ | ------------------ |
-| `BROKER_AWS_REGION`             | text \| undefined    | (optional) |        | `AWS_REGION`       |
-| `BROKER_AWS_ENDPOINT`           | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL` |
-| `BROKER_AWS_CONCURRENCY`        | integer \| undefined | (optional) |        |                    |
-| `BROKER_AWS_VISIBILITY_SECONDS` | integer \| undefined | (optional) |        |                    |
-| `BROKER_AWS_FIFO`               | boolean \| undefined | (optional) |        |                    |
-| `BROKER_AWS_RETRIES`            | integer \| undefined | (optional) |        |                    |
-| `BROKER_AWS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |                    |
-| `BROKER_AWS_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |                    |
+| Key                                  | Type                 | Default    | Secret | Aliases            |
+| ------------------------------------ | -------------------- | ---------- | ------ | ------------------ |
+| `BROKER_AWS_REGION`                  | text \| undefined    | (optional) |        | `AWS_REGION`       |
+| `BROKER_AWS_ACCESS_KEY_ID`           | text \| undefined    | (optional) | yes    |                    |
+| `BROKER_AWS_SECRET_ACCESS_KEY`       | text \| undefined    | (optional) | yes    |                    |
+| `BROKER_AWS_SESSION_TOKEN`           | text \| undefined    | (optional) | yes    |                    |
+| `BROKER_AWS_PROFILE`                 | text \| undefined    | (optional) |        |                    |
+| `BROKER_AWS_ROLE_ARN`                | text \| undefined    | (optional) |        |                    |
+| `BROKER_AWS_ROLE_SESSION_NAME`       | text \| undefined    | (optional) |        |                    |
+| `BROKER_AWS_EXTERNAL_ID`             | text \| undefined    | (optional) |        |                    |
+| `BROKER_AWS_WEB_IDENTITY_TOKEN_FILE` | text \| undefined    | (optional) |        |                    |
+| `BROKER_AWS_ENDPOINT`                | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL` |
+| `BROKER_AWS_CONCURRENCY`             | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_VISIBILITY_SECONDS`      | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_FIFO`                    | boolean \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRIES`                 | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRY_DELAY_MS`          | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_RETRY_MAX_DELAY_MS`      | integer \| undefined | (optional) |        |                    |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

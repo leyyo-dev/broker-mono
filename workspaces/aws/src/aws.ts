@@ -39,6 +39,7 @@ import {
   type Message,
   type SQSClientConfig,
 } from '@aws-sdk/client-sqs';
+import { awsCredentials } from '@leyyo/cloud-aws';
 import { BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
 import { BroadcastQueues, type BroadcastSettings } from './broadcast-queues.ts';
 import { BrokerEnvelopeInvalidError } from './errors/broker-envelope-invalid.error.ts';
@@ -153,7 +154,8 @@ const TOO_LARGE_TEXT = /too long|shorter than|too large/i;
  * of the group, so every group gets every message and the instances of a group share them:
  * `BrokerAws.create().configure(BROKER_AWS_CONFIG).attach()` reads `BROKER_AWS_*`,
  * `.configure({ region: 'eu-central-1' })` takes the options. Without a region the SDK finds it
- * itself; the credentials always come from the SDK's chain or `.native(...)`.
+ * itself. The credentials are those of `@leyyo/cloud-aws` (keys, profile, role, web identity) and
+ * win over `.native(...)`; without them the SDK's chain or a provider of `.native(...)`.
  *
  * Topics and queues are FIFO by default: a message's key is its message group, so messages of one
  * key keep their order. SNS names cannot have dots, so the names use `_` for them and end with
@@ -232,17 +234,22 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * @throws {ConfigLoadError} when the config of the broker is wrong.
    * @throws {DeveloperError} `leyyo.broker.aws.invalid-broadcast-limits` for a broadcast setting
    * out of its range, `leyyo.broker.aws.broadcast-stale-too-short` for a `broadcastStaleMs` not
-   * above twice `broadcastHeartbeatMs`.
+   * above twice `broadcastHeartbeatMs`; `leyyo.cloud.aws.*` when the credential options don't fit
+   * together.
    */
   protected async open(): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
     this._checkBroadcast();
-    const { region, endpoint } = this.resolved();
+    const options = this.resolved();
+    const { region, endpoint } = options;
+    // One provider for both clients, so they share the credentials it keeps.
+    const credentials = awsCredentials.sdkProviderOf(options);
     const own = {
       ...(region === undefined ? {} : { region }),
       ...(endpoint === undefined ? {} : { endpoint }),
+      ...(credentials === undefined ? {} : { credentials }),
     };
     this.warnOverridden(own, this._library.sns, 'sns.');
     this.warnOverridden(own, this._library.sqs, 'sqs.');
