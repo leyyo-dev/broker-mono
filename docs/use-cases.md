@@ -122,7 +122,7 @@ put into the topic name (`orders.created.v2`).
 headers, and the W3C `baggage` header with the context fields marked `propagate`. Every received
 message runs in an `event` context with that correlation id and the `messaging` fields (driver,
 topic, group, message id, attempt). The baggage is taken only when the broker trusts it
-(`isBaggageTrusted`, off by default).
+(`propagation.fromInbound`: the broker's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); `isBaggageTrusted`, `PROPAGATION_TRUSTED_KINDS=event`).
 
 ```ts
 await main.publish('orders.order-created', { key: order.id, data: order, dataVersion: 2 });

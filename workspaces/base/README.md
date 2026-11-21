@@ -49,9 +49,9 @@ await main.subscribe({
   runs in a context with the message's correlation id.
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the broker
   always writes. A listener takes them only when the broker trusts it: `isBaggageTrusted: true`
-  (`BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`), off by default, since whoever can publish to a topic could set
-  them otherwise. A broker inside the platform, where every publisher is a service of it, turns it
-  on.
+  (`BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`). The broker's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); listeners run in the `event` kind
+  (`PROPAGATION_TRUSTED_KINDS=event`). Whoever can publish to a topic could set them otherwise, so
+  only a broker inside the platform, where every publisher is a service of it, turns it on.
 - A failed message is tried again (`retries`, 3 by default), then moved to `<topic>.dlq` with
   `dlq-error`, `dlq-attempts` and `dlq-topic` headers. A dead letter keeps no credentials: the
   headers whose name the logger masks (`logger.piiKeys()` of `@leyyo/core`: `authorization`,

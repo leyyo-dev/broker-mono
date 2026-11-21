@@ -94,7 +94,8 @@ export interface BrokerOptions {
   readonly maxTopics?: number | undefined;
   /**
    * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
-   * marked `propagate`, `propagation` of `@leyyo/core`); off by default, so whoever can publish
+   * marked `propagate`, `propagation` of `@leyyo/core`). The broker's own setting wins; without one
+   * `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default), so whoever can publish
    * cannot set them. Turn it on only for a broker inside the platform, where every publisher is a
    * service of it. The broker writes the header when it publishes either way.
    */
@@ -1672,7 +1673,8 @@ export abstract class BrokerBase<
       return 'dropped';
     }
     const correlationId = correlation.fromEvent(wire.headers);
-    const isTrusted = this.resolved().isBaggageTrusted === true;
+    // The broker's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
+    const trusted = this.resolved().isBaggageTrusted;
     let lastError: unknown;
     let attempts = 0;
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
@@ -1720,9 +1722,7 @@ export abstract class BrokerBase<
               attempt,
               ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
             });
-            if (isTrusted) {
-              propagation.fromHeaders(wire.headers);
-            }
+            propagation.fromInbound(wire.headers, { trusted });
             wire.writeCallFields?.();
             return this._timed(
               (signal) => handler({ ...current, signal }),

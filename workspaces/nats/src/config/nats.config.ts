@@ -84,6 +84,10 @@ export class BrokerNatsConfig implements BrokerNatsOptions {
   @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
   /** `BROKER_NATS_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
   @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
-  /** `BROKER_NATS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header; off when missing. */
+  /**
+   * `BROKER_NATS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header. The connection's own
+   * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
+   * default).
+   */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
 }

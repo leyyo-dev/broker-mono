@@ -1,10 +1,11 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { testMatch } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   asl,
   CALL_REQUEST,
   callHandler,
+  config,
   container,
   defineAslRules,
   DeveloperError,
@@ -280,5 +281,36 @@ describe('[5.3] propagation', () => {
     const [sent] = broker.native.get('tenants.tenant-forged') ?? [];
     assert.equal(sent?.headers['baggage'], 'test.broker.UntrustedTenant.tenantId=%22t-9%22');
     testMatch.same(seen, [undefined]);
+  });
+
+  test('[5.3.3] without a setting of the broker, PROPAGATION_TRUSTED_KINDS decides by the listener kind', async () => {
+    const tenant = defineAslRules<{ tenantId: string }>('test.broker.KindTenant', {
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+    });
+    const broker = await openMemory();
+    const seen: (string | undefined)[] = [];
+    await broker.subscribe({
+      topics: 'tenants.tenant-kind',
+      purpose: 'kind-baggage',
+      fromBeginning: true,
+      handler: () => {
+        seen.push(tenant.tenantId);
+        return Promise.resolve();
+      },
+    });
+    try {
+      for (const kinds of ['grpc;event', 'grpc']) {
+        config.$testReset();
+        config.load({ sources: [testTool.source({ PROPAGATION_TRUSTED_KINDS: kinds }, 'env')] });
+        await asl.run('test', async () => {
+          tenant.set('tenantId', 't-9');
+          await broker.publish('tenants.tenant-kind', { data: 1 });
+        });
+        await broker.drain();
+      }
+    } finally {
+      config.$testReset();
+    }
+    testMatch.same(seen, ['t-9', undefined]);
   });
 });
