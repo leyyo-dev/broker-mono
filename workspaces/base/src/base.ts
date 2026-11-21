@@ -5,22 +5,23 @@ import {
   correlation,
   DeveloperError,
   HandlerTimeoutError,
+  type HookSet,
   logger,
   messaging,
+  messagingCommandTool,
+  type MessagingEndpointInput,
+  messagingHookTool,
+  type MessagingPolicy,
+  messagingPolicyTool,
+  type MessagingReaderCommand,
+  type MessagingTarget,
   propagation,
   sourceHookTool,
-  messagingHookTool,
-  messagingCommandTool,
-  type MessagingReaderCommand,
-  messagingPolicyTool,
-  type MessagingEndpointInput,
-  type MessagingPolicy,
-  type MessagingTarget,
   sourceSettings,
-  systemInfo,
-  ValidationError,
-  type HookSet,
   type SourceSettings,
+  systemInfo,
+  timeLimits,
+  ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -387,13 +388,6 @@ interface RetryPolicy {
   /** How long a timed-out try may take to end after its signal was aborted (`handlerGraceMs`). */
   readonly graceMs: number;
 }
-
-/**
- * The grace of a timed-out handler without `handlerGraceMs`: 5 % of its timeout, at least 1 s, as
- * in every messaging area of Leyyo. The defaults (4 tries of 60 s, 3 s of grace each, 7 s of waits)
- * stay within Kafka's poll interval of 300 s (`maxHandlingMsOf`); 10 % would not.
- */
-const graceOf = (timeoutMs: number): number => Math.max(1000, Math.ceil(timeoutMs / 20));
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
@@ -1227,7 +1221,7 @@ export abstract class BrokerBase<
       delayMs: options.retryDelayMs ?? own.retryDelayMs ?? 1000,
       maxDelayMs: options.retryMaxDelayMs ?? own.retryMaxDelayMs ?? 30_000,
       timeoutMs,
-      graceMs: options.handlerGraceMs ?? own.handlerGraceMs ?? graceOf(timeoutMs),
+      graceMs: options.handlerGraceMs ?? own.handlerGraceMs ?? timeLimits.graceOf(timeoutMs),
     };
     const maxHandlingMs = BrokerBase.maxHandlingMsOf(retry);
     this.checkHandling?.(maxHandlingMs, group);
@@ -1909,7 +1903,7 @@ export abstract class BrokerBase<
     });
     let isTimedOut: boolean;
     try {
-      isTimedOut = await this._within(Promise.race([running, lost]), retry.timeoutMs);
+      isTimedOut = await timeLimits.outlasts(Promise.race([running, lost]), retry.timeoutMs);
     } finally {
       if (onLost !== undefined) {
         lease?.removeEventListener('abort', onLost);
@@ -1931,32 +1925,13 @@ export abstract class BrokerBase<
       () => undefined,
       () => undefined,
     );
-    if (await this._within(ended, retry.graceMs)) {
+    if (await timeLimits.outlasts(ended, retry.graceMs)) {
       onOverrun(ended);
     }
     throw error;
   }
 
   /** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
-  private async _within(work: Promise<unknown>, ms: number): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        work.then(
-          () => false,
-          () => false,
-        ),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => {
-            resolve(true);
-          }, ms);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   private _checkTopic(topic: string, isDlqAllowed: boolean, isLeyyoAllowed: boolean): void {
     const isDlq = topic.endsWith(DLQ);
     const base = isDlq ? topic.slice(0, -DLQ.length) : topic;

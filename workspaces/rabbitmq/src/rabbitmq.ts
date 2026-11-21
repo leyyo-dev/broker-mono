@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
+import { closing, connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -152,7 +152,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       await client.onConnect(timeoutMs, true);
     } catch (e) {
       // Never awaited: closing a client that never connected may not end.
-      client.close().catch(() => undefined);
+      void closing.quietly(() => client.close(), {
+        area: 'broker',
+        tech: 'rabbitmq',
+        what: 'client',
+      });
       throw BrokerUnavailableError.from(e, { broker: this.name, op: 'connect' });
     }
     this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
@@ -162,11 +166,19 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     const connected = this._connected;
     this._connected = undefined;
     if (connected !== undefined) {
-      await connected.publisher.close().catch(() => undefined);
+      await closing.quietly(() => connected.publisher.close(), {
+        area: 'broker',
+        tech: 'rabbitmq',
+        what: 'publisher',
+      });
       // A close may wait forever for a socket that already went: give it the connect timeout.
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        connected.client.close().catch(() => undefined),
+        closing.quietly(() => connected.client.close(), {
+          area: 'broker',
+          tech: 'rabbitmq',
+          what: 'client',
+        }),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, this._connectTimeoutMs());
         }),
@@ -289,14 +301,22 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       const onError = (e: unknown): void => {
         settle();
         // The caller gets no consumer to stop, so this one stops trying.
-        consumer.close().catch(() => undefined);
+        void closing.quietly(() => consumer.close(), {
+          area: 'broker',
+          tech: 'rabbitmq',
+          what: 'consumer',
+        });
         reject(BrokerUnavailableError.from(e, { broker: this.name, op: 'subscribe' }));
       };
       const onAbort = (): void => {
         // The call ran out of time while the client still sets the consumer up (it tries again
         // on its own without end): it is closed, never left trying in the background.
         settle();
-        consumer.close().catch(() => undefined);
+        void closing.quietly(() => consumer.close(), {
+          area: 'broker',
+          tech: 'rabbitmq',
+          what: 'consumer',
+        });
         const reason: unknown = signal?.reason;
         reject(
           reason instanceof Error

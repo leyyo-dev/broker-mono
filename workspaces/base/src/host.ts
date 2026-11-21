@@ -1,9 +1,10 @@
 import {
-  connections,
-  Injectable,
+  closing,
   type Connection,
-  OnBootstrap,
+  connections,
   healthChecks,
+  Injectable,
+  OnBootstrap,
   OnShutdown,
   tasks,
 } from '@leyyo/core';
@@ -59,7 +60,12 @@ export class BrokerHost {
   async close(): Promise<void> {
     connections.stop('broker');
     await listeners.stop();
-    await Promise.allSettled(brokerPool.list().map((c) => c.close()));
+    // One failed close never stops the others, and it is logged, never swallowed.
+    await Promise.all(
+      brokerPool
+        .list()
+        .map((c) => closing.quietly(() => c.close(), { area: 'broker', connection: c.name })),
+    );
   }
 
   /** A non-critical health check per broker, once per process. */
@@ -82,7 +88,7 @@ export class BrokerHost {
    * subscribe (not in a task of `leyyo run`).
    */
   private async _probe(broker: BrokerBase): Promise<void> {
-    await (broker.isConnected ? broker.ping() : broker.connect());
+    await connections.probe(broker);
     // Up before the listeners subscribe, or their calls would fail at once again.
     connections.find('broker', broker.name)?.report();
     if (!tasks.isTask) {
