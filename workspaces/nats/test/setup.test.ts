@@ -5,7 +5,6 @@ import {
   config,
   ConfigLoadError,
   DeveloperError,
-  envSource,
   logger,
   registry,
   Sealed,
@@ -99,20 +98,22 @@ describe('[3.3] call fields', () => {
 
 describe('[3.4] config', () => {
   test('[3.4.1] the main broker reads BROKER_NATS_*, another name its own keys', () => {
-    process.env['BROKER_NATS_SERVERS'] = 'a:1;b:2';
-    process.env['BROKER_NATS_EVENTS_SERVERS'] = 'c:3';
-    process.env['BROKER_NATS_EVENTS_ACK_WAIT_MS'] = '5000';
-    try {
-      const main = BrokerNats.create().configure(BROKER_NATS_CONFIG).attach();
-      const events = BrokerNats.create('events').configure(BROKER_NATS_CONFIG).attach();
-      config.load({ sources: [envSource()] });
-      testMatch.same(main.$leyyo.options().servers, ['a:1', 'b:2']);
-      testMatch.like(events.$leyyo.options(), { servers: ['c:3'], ackWaitMs: 5000 });
-    } finally {
-      delete process.env['BROKER_NATS_SERVERS'];
-      delete process.env['BROKER_NATS_EVENTS_SERVERS'];
-      delete process.env['BROKER_NATS_EVENTS_ACK_WAIT_MS'];
-    }
+    const main = BrokerNats.create().configure(BROKER_NATS_CONFIG).attach();
+    const events = BrokerNats.create('events').configure(BROKER_NATS_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source(
+          {
+            BROKER_NATS_SERVERS: 'a:1;b:2',
+            BROKER_NATS_EVENTS_SERVERS: 'c:3',
+            BROKER_NATS_EVENTS_ACK_WAIT_MS: '5000',
+          },
+          'env',
+        ),
+      ],
+    });
+    testMatch.same(main.$leyyo.options().servers, ['a:1', 'b:2']);
+    testMatch.like(events.$leyyo.options(), { servers: ['c:3'], ackWaitMs: 5000 });
   });
 
   test('[3.4.2] an empty list of servers is a developer error', async () => {

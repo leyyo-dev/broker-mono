@@ -578,7 +578,8 @@ export abstract class BrokerBase<
     const given = native as Readonly<Record<string, unknown>> | undefined;
     for (const [key, value] of Object.entries(own)) {
       if (value !== undefined && given?.[key] !== undefined) {
-        log.warn(`${prefix}${key} of .native(...) is overridden by the options`, {
+        log.warn('an option of .native(...) is overridden by the options', {
+          option: `${prefix}${key}`,
           broker: this.name,
           driver: this.tech,
         });

@@ -1,14 +1,6 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import {
-  config,
-  DeveloperError,
-  envSource,
-  logger,
-  registry,
-  Sealed,
-  stereotypes,
-} from '@leyyo/core';
+import { config, DeveloperError, logger, registry, Sealed, stereotypes } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BrokerAuthenticationError,
@@ -68,19 +60,22 @@ describe('[3.3] stereotype', () => {
 
 describe('[3.4] config', () => {
   test('[3.4.1] a named broker reads BROKER_AZURE_<NAME>_*', () => {
-    process.env['BROKER_AZURE_ORDERS_CONNECTION_STRING'] = 'Endpoint=sb://x/';
-    process.env['BROKER_AZURE_ORDERS_SESSIONS'] = 'false';
-    try {
-      const orders = BrokerAzure.create('orders').configure(BROKER_AZURE_CONFIG).attach();
-      config.load({ sources: [envSource()] });
-      testMatch.like(orders.$leyyo.options(), {
-        connectionString: 'Endpoint=sb://x/',
-        sessions: false,
-      });
-    } finally {
-      delete process.env['BROKER_AZURE_ORDERS_CONNECTION_STRING'];
-      delete process.env['BROKER_AZURE_ORDERS_SESSIONS'];
-    }
+    const orders = BrokerAzure.create('orders').configure(BROKER_AZURE_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source(
+          {
+            BROKER_AZURE_ORDERS_CONNECTION_STRING: 'Endpoint=sb://x/',
+            BROKER_AZURE_ORDERS_SESSIONS: 'false',
+          },
+          'env',
+        ),
+      ],
+    });
+    testMatch.like(orders.$leyyo.options(), {
+      connectionString: 'Endpoint=sb://x/',
+      sessions: false,
+    });
   });
 });
 

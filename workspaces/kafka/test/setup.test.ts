@@ -5,7 +5,6 @@ import {
   config,
   ConfigLoadError,
   DeveloperError,
-  envSource,
   logger,
   registry,
   Sealed,
@@ -90,36 +89,35 @@ describe('[3.3] call fields', () => {
 
 describe('[3.4] config', () => {
   test('[3.4.1] the main broker reads BROKER_KAFKA_*, another name its own keys', () => {
-    process.env['BROKER_KAFKA_BROKERS'] = 'a:1;b:2';
-    process.env['BROKER_KAFKA_EVENTS_BROKERS'] = 'c:3';
-    process.env['BROKER_KAFKA_EVENTS_PARTITIONS'] = '1';
-    try {
-      const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
-      const events = BrokerKafka.create('events').configure(BROKER_KAFKA_CONFIG).attach();
-      config.load({ sources: [envSource()] });
-      testMatch.same(main.$leyyo.options().brokers, ['a:1', 'b:2']);
-      testMatch.like(events.$leyyo.options(), { brokers: ['c:3'], partitions: 1 });
-    } finally {
-      delete process.env['BROKER_KAFKA_BROKERS'];
-      delete process.env['BROKER_KAFKA_EVENTS_BROKERS'];
-      delete process.env['BROKER_KAFKA_EVENTS_PARTITIONS'];
-    }
+    const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
+    const events = BrokerKafka.create('events').configure(BROKER_KAFKA_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source(
+          {
+            BROKER_KAFKA_BROKERS: 'a:1;b:2',
+            BROKER_KAFKA_EVENTS_BROKERS: 'c:3',
+            BROKER_KAFKA_EVENTS_PARTITIONS: '1',
+          },
+          'env',
+        ),
+      ],
+    });
+    testMatch.same(main.$leyyo.options().brokers, ['a:1', 'b:2']);
+    testMatch.like(events.$leyyo.options(), { brokers: ['c:3'], partitions: 1 });
   });
 
   test('[3.4.2] the retries of the config are checked when they are read', () => {
-    process.env['BROKER_KAFKA_BROKERS'] = 'a:1';
-    process.env['BROKER_KAFKA_RETRIES'] = '-1';
-    try {
-      const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
-      config.load({ sources: [envSource()] });
-      assert.throws(
-        () => main.$leyyo.options(),
-        testMatch.error({ code: 'leyyo.broker.invalid-options' }),
-      );
-    } finally {
-      delete process.env['BROKER_KAFKA_BROKERS'];
-      delete process.env['BROKER_KAFKA_RETRIES'];
-    }
+    const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source({ BROKER_KAFKA_BROKERS: 'a:1', BROKER_KAFKA_RETRIES: '-1' }, 'env'),
+      ],
+    });
+    assert.throws(
+      () => main.$leyyo.options(),
+      testMatch.error({ code: 'leyyo.broker.invalid-options' }),
+    );
   });
 });
 

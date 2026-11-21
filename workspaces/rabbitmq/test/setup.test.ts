@@ -5,7 +5,6 @@ import {
   config,
   ConfigLoadError,
   DeveloperError,
-  envSource,
   registry,
   Sealed,
   stereotypes,
@@ -64,20 +63,22 @@ describe('[3.2] stereotype', () => {
 
 describe('[3.3] config', () => {
   test('[3.3.1] the main broker reads BROKER_RABBITMQ_*, another name its own keys', () => {
-    process.env['BROKER_RABBITMQ_URL'] = 'amqp://a';
-    process.env['BROKER_RABBITMQ_JOBS_URL'] = 'amqp://b';
-    process.env['BROKER_RABBITMQ_JOBS_CONCURRENCY'] = '4';
-    try {
-      const main = BrokerRabbitmq.create().configure(BROKER_RABBITMQ_CONFIG).attach();
-      const jobs = BrokerRabbitmq.create('jobs').configure(BROKER_RABBITMQ_CONFIG).attach();
-      config.load({ sources: [envSource()] });
-      assert.equal(main.$leyyo.options().url, 'amqp://a');
-      testMatch.like(jobs.$leyyo.options(), { url: 'amqp://b', concurrency: 4 });
-    } finally {
-      delete process.env['BROKER_RABBITMQ_URL'];
-      delete process.env['BROKER_RABBITMQ_JOBS_URL'];
-      delete process.env['BROKER_RABBITMQ_JOBS_CONCURRENCY'];
-    }
+    const main = BrokerRabbitmq.create().configure(BROKER_RABBITMQ_CONFIG).attach();
+    const jobs = BrokerRabbitmq.create('jobs').configure(BROKER_RABBITMQ_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source(
+          {
+            BROKER_RABBITMQ_URL: 'amqp://a',
+            BROKER_RABBITMQ_JOBS_URL: 'amqp://b',
+            BROKER_RABBITMQ_JOBS_CONCURRENCY: '4',
+          },
+          'env',
+        ),
+      ],
+    });
+    assert.equal(main.$leyyo.options().url, 'amqp://a');
+    testMatch.like(jobs.$leyyo.options(), { url: 'amqp://b', concurrency: 4 });
   });
 });
 
