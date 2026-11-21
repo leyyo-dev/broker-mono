@@ -11,10 +11,9 @@ import {
 } from '@leyyo/core';
 import type { BrokerHook } from './hooks.ts';
 import { BROKER_DEFAULT_NAME, type BrokerBase, type BrokerSettings } from './base.ts';
-import { brokers, type BrokerPoolImpl } from './pool.ts';
+import { brokers } from './pool.ts';
 
 // The pool with the methods the package uses itself.
-const brokerPool = brokers as BrokerPoolImpl;
 
 /** Creates a broker from where its settings come from, its name and `.native(...)`. */
 export type BrokerFactory<D extends BrokerBase, O extends object, C extends object, L> = (
@@ -72,7 +71,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       owner: '@leyyo/broker',
       skipCreator: true,
     });
-    brokerPool.track(this);
+    brokers.$leyyo.track(this);
   }
 
   /**
@@ -145,7 +144,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
     this._assertOpen();
     attachGuard.check({ kind: 'broker', name: this._name, owner: '@leyyo/broker' });
     const broker = this._build();
-    brokerPool.add(this, broker);
+    brokers.$leyyo.add(this, broker);
     return broker;
   }
 
@@ -158,7 +157,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
       build: () => {
         this._assertOpen();
         const broker = this._build();
-        brokerPool.untrack(this);
+        brokers.$leyyo.untrack(this);
         return broker;
       },
     };

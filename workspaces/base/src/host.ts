@@ -11,11 +11,10 @@ import {
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
-import { brokers, type BrokerPoolImpl } from './pool.ts';
+import { brokers } from './pool.ts';
 import { producers } from './producer.ts';
 
 // The pool with the methods the package uses itself.
-const brokerPool = brokers as BrokerPoolImpl;
 
 /**
  * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
@@ -36,9 +35,9 @@ export class BrokerHost {
    */
   @OnBootstrap()
   async connect(): Promise<void> {
-    brokerPool.verify();
+    brokers.$leyyo.verify();
     await Promise.all(
-      brokerPool.list().map((b) =>
+      brokers.list().map((b) =>
         connections.open({
           area: 'broker',
           name: b.name,
@@ -62,7 +61,7 @@ export class BrokerHost {
     await listeners.stop();
     // One failed close never stops the others, and it is logged, never swallowed.
     await Promise.all(
-      brokerPool
+      brokers
         .list()
         .map((c) => closing.quietly(() => c.close(), { area: 'broker', connection: c.name })),
     );
@@ -70,7 +69,7 @@ export class BrokerHost {
 
   /** A non-critical health check per broker, once per process. */
   private _registerChecks(): void {
-    for (const connection of brokerPool.list()) {
+    for (const connection of brokers.list()) {
       const name = `broker-${connection.name}`;
       if (!healthChecks.has(name)) {
         healthChecks.register({

@@ -46,10 +46,63 @@ export interface BrokerPool {
   hook(hookOrTransport: BrokerHook | HookTransport, options?: HookAddOptions): void;
   /** Only for tests: forgets every broker, setup and hook without closing them. */
   $testReset(): void;
+  /**
+   * Members only leyyo packages use.
+   * @internal
+   */
+  readonly $leyyo: BrokerPoolLeyyo;
+}
+
+/**
+ * The members of `BrokerPool` only leyyo packages use: its `$leyyo` view.
+ * @internal
+ */
+interface BrokerPoolLeyyo {
+  /** Remembers a setup until it is attached. */
+  track(setup: object): void;
+
+  /** Forgets a setup that was built outside the pool (`BrokerSetup.$leyyo.build()`). */
+  untrack(setup: object): void;
+
+  /**
+   * Adds an attached broker.
+   * @throws {DeveloperError} `leyyo.broker.duplicate-name`.
+   */
+  add(setup: object, broker: BrokerBase): void;
+
+  /**
+   * Attaches every setup left without `.attach()`, in the order they were created; the host calls
+   * it before it opens the connections.
+   */
+  verify(): void;
 }
 
 /** The pool with the methods the package uses itself; not exported from the package. */
-export class BrokerPoolImpl implements BrokerPool {
+class BrokerPoolImpl implements BrokerPool {
+  private _view: BrokerPoolLeyyo | undefined;
+
+  /**
+   * Members only leyyo packages use.
+   * @internal
+   */
+  get $leyyo(): BrokerPoolLeyyo {
+    this._view ??= {
+      track: (setup) => {
+        this._track(setup);
+      },
+      untrack: (setup) => {
+        this._untrack(setup);
+      },
+      add: (setup, broker) => {
+        this._add(setup, broker);
+      },
+      verify: () => {
+        this._verify();
+      },
+    };
+    return this._view;
+  }
+
   private readonly _brokers = new Map<string, BrokerBase>();
   private readonly _pending = new Set<object>();
 
@@ -85,12 +138,12 @@ export class BrokerPoolImpl implements BrokerPool {
   }
 
   /** Remembers a setup until it is attached. */
-  track(setup: object): void {
+  private _track(setup: object): void {
     this._pending.add(setup);
   }
 
   /** Forgets a setup that was built outside the pool (`BrokerSetup.$leyyo.build()`). */
-  untrack(setup: object): void {
+  private _untrack(setup: object): void {
     this._pending.delete(setup);
   }
 
@@ -98,7 +151,7 @@ export class BrokerPoolImpl implements BrokerPool {
    * Adds an attached broker.
    * @throws {DeveloperError} `leyyo.broker.duplicate-name`.
    */
-  add(setup: object, broker: BrokerBase): void {
+  private _add(setup: object, broker: BrokerBase): void {
     this._pending.delete(setup);
     if (this._brokers.has(broker.name)) {
       throw new DeveloperError(
@@ -119,7 +172,7 @@ export class BrokerPoolImpl implements BrokerPool {
    * Attaches every setup left without `.attach()`, in the order they were created; the host calls
    * it before it opens the connections.
    */
-  verify(): void {
+  private _verify(): void {
     for (const setup of [...this._pending]) {
       (setup as { attach(): unknown }).attach();
     }
