@@ -30,6 +30,7 @@ import type { BrokerAuthenticationError } from './errors/broker-authentication.e
 import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
+import { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
@@ -1641,7 +1642,8 @@ export abstract class BrokerBase<
 
   /**
    * Runs the handler with retries, then sends the message to the dead letters; answers how it
-   * ended. A message whose `data-version` is not a positive integer is dropped. When the consumer
+   * ended. A message whose `data-version` is not a positive integer goes to the dead letters
+   * without a try (`BrokerDataVersionInvalidError`), like one whose data is not JSON. When the consumer
    * stops (`signal`) between two tries, it fails: not handled, it comes again.
    */
   private async _consume<D>(
@@ -1655,34 +1657,33 @@ export abstract class BrokerBase<
     const { retries } = retry;
     const version = wire.headers['data-version'];
     const dataVersion = version === undefined ? 1 : Number(version);
-    if (
-      version !== undefined &&
-      (!/^[1-9][0-9]*$/.test(version) || !Number.isSafeInteger(dataVersion))
-    ) {
-      log.warn('a message with an invalid data-version is dropped', {
-        broker: this.name,
-        driver: this.tech,
-        topic,
-        dataVersion: version.slice(0, 32),
-      });
-      return 'dropped';
-    }
+    const isVersionValid =
+      version === undefined || (/^[1-9][0-9]*$/.test(version) && Number.isSafeInteger(dataVersion));
     const correlationId = correlation.fromEvent(wire.headers);
     // The broker's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
     const trusted = this.resolved().isBaggageTrusted;
     let lastError: unknown;
     let attempts = 0;
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
-    try {
-      message = {
+    if (isVersionValid) {
+      try {
+        message = {
+          topic,
+          key: wire.key,
+          data: JSON.parse(wire.value) as D,
+          dataVersion,
+          headers: wire.headers,
+        };
+      } catch (e) {
+        lastError = e;
+      }
+    } else {
+      // No version a handler knows: trying it does not help, and dropping it would lose it.
+      lastError = new BrokerDataVersionInvalidError({
+        broker: this.name,
         topic,
-        key: wire.key,
-        data: JSON.parse(wire.value) as D,
-        dataVersion,
-        headers: wire.headers,
-      };
-    } catch (e) {
-      lastError = e;
+        dataVersion: version.slice(0, 32),
+      });
     }
     // A timed-out try that did not end within its grace: it still runs.
     let overrun: Promise<void> | undefined;

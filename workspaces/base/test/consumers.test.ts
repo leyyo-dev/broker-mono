@@ -287,7 +287,7 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.close();
   });
 
-  test('[14.2.4] a message with an invalid data-version is dropped; a missing one is 1', async () => {
+  test('[14.2.4] a message with an invalid data-version goes to the dead letters untried; a missing one is 1', async () => {
     const broker = GatedMemory.createGated('versions').configure({ retries: 0 }).attach();
     await broker.connect();
     const got: BrokerMessage[] = [];
@@ -315,7 +315,15 @@ describe('[14.2] handler timeout, limits and data versions', () => {
         ['none', 1],
       ],
     );
-    testMatch.same(broker.native.get('orders.order-versioned.dlq'), []);
+    const dead = broker.native.get('orders.order-versioned.dlq') ?? [];
+    testMatch.same(
+      dead.map((d) => [
+        d.headers['data-version'],
+        d.headers['dlq-error'],
+        d.headers['dlq-attempts'],
+      ]),
+      ['NaN', '0', '-1', '1.5', ''].map((v) => [v, 'BrokerDataVersionInvalidError', '0']),
+    );
     await assert.rejects(
       broker.publish('orders.order-versioned', { data: 1, dataVersion: 0 }),
       DeveloperError,

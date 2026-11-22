@@ -253,8 +253,9 @@ A host probes a broker known to be down with `ping` while its client is connecte
 | `broker_messages_consumed_total`  | `connection`, `topic`, `result` |
 | `broker_message_duration_seconds` | `connection`, `topic`           |
 
-`result` is `ok` (first try), `retried`, `dead-letter`, or `dropped` (a dead letter that failed, or
-a message with an invalid `data-version`).
+`result` is `ok` (first try), `retried`, `dead-letter` (also a message with an invalid
+`data-version`, sent there untried as `BrokerDataVersionInvalidError`), or `dropped` (a dead letter
+that failed).
 The duration covers the retries. Without a metrics package plugged into the core (the application
 imports no `@leyyo/app-infra`) nothing is measured.
 

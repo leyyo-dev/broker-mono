@@ -133,8 +133,8 @@ await main.publish('orders.order-created', { key: order.id, data: order, dataVer
 - Logs of the publisher and the consumer join on one correlation id with no code in handlers.
 - Topics stay `<domain>.<event-name>` without a version; consumers branch on `dataVersion` and may
   support two versions at once during a change.
-- A message with an invalid `data-version` is dropped with a warning instead of crashing a
-  handler.
+- A message with an invalid `data-version` goes to the dead letters untried
+  (`BrokerDataVersionInvalidError`) instead of crashing a handler or being lost.
 - Baggage from an untrusted publisher cannot set fields of the consumer's context.
 
 ## Broadcast groups, one per pod
