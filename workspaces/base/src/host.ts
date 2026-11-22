@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  containerOf,
   healthChecks,
   Injectable,
   OnBootstrap,
@@ -48,9 +49,11 @@ export class BrokerHost {
       ),
     );
     this._registerChecks();
-    producers.declare();
+    // The handlers of the application this host runs in, not every class of the process.
+    const container = containerOf(this);
+    producers.declare(container);
     if (!tasks.isTask) {
-      await listeners.mount();
+      await listeners.mount({ container });
     }
   }
 

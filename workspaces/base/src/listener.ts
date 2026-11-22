@@ -3,6 +3,7 @@ import {
   CALL_REQUEST,
   compileHandler,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -127,7 +128,10 @@ export const OnEvent = onEventDef.factory((topic: MessagingTarget, ...more: Mess
 
 /** Options of `listeners.mount`. */
 export interface ListenerMountOptions extends CompileOptions {
-  /** The listener classes; every `@Listener` class by default. */
+  /**
+   * The listener classes; by default every `@Listener` class of `container` (the global one by
+   * default), so an application with its own `classes` mounts only its own listeners.
+   */
   readonly listeners?: readonly AnyClass[];
 }
 
@@ -160,9 +164,13 @@ class ListenerPoolImpl implements ListenerPool {
   private readonly _waiting: WaitingListener[] = [];
 
   async mount(options: ListenerMountOptions = {}): Promise<void> {
-    const { listeners = registry.classesBy(listenerDef), ...compile } = options;
+    const {
+      container = globalContainer,
+      listeners = container.classesBy(listenerDef),
+      ...compile
+    } = options;
     for (const cls of listeners) {
-      const entry = this._prepare(cls, compile);
+      const entry = this._prepare(cls, { ...compile, container });
       // The class listens on the broker (`usedBy` of /infra/ready).
       const connection = connections.find('broker', entry.broker);
       connection?.use(cls.name);

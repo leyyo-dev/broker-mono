@@ -1,6 +1,7 @@
 import {
   builtin,
   connections,
+  container as globalContainer,
   defineEndpoint,
   defineHost,
   DeveloperError,
@@ -8,6 +9,7 @@ import {
   registry,
   stereotypes,
   type AnyClass,
+  type Container,
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
@@ -119,15 +121,18 @@ export const Publish = publishDef.factory(
 export interface ProducerPool {
   /**
    * Declares the topic of every `@Publish` method to its broker, so the central application
-   * learns of the producers at start. `BrokerHost` calls it at bootstrap, after the brokers open.
+   * learns of the producers at start. Only the `@Producer` classes of `container` (the global one
+   * by default) are declared, so an application with its own `classes` declares only its own.
+   * `BrokerHost` calls it at bootstrap, after the brokers open, with the container of the
+   * application.
    * @throws {DeveloperError} `leyyo.broker.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(): void;
+  declare(container?: Container): void;
 }
 
 class ProducerPoolImpl implements ProducerPool {
-  declare(): void {
-    for (const cls of registry.classesBy(producerDef)) {
+  declare(container: Container = globalContainer): void {
+    for (const cls of container.classesBy(producerDef)) {
       const [host] = registry.decoratorsOf(cls, { def: producerDef });
       const broker = brokers.get((host?.options as ProducerOptions | undefined)?.broker);
       // The class publishes to the broker (`usedBy` of /infra/ready).
