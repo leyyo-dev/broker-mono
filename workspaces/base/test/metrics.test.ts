@@ -12,8 +12,8 @@ afterEach(async () => {
   await testResets.$testRun();
 });
 
-describe('[9.1] metrics', () => {
-  test('[9.1.1] published and consumed messages are counted by how their handling ended', async () => {
+describe('metrics', () => {
+  test('[broker-t168] published and consumed messages are counted by how their handling ended', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const broker = BrokerMemory.create('main').configure({}).attach();

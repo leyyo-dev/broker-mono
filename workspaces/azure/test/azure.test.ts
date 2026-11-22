@@ -11,7 +11,7 @@ const connectionString = env['connectionString'];
 const adminConnectionString = env['adminConnectionString'] ?? connectionString ?? '';
 
 describe.skipIf(connectionString === undefined)(
-  '[2] azure',
+  'azure',
   () => {
     brokerSuite(
       2,

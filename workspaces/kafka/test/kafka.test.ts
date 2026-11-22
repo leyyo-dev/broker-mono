@@ -9,7 +9,7 @@ import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 const brokers = testTool.envOf('BROKER_KAFKA')['brokers'];
 
 describe.skipIf(brokers === undefined)(
-  '[2] kafka',
+  'kafka',
   () => {
     brokerSuite(
       2,
@@ -39,8 +39,8 @@ describe.skipIf(brokers === undefined)(
       60_000,
     );
 
-    describe('[2.4] kafka call fields', () => {
-      test('[2.4.1] a received message has its partition and offset in the context', async () => {
+    describe('kafka call fields', () => {
+      test('[broker-t203] a received message has its partition and offset in the context', async () => {
         const prefix = `f${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerKafka.create(prefix)
@@ -79,8 +79,8 @@ describe.skipIf(brokers === undefined)(
       }, 90_000);
     });
 
-    describe('[2.5] endpoints', () => {
-      test('[2.5.1] the partitions of the instance go up after the rebalance', async () => {
+    describe('endpoints', () => {
+      test('[broker-t204] the partitions of the instance go up after the rebalance', async () => {
         const prefix = `a${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const assigned: unknown[] = [];

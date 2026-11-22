@@ -25,7 +25,7 @@ import {
 } from '@leyyo/broker-rabbitmq';
 import { Connection, ConsumerStatus, type Consumer } from 'rabbitmq-client';
 
-// The tests of [3.4] that need a server run when BROKER_RABBITMQ_URL is set.
+// The tests of `errors of the client` that need a server run when BROKER_RABBITMQ_URL is set.
 const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 
 afterEach(() => {
@@ -34,35 +34,35 @@ afterEach(() => {
   config.$testReset();
 });
 
-describe('[3.1] setup without a server', () => {
-  test('[3.1.1] the connection does not exist before connecting', () => {
+describe('setup without a server', () => {
+  test('[broker-t246] the connection does not exist before connecting', () => {
     const broker = BrokerRabbitmq.create('early').configure({ url: 'amqp://localhost:1' }).attach();
     assert.equal(broker.isConnected, false);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] connecting without the address of the config fails on the config', async () => {
+  test('[broker-t247] connecting without the address of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const broker = BrokerRabbitmq.create('none').configure(BROKER_RABBITMQ_CONFIG).attach();
     await assert.rejects(broker.connect(), ConfigLoadError);
   });
 
-  test('[3.1.3] each setup method is called once', () => {
+  test('[broker-t248] each setup method is called once', () => {
     const setup = BrokerRabbitmq.create('twice').configure({ url: 'amqp://localhost' });
     assert.throws(() => setup.configure({ url: 'amqp://other' }), DeveloperError);
   });
 });
 
-describe('[3.2] stereotype', () => {
-  test('[3.2.1] an attached RabbitMQ broker is a `broker:rabbitmq`', () => {
+describe('stereotype', () => {
+  test('[broker-t249] an attached RabbitMQ broker is a `broker:rabbitmq`', () => {
     const broker = BrokerRabbitmq.create('typed').configure({ url: 'amqp://localhost' }).attach();
     assert.equal(stereotypes.of(broker)?.kind, 'broker');
     assert.equal(stereotypes.of(broker)?.sub, 'rabbitmq');
   });
 });
 
-describe('[3.3] config', () => {
-  test('[3.3.1] the main broker reads BROKER_RABBITMQ_*, another name its own keys', () => {
+describe('config', () => {
+  test('[broker-t250] the main broker reads BROKER_RABBITMQ_*, another name its own keys', () => {
     const main = BrokerRabbitmq.create().configure(BROKER_RABBITMQ_CONFIG).attach();
     const jobs = BrokerRabbitmq.create('jobs').configure(BROKER_RABBITMQ_CONFIG).attach();
     config.load({
@@ -82,8 +82,8 @@ describe('[3.3] config', () => {
   });
 });
 
-describe('[3.4] errors of the client', () => {
-  test('[3.4.1] an error event of the connection is logged, never thrown', async () => {
+describe('errors of the client', () => {
+  test('[broker-t251] an error event of the connection is logged, never thrown', async () => {
     // Taken as connected, so no server is needed; the client keeps trying in the background.
     vi.spyOn(Connection.prototype, 'onConnect').mockResolvedValue(undefined);
     const broker = BrokerRabbitmq.create('refused')
@@ -99,7 +99,7 @@ describe('[3.4] errors of the client', () => {
   });
 
   test.skipIf(url === undefined)(
-    '[3.4.2] errors of the consumer and the connection after start are logged, never thrown',
+    '[broker-t252] errors of the consumer and the connection after start are logged, never thrown',
     async () => {
       // Calls through; its results are the consumers the broker made.
       const create = vi.spyOn(Connection.prototype, 'createConsumer');
@@ -129,8 +129,8 @@ describe('[3.4] errors of the client', () => {
   );
 });
 
-describe('[3.5] opening', () => {
-  test('[3.5.1] a server that cannot be reached fails the open within the connect timeout', async () => {
+describe('opening', () => {
+  test('[broker-t253] a server that cannot be reached fails the open within the connect timeout', async () => {
     const broker = BrokerRabbitmq.create('unreachable')
       .configure({ url: 'amqp://127.0.0.1:1' })
       .native({ connectionTimeout: 300 })
@@ -142,8 +142,8 @@ describe('[3.5] opening', () => {
   }, 10_000);
 });
 
-describe('[3.6] sealed fields', () => {
-  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t254] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerRabbitmqConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -152,7 +152,7 @@ describe('[3.6] sealed fields', () => {
   });
 });
 
-describe('[3.7] delivery limit', () => {
+describe('delivery limit', () => {
   /** A broker whose publisher is a fake that records what it sends. */
   function fakePublisher(options: Record<string, unknown> = {}): {
     readonly broker: BrokerRabbitmq;
@@ -203,7 +203,7 @@ describe('[3.7] delivery limit', () => {
 
   const failing = (): Promise<void> => Promise.reject(new Error('still running'));
 
-  test('[3.7.1] a message not handled before its last delivery is given back to the queue', async () => {
+  test('[broker-t255] a message not handled before its last delivery is given back to the queue', async () => {
     const { broker, sent } = fakePublisher();
     await assert.rejects(handle(broker, 'orders.order-placed', undefined, failing), {
       message: /still running/,
@@ -214,7 +214,7 @@ describe('[3.7] delivery limit', () => {
     testMatch.same(sent, []);
   });
 
-  test('[3.7.2] on its last delivery it goes to the dead letters of its topic, without credentials', async () => {
+  test('[broker-t256] on its last delivery it goes to the dead letters of its topic, without credentials', async () => {
     const { broker, sent } = fakePublisher();
     assert.equal(await handle(broker, 'orders.order-placed', 19, failing), ConsumerStatus.ACK);
     assert.equal(sent.length, 1);
@@ -228,7 +228,7 @@ describe('[3.7] delivery limit', () => {
     assert.ok(!JSON.stringify(sent[0].envelope).includes('x-delivery-count'));
   });
 
-  test('[3.7.3] a dead letter on its last delivery goes back to its queue as a new message', async () => {
+  test('[broker-t257] a dead letter on its last delivery goes back to its queue as a new message', async () => {
     const { broker, sent } = fakePublisher({ deliveryLimit: 5 });
     assert.equal(await handle(broker, 'orders.order-placed.dlq', 4, failing), ConsumerStatus.ACK);
     assert.equal(sent.length, 1);
@@ -236,7 +236,7 @@ describe('[3.7] delivery limit', () => {
     assert.ok(!('x-delivery-count' in (sent[0]?.envelope['headers'] as object)));
   });
 
-  test('[3.7.4] a deliveryLimit out of its range is a developer error', () => {
+  test('[broker-t258] a deliveryLimit out of its range is a developer error', () => {
     const { broker } = fakePublisher({ deliveryLimit: 0 });
     (broker as unknown as { _connected: unknown })._connected = { client: {} };
     assert.throws(
@@ -250,8 +250,8 @@ describe('[3.7] delivery limit', () => {
   });
 });
 
-describe('[3.8] failures of the server', () => {
-  test('[3.8.1] a timeout, a refused publish and a message too large fail the call only', () => {
+describe('failures of the server', () => {
+  test('[broker-t259] a timeout, a refused publish and a message too large fail the call only', () => {
     const broker = BrokerRabbitmq.create('limits')
       .configure({ url: 'amqp://localhost:1' })
       .attach();
@@ -279,8 +279,8 @@ describe('[3.8] failures of the server', () => {
   });
 });
 
-describe('[3.9] the health check and refused grants', () => {
-  test('[3.9.1] the health check declares amq.fanout passively; ACCESS_REFUSED and NOT_ALLOWED are BrokerAuthenticationError', async () => {
+describe('the health check and refused grants', () => {
+  test('[broker-t260] the health check declares amq.fanout passively; ACCESS_REFUSED and NOT_ALLOWED are BrokerAuthenticationError', async () => {
     const broker = BrokerRabbitmq.create('pinged')
       .configure({ url: 'amqp://localhost:1' })
       .attach();
@@ -313,8 +313,8 @@ describe('[3.9] the health check and refused grants', () => {
   });
 });
 
-describe('[3.10] a consumer the server never makes ready', () => {
-  test('[3.10.1] past the call limit it is closed, never left trying in the background', async () => {
+describe('a consumer the server never makes ready', () => {
+  test('[broker-t261] past the call limit it is closed, never left trying in the background', async () => {
     const broker = BrokerRabbitmq.create('never-ready')
       .configure({ url: 'amqp://127.0.0.1:1' })
       .attach();
@@ -353,8 +353,8 @@ describe('[3.10] a consumer the server never makes ready', () => {
   });
 });
 
-describe('[3.11] the channel of running messages', () => {
-  test('[3.11.1] a channel that closes under a running message loses its lease: the handler is told, nothing is dead-lettered', async () => {
+describe('the channel of running messages', () => {
+  test('[broker-t262] a channel that closes under a running message loses its lease: the handler is told, nothing is dead-lettered', async () => {
     const broker = BrokerRabbitmq.create('channel-lost')
       .configure({ url: 'amqp://127.0.0.1:1', deliveryLimit: 1 })
       .attach();

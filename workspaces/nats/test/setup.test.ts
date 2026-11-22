@@ -28,8 +28,8 @@ afterEach(() => {
   config.$testReset();
 });
 
-describe('[3.1] setup without a server', () => {
-  test('[3.1.1] the connection does not exist before connecting', () => {
+describe('setup without a server', () => {
+  test('[broker-t224] the connection does not exist before connecting', () => {
     const broker = BrokerNats.create('early')
       .configure({ servers: ['localhost:1'] })
       .attach();
@@ -37,17 +37,17 @@ describe('[3.1] setup without a server', () => {
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] connecting without the servers of the config fails on the config', async () => {
+  test('[broker-t225] connecting without the servers of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const broker = BrokerNats.create('none').configure(BROKER_NATS_CONFIG).attach();
     await assert.rejects(broker.connect(), ConfigLoadError);
   });
 
-  test('[3.1.3] a stream is named after its topic, without dots', () => {
+  test('[broker-t226] a stream is named after its topic, without dots', () => {
     assert.equal(BrokerNats.streamOf('orders.order-created.dlq'), 'orders_order-created_dlq');
   });
 
-  test('[3.1.4] the connection pings every 20 s and drops after 2 unanswered pings; .native(...) wins', () => {
+  test('[broker-t227] the connection pings every 20 s and drops after 2 unanswered pings; .native(...) wins', () => {
     const optionsOf = (broker: BrokerNats): Record<string, unknown> =>
       (broker as unknown as { _connectOptions(): Record<string, unknown> })._connectOptions();
     const plain = BrokerNats.create('pinging')
@@ -67,8 +67,8 @@ describe('[3.1] setup without a server', () => {
   });
 });
 
-describe('[3.2] stereotype', () => {
-  test('[3.2.1] an attached NATS broker is a `broker:nats`', () => {
+describe('stereotype', () => {
+  test('[broker-t228] an attached NATS broker is a `broker:nats`', () => {
     const broker = BrokerNats.create('typed')
       .configure({ servers: ['localhost:1'] })
       .attach();
@@ -77,8 +77,8 @@ describe('[3.2] stereotype', () => {
   });
 });
 
-describe('[3.3] call fields', () => {
-  test('[3.3.1] natsCall holds the stream and the sequence of an event', async () => {
+describe('call fields', () => {
+  test('[broker-t229] natsCall holds the stream and the sequence of an event', async () => {
     await asl.$test({ kind: 'event' }, () => {
       natsCall.setAll({ stream: 'orders_order-created', sequence: 7 });
       testMatch.same([natsCall.stream, natsCall.sequence], ['orders_order-created', 7]);
@@ -86,7 +86,7 @@ describe('[3.3] call fields', () => {
     });
   });
 
-  test('[3.3.2] natsCall is only for event contexts', async () => {
+  test('[broker-t230] natsCall is only for event contexts', async () => {
     await asl.$test({ kind: 'http' }, () => {
       assert.throws(() => {
         natsCall.setAll({ stream: 's', sequence: 1 });
@@ -96,8 +96,8 @@ describe('[3.3] call fields', () => {
   });
 });
 
-describe('[3.4] config', () => {
-  test('[3.4.1] the main broker reads BROKER_NATS_*, another name its own keys', () => {
+describe('config', () => {
+  test('[broker-t231] the main broker reads BROKER_NATS_*, another name its own keys', () => {
     const main = BrokerNats.create().configure(BROKER_NATS_CONFIG).attach();
     const events = BrokerNats.create('events').configure(BROKER_NATS_CONFIG).attach();
     config.load({
@@ -116,7 +116,7 @@ describe('[3.4] config', () => {
     testMatch.like(events.$leyyo.options(), { servers: ['c:3'], ackWaitMs: 5000 });
   });
 
-  test('[3.4.2] an empty list of servers is a developer error', async () => {
+  test('[broker-t232] an empty list of servers is a developer error', async () => {
     const broker = BrokerNats.create('empty').configure({ servers: [] }).attach();
     await assert.rejects(
       broker.connect(),
@@ -127,8 +127,8 @@ describe('[3.4] config', () => {
   });
 });
 
-describe('[3.5] sealed fields', () => {
-  test('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t233] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerNatsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -137,8 +137,8 @@ describe('[3.5] sealed fields', () => {
   });
 });
 
-describe('[3.6] progress signals', () => {
-  test('[3.6.1] a progress signal on a closed connection stops the signals instead of escaping the timer', async () => {
+describe('progress signals', () => {
+  test('[broker-t234] a progress signal on a closed connection stops the signals instead of escaping the timer', async () => {
     vi.useFakeTimers();
     try {
       const broker = BrokerNats.create('closing')
@@ -182,7 +182,7 @@ describe('[3.6] progress signals', () => {
     }
   });
 
-  test('[3.6.2] a progress signal that cannot go loses the lease: the handler is told (fencing)', async () => {
+  test('[broker-t235] a progress signal that cannot go loses the lease: the handler is told (fencing)', async () => {
     vi.useFakeTimers();
     try {
       const broker = BrokerNats.create('fenced')
@@ -238,7 +238,7 @@ describe('[3.6] progress signals', () => {
   });
 });
 
-describe('[3.7] stream limits', () => {
+describe('stream limits', () => {
   /** A broker whose JetStream manager is a fake that records the streams added and updated. */
   function fakeStreams(options: Record<string, unknown> = {}): {
     readonly broker: BrokerNats;
@@ -282,7 +282,7 @@ describe('[3.7] stream limits', () => {
 
   const DAY_NS = 24 * 3600 * 1e9;
 
-  test('[3.7.1] the streams of the application keep 7 days, their dead letters 14, by default', async () => {
+  test('[broker-t236] the streams of the application keep 7 days, their dead letters 14, by default', async () => {
     const { broker, added, updated } = fakeStreams();
     await create(broker, ['orders.order-placed', 'orders.order-placed.dlq']);
     testMatch.same(
@@ -295,7 +295,7 @@ describe('[3.7] stream limits', () => {
     testMatch.same(updated, []);
   });
 
-  test('[3.7.2] streamMaxAgeMs, dlqMaxAgeMs and streamMaxBytes are set, also on a stream made before', async () => {
+  test('[broker-t237] streamMaxAgeMs, dlqMaxAgeMs and streamMaxBytes are set, also on a stream made before', async () => {
     const { broker, updated, existing } = fakeStreams({
       streamMaxAgeMs: 3600_000,
       dlqMaxAgeMs: 2 * 3600_000,
@@ -310,7 +310,7 @@ describe('[3.7] stream limits', () => {
     ]);
   });
 
-  test('[3.7.3] stream limits out of their range are developer errors', async () => {
+  test('[broker-t238] stream limits out of their range are developer errors', async () => {
     for (const options of [{ streamMaxAgeMs: 0 }, { dlqMaxAgeMs: 1.5 }, { streamMaxBytes: 1024 }]) {
       const { broker } = fakeStreams(options);
       await assert.rejects(
@@ -323,7 +323,7 @@ describe('[3.7] stream limits', () => {
   });
 });
 
-describe('[3.8] consumers', () => {
+describe('consumers', () => {
   /** A broker with no server, for the protected and private parts of a consumer. */
   function offline(name: string, options: Record<string, unknown> = {}): BrokerNats {
     return BrokerNats.create(name)
@@ -331,7 +331,7 @@ describe('[3.8] consumers', () => {
       .attach();
   }
 
-  test('[3.8.1] a consumer whose stream of one topic cannot start stops the loops it started for the others', async () => {
+  test('[broker-t239] a consumer whose stream of one topic cannot start stops the loops it started for the others', async () => {
     const broker = offline('several');
     const stopped: string[] = [];
     const inner = broker as unknown as {
@@ -357,7 +357,7 @@ describe('[3.8] consumers', () => {
     testMatch.same(stopped.sort(), ['orders.order-placed', 'orders.order-sent']);
   });
 
-  test('[3.8.2] messages are pulled one at a time and handled up to concurrency at once; one waiting for a slot sends progress signals', async () => {
+  test('[broker-t240] messages are pulled one at a time and handled up to concurrency at once; one waiting for a slot sends progress signals', async () => {
     vi.useFakeTimers();
     const broker = offline('parallel', { concurrency: 2, ackWaitMs: 2000 });
     const pulls: unknown[] = [];
@@ -463,7 +463,7 @@ describe('[3.8] consumers', () => {
     }
   });
 
-  test('[3.8.3] a timeout, a message too large or a full stream fails the call only, not the connection', () => {
+  test('[broker-t241] a timeout, a message too large or a full stream fails the call only, not the connection', () => {
     const broker = offline('limits');
     const map = (e: unknown): unknown =>
       (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
@@ -488,8 +488,8 @@ describe('[3.8] consumers', () => {
   });
 });
 
-describe('[3.9] the health check and refused grants', () => {
-  test('[3.9.1] the health check sends a PING and waits for the PONG; refused credentials or subjects are BrokerAuthenticationError', async () => {
+describe('the health check and refused grants', () => {
+  test('[broker-t242] the health check sends a PING and waits for the PONG; refused credentials or subjects are BrokerAuthenticationError', async () => {
     const broker = BrokerNats.create('pinged')
       .configure({ servers: ['localhost:1'] })
       .attach();
@@ -520,8 +520,8 @@ describe('[3.9] the health check and refused grants', () => {
   });
 });
 
-describe('[3.10] a consumer whose loop ends', () => {
-  test('[3.10.1] a restart that fails is logged, never an unhandled rejection, and the stop ends', async () => {
+describe('a consumer whose loop ends', () => {
+  test('[broker-t243] a restart that fails is logged, never an unhandled rejection, and the stop ends', async () => {
     const broker = BrokerNats.create('restarting')
       .configure({ servers: ['localhost:1'] })
       .attach();
@@ -561,7 +561,7 @@ describe('[3.10] a consumer whose loop ends', () => {
     }
   });
 
-  test('[3.10.2] a consumer removed on the server ends the loop, which starts again and creates the consumer again', async () => {
+  test('[broker-t244] a consumer removed on the server ends the loop, which starts again and creates the consumer again', async () => {
     vi.useFakeTimers();
     const broker = BrokerNats.create('removed')
       .configure({ servers: ['localhost:1'] })

@@ -36,21 +36,21 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[3.1] setup without AWS', () => {
-  test('[3.1.1] the clients do not exist before connecting', () => {
+describe('setup without AWS', () => {
+  test('[broker-t31] the clients do not exist before connecting', () => {
     const broker = BrokerAws.create('early').configure({}).attach();
     assert.equal(broker.isConnected, false);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] each setup method is called once', () => {
+  test('[broker-t32] each setup method is called once', () => {
     const setup = BrokerAws.create('twice').configure({ region: 'eu-central-1' });
     assert.throws(() => setup.configure({ region: 'us-east-1' }), DeveloperError);
   });
 });
 
-describe('[3.2] names', () => {
-  test('[3.2.1] topic and queue names use _ for the dots and end with .fifo by default', () => {
+describe('names', () => {
+  test('[broker-t33] topic and queue names use _ for the dots and end with .fifo by default', () => {
     assert.equal(
       BrokerAws.topicNameOf('orders.order-created.dlq'),
       'orders_order-created_dlq.fifo',
@@ -59,7 +59,7 @@ describe('[3.2] names', () => {
     assert.equal(BrokerAws.topicOf('orders_order-created_dlq.fifo'), 'orders.order-created.dlq');
   });
 
-  test('[3.2.2] a long queue name ends with a hash and stays within 80', () => {
+  test('[broker-t34] a long queue name ends with a hash and stays within 80', () => {
     const group = `orders-service.billing.${'pod-'.repeat(20)}x`;
     const name = BrokerAws.queueNameOf(group);
     assert.equal(name.length, 80);
@@ -68,16 +68,16 @@ describe('[3.2] names', () => {
   });
 });
 
-describe('[3.3] stereotype', () => {
-  test('[3.3.1] an attached AWS broker is a `broker:aws-sns`', () => {
+describe('stereotype', () => {
+  test('[broker-t35] an attached AWS broker is a `broker:aws-sns`', () => {
     const broker = BrokerAws.create('typed').configure({}).attach();
     assert.equal(stereotypes.of(broker)?.kind, 'broker');
     assert.equal(stereotypes.of(broker)?.sub, 'aws-sns');
   });
 });
 
-describe('[3.4] config', () => {
-  test('[3.4.1] BROKER_AWS_* wins over the SDK variables, which are aliases', () => {
+describe('config', () => {
+  test('[broker-t36] BROKER_AWS_* wins over the SDK variables, which are aliases', () => {
     // The key itself would win over its alias.
     vi.stubEnv('BROKER_AWS_ENDPOINT', undefined);
     vi.stubEnv('AWS_REGION', 'eu-west-1');
@@ -93,7 +93,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.2] the credential fields of @leyyo/cloud-aws are read under BROKER_AWS_*', () => {
+  test('[broker-t37] the credential fields of @leyyo/cloud-aws are read under BROKER_AWS_*', () => {
     vi.stubEnv('BROKER_AWS_PROFILE', 'dev');
     vi.stubEnv('BROKER_AWS_WEB_IDENTITY_TOKEN_FILE', '/var/run/token');
     vi.stubEnv('BROKER_AWS_ROLE_ARN', 'arn:aws:iam::1:role/events');
@@ -106,7 +106,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.3] credential options that do not fit together fail at connect, before AWS', async () => {
+  test('[broker-t38] credential options that do not fit together fail at connect, before AWS', async () => {
     const broker = BrokerAws.create('misfit')
       .configure({ region: 'eu-central-1', secretAccessKey: 'secret' })
       .attach();
@@ -115,8 +115,8 @@ describe('[3.4] config', () => {
   });
 });
 
-describe('[3.5] queue policy', () => {
-  test('[3.5.1] only the topics of the group may write to a queue; new ones are added', async () => {
+describe('queue policy', () => {
+  test('[broker-t39] only the topics of the group may write to a queue; new ones are added', async () => {
     const account = 'arn:aws:sns:eu-central-1:123456789012';
     const policies = new Map<string, string>();
     let writes = 0;
@@ -181,8 +181,8 @@ describe('[3.5] queue policy', () => {
   });
 });
 
-describe('[3.6] sealed fields', () => {
-  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t40] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerAwsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -256,8 +256,8 @@ interface Consuming {
   consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
 }
 
-describe('[3.7] a body that is not an SNS envelope', () => {
-  test('[3.7.1] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
+describe('a body that is not an SNS envelope', () => {
+  test('[broker-t41] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
     const aws = fakeAws([{ Body: 'not json', ReceiptHandle: 'r1', MessageId: 'm1' }]);
     const broker = BrokerAws.create('raw').configure({ region: 'eu-central-1' }).attach();
     await broker.connect();
@@ -295,7 +295,7 @@ describe('[3.7] a body that is not an SNS envelope', () => {
     testMatch.same(shownAgain, []);
   });
 
-  test('[3.7.2] an envelope with broken headers goes to the dead letters of its own topic', async () => {
+  test('[broker-t42] an envelope with broken headers goes to the dead letters of its own topic', async () => {
     const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-paid')}`;
     const body = JSON.stringify({
       TopicArn: arn,
@@ -329,8 +329,8 @@ describe('[3.7] a body that is not an SNS envelope', () => {
   });
 });
 
-describe('[3.8] a batch of messages', () => {
-  test('[3.8.1] every message of a batch stays hidden from its receipt until it is settled', async () => {
+describe('a batch of messages', () => {
+  test('[broker-t43] every message of a batch stays hidden from its receipt until it is settled', async () => {
     const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-created')}`;
     const envelope = (id: string) => ({
       Body: JSON.stringify({ TopicArn: arn, Message: '{}', MessageId: id }),
@@ -374,8 +374,8 @@ describe('[3.8] a batch of messages', () => {
   });
 });
 
-describe('[3.9] en texts', () => {
-  test('[3.9.1] every error class has a text', () => {
+describe('en texts', () => {
+  test('[broker-t44] every error class has a text', () => {
     const errors = (en as Record<string, Record<string, string> | undefined>)[
       'leyyo.broker.aws.error'
     ];
@@ -566,13 +566,13 @@ const broadcastOf = (broker: unknown, isBroadcast = true) =>
 
 const HOUR = 3_600_000;
 
-describe('[3.10] broadcast queues of gone instances', () => {
+describe('broadcast queues of gone instances', () => {
   afterEach(() => {
     vi.useRealTimers();
     logger.$testReset();
   });
 
-  test('[3.10.1] a broadcast queue is tagged with its group, instance and heartbeat, and keeps messages an hour', async () => {
+  test('[broker-t45] a broadcast queue is tagged with its group, instance and heartbeat, and keeps messages an hour', async () => {
     const aws = fakeAccount();
     const broker = BrokerAws.create('tagged').configure({ region: 'eu-central-1' }).attach();
     await broker.connect();
@@ -596,7 +596,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo')), false);
   });
 
-  test('[3.10.2] the heartbeat renews the seen tag of the running queues, and stops with them', async () => {
+  test('[broker-t46] the heartbeat renews the seen tag of the running queues, and stops with them', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     const broker = BrokerAws.create('beat').configure({ region: 'eu-central-1' }).attach();
@@ -613,7 +613,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     assert.equal(aws.calls.filter((c) => c.name === 'TagQueueCommand').length, tags);
   });
 
-  test('[3.10.3] a stale queue of another instance is removed with its subscription; fresh, own, untagged and foreign ones stay', async () => {
+  test('[broker-t47] a stale queue of another instance is removed with its subscription; fresh, own, untagged and foreign ones stay', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     const topics = ['orders.order-created'];
@@ -650,7 +650,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.close();
   });
 
-  test('[3.10.4] missing permissions are logged and never break the consumer', async () => {
+  test('[broker-t48] missing permissions are logged and never break the consumer', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount(
       new Set(['TagQueueCommand', 'ListQueueTagsCommand', 'ListQueuesCommand']),
@@ -673,7 +673,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-a.fifo')), false);
   });
 
-  test('[3.10.5] a run looks at broadcastReapMax queues at most, and the next run goes on from there', async () => {
+  test('[broker-t49] a run looks at broadcastReapMax queues at most, and the next run goes on from there', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     for (let index = 0; index < 150; index++) {
@@ -702,7 +702,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.close();
   });
 
-  test('[3.10.6] a stale time not above twice the heartbeat stops the connect', async () => {
+  test('[broker-t50] a stale time not above twice the heartbeat stops the connect', async () => {
     fakeAccount();
     const broker = BrokerAws.create('short')
       .configure({
@@ -719,7 +719,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     );
   });
 
-  test('[3.10.7] a queue that exists with other attributes is taken over and set to the new ones', async () => {
+  test('[broker-t51] a queue that exists with other attributes is taken over and set to the new ones', async () => {
     const aws = fakeAccount();
     aws.add('billing_cache-clear_pod-a.fifo', {});
     const broker = BrokerAws.create('reused').configure({ region: 'eu-central-1' }).attach();
@@ -732,7 +732,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.close();
   });
 
-  test('[3.10.8] broadcastReapIntervalMs 0 turns the reaper off', async () => {
+  test('[broker-t52] broadcastReapIntervalMs 0 turns the reaper off', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR));
@@ -751,7 +751,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.close();
   });
 
-  test('[3.10.9] a queue that may not be removed is logged, and the run goes on with the next', async () => {
+  test('[broker-t53] a queue that may not be removed is logged, and the run goes on with the next', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount(new Set(['UnsubscribeCommand']));
     const topics = ['orders.order-created'];
@@ -772,7 +772,7 @@ describe('[3.10] broadcast queues of gone instances', () => {
     await broker.close();
   });
 
-  test('[3.10.10] a queue removed under its running consumer is created, subscribed and tagged again', async () => {
+  test('[broker-t54] a queue removed under its running consumer is created, subscribed and tagged again', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount();
     const lines = logger.$testCapture();
@@ -799,8 +799,8 @@ describe('[3.10] broadcast queues of gone instances', () => {
   });
 });
 
-describe('[3.11] failures of SNS and SQS', () => {
-  test('[3.11.1] throttling, a timeout and a message too large fail the call only; the rest marks the broker down', () => {
+describe('failures of SNS and SQS', () => {
+  test('[broker-t55] throttling, a timeout and a message too large fail the call only; the rest marks the broker down', () => {
     const broker = BrokerAws.create('limits').configure({}).attach();
     const map = (e: unknown): unknown =>
       (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
@@ -823,8 +823,8 @@ describe('[3.11] failures of SNS and SQS', () => {
   });
 });
 
-describe('[3.12] a consumer whose loop fails', () => {
-  test('[3.12.1] a loop that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
+describe('a consumer whose loop fails', () => {
+  test('[broker-t56] a loop that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
     const broker = BrokerAws.create('broken').configure({}).attach();
     const inner = broker as unknown as {
       _client: unknown;
@@ -856,8 +856,8 @@ describe('[3.12] a consumer whose loop fails', () => {
   });
 });
 
-describe('[3.13] the health check, refused grants and failed receives', () => {
-  test('[3.13.1] the health check asks SNS for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
+describe('the health check, refused grants and failed receives', () => {
+  test('[broker-t57] the health check asks SNS for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
     const broker = BrokerAws.create('pinged').configure({}).attach();
     const inner = broker as unknown as { _client: unknown };
     const asked: unknown[] = [];
@@ -887,7 +887,7 @@ describe('[3.13] the health check, refused grants and failed receives', () => {
     }
   });
 
-  test('[3.13.2] a failed receive reports the broker down; the next receive that works reports it up', async () => {
+  test('[broker-t58] a failed receive reports the broker down; the next receive that works reports it up', async () => {
     connections.markOptional('broker', 'receiving');
     const broker = BrokerAws.create('receiving').configure({}).attach();
     await connections.open({
@@ -943,8 +943,8 @@ describe('[3.13] the health check, refused grants and failed receives', () => {
   });
 });
 
-describe('[3.14] FIFO order within a batch', () => {
-  test('[3.14.1] a message that fails back holds back the later messages of its group in the batch; other groups go on', async () => {
+describe('FIFO order within a batch', () => {
+  test('[broker-t59] a message that fails back holds back the later messages of its group in the batch; other groups go on', async () => {
     const broker = BrokerAws.create('ordered').configure({}).attach();
     const envelope = (data: string): string =>
       JSON.stringify({
@@ -1020,8 +1020,8 @@ describe('[3.14] FIFO order within a batch', () => {
   });
 });
 
-describe('[3.15] calls of a consumer outside the base', () => {
-  test('[3.15.1] a delete that never answers is cut at callTimeoutMs; the loop goes on, the broker stays up', async () => {
+describe('calls of a consumer outside the base', () => {
+  test('[broker-t60] a delete that never answers is cut at callTimeoutMs; the loop goes on, the broker stays up', async () => {
     const broker = BrokerAws.create('half-open').configure({ callTimeoutMs: 50 }).attach();
     const envelope = JSON.stringify({
       TopicArn: 'arn:aws:sns:us-east-1:1:orders_order-created.fifo',
@@ -1090,8 +1090,8 @@ describe('[3.15] calls of a consumer outside the base', () => {
   });
 });
 
-describe('[3.16] a message that cannot be kept hidden', () => {
-  test('[3.16.1] its lease is lost before it shows again: the handler is told, the message is not deleted', async () => {
+describe('a message that cannot be kept hidden', () => {
+  test('[broker-t61] its lease is lost before it shows again: the handler is told, the message is not deleted', async () => {
     vi.useFakeTimers();
     const broker = BrokerAws.create('fenced').configure({ visibilitySeconds: 60 }).attach();
     const envelope = JSON.stringify({
@@ -1177,7 +1177,7 @@ describe('[3.16] a message that cannot be kept hidden', () => {
     }
   });
 
-  test('[3.16.2] a visibility that is no multiple of 3 s keeps whole-millisecond timers, and a tick never throws', async () => {
+  test('[broker-t62] a visibility that is no multiple of 3 s keeps whole-millisecond timers, and a tick never throws', async () => {
     vi.useFakeTimers();
     const broker = BrokerAws.create('fraction').configure({ visibilitySeconds: 4 }).attach();
     const inner = broker as unknown as {
@@ -1224,8 +1224,8 @@ describe('[3.16] a message that cannot be kept hidden', () => {
   });
 });
 
-describe('[3.17] names SNS and SQS answer with', () => {
-  test('[3.17.1] a topic created without an ARN is refused and never cached; the next call asks again', async () => {
+describe('names SNS and SQS answer with', () => {
+  test('[broker-t63] a topic created without an ARN is refused and never cached; the next call asks again', async () => {
     const broker = BrokerAws.create('no-arn').configure({ region: 'eu-central-1' }).attach();
     const inner = broker as unknown as {
       _client: unknown;

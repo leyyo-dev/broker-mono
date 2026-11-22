@@ -22,7 +22,7 @@ async function dropStreams(topics: readonly string[]): Promise<void> {
 }
 
 describe.skipIf(servers === undefined)(
-  '[2] nats',
+  'nats',
   () => {
     brokerSuite(
       2,
@@ -37,8 +37,8 @@ describe.skipIf(servers === undefined)(
       15_000,
     );
 
-    describe('[2.4] nats call fields', () => {
-      test('[2.4.1] a received message has its stream and sequence in the context', async () => {
+    describe('nats call fields', () => {
+      test('[broker-t221] a received message has its stream and sequence in the context', async () => {
         const prefix = `f${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerNats.create(prefix)
@@ -70,8 +70,8 @@ describe.skipIf(servers === undefined)(
       }, 30_000);
     });
 
-    describe('[2.5] connection', () => {
-      test('[2.5.1] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
+    describe('connection', () => {
+      test('[broker-t222] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
         const prefix = `r${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-placed`;
         const broker = BrokerNats.create(prefix)
@@ -118,7 +118,7 @@ describe.skipIf(servers === undefined)(
         }
       }, 40_000);
 
-      test('[2.5.2] the streams of Leyyo keep a day, their answers an hour, the application 7 days', async () => {
+      test('[broker-t223] the streams of Leyyo keep a day, their answers an hour, the application 7 days', async () => {
         assert.equal(BrokerNats.maxAgeOf('orders.order-placed'), 7 * 24 * 3600_000);
         assert.equal(BrokerNats.maxAgeOf('leyyo.sql.opened'), 24 * 3600_000);
         assert.equal(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply'), 3600_000);

@@ -39,6 +39,12 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
 - `BrokerAws` and `BrokerAzure` are built and pass the suite on their emulators or not yet at all:
   they have not run against a real account (todo [3], `acc`).
 
+**broker-u15** broker-t171, broker-t173, broker-t208, broker-t211, broker-t249, broker-t250, broker-t228, broker-t231, broker-t35, broker-t36, broker-t189, broker-t190, broker-t69, broker-t70
+
+**broker-e263** broker-t174, broker-t33, broker-t34, broker-t188, broker-t68
+
+**broker-d264** broker-t207, broker-t232, broker-t32, broker-t38, broker-t186, broker-t193, broker-t248, broker-t65, broker-t66, broker-t73
+
 ## The same retries and dead letters on every broker
 
 **Situation.** A handler fails because a downstream service is down. The message should be tried
@@ -68,6 +74,12 @@ leyyo run broker.replay orders.order-created --limit 500
   ...) are dropped.
 - A replay sends each message before it leaves the dead letters: a stop sends it twice, never
   loses it; a second replay moves only what came since.
+
+**broker-u16** broker-t117, broker-t180, broker-t175, broker-t177
+
+**broker-e265** broker-t118, broker-t179, broker-t101, broker-t255, broker-t256, broker-t41
+
+**broker-d266** broker-t176, broker-t178, broker-t100, broker-t181, broker-t258
 
 ## Handler timeout, abort signal and grace
 
@@ -106,6 +118,12 @@ await broker.subscribe({
 it can only tell it and refuse to start a second try beside it. The grace is 5 % rather than 10 %
 because 10 % would push the defaults (4 tries of 60 s) past Kafka's poll interval of 300 s.
 
+**broker-u17** broker-t99, broker-t106
+
+**broker-e267** broker-t105, broker-t108, broker-t61, broker-t235, broker-t262, broker-t201, broker-t215
+
+**broker-d268** broker-t107, broker-t214
+
 ## Correlation, data version and baggage in headers
 
 **Situation.** A request enters the gateway, an order is created, an event is published, and a
@@ -137,6 +155,12 @@ await main.publish('orders.order-created', { key: order.id, data: order, dataVer
   (`BrokerDataVersionInvalidError`) instead of crashing a handler or being lost.
 - Baggage from an untrusted publisher cannot set fields of the consumer's context.
 
+**broker-u18** broker-t115, broker-t121, broker-t123, broker-t127
+
+**broker-e269** broker-t102, broker-t128, broker-t129, broker-t203, broker-t221
+
+**broker-d270** broker-t113, broker-t210, broker-t230
+
 ## Broadcast groups, one per pod
 
 **Situation.** Every pod keeps a local cache of prices. When a price changes, every pod must hear
@@ -163,6 +187,12 @@ export class PriceCacheListener {
 - Shared and broadcast consumers are one flag apart, with group names that follow one rule.
 - `waitsForAssignment: true` lets `subscribe` answer once Kafka assigned the partitions, so a
   test or a startup step does not miss the first messages.
+
+**broker-u19** broker-t116, broker-t152, broker-t45
+
+**broker-e271** broker-t47, broker-t48, broker-t75
+
+**broker-d272** broker-t50
 
 ## Listeners and producers through the handler pipeline
 
@@ -196,6 +226,12 @@ export class OrderProducer {
 - In a task of `leyyo run` the producers work but no listener subscribes, so a one-off job does
   not start eating messages.
 
+**broker-u20** broker-t115, broker-t122, broker-t123, broker-t131, broker-t93
+
+**broker-e273** broker-t119, broker-t125, broker-t94
+
+**broker-d274** broker-t124, broker-t126, broker-t120
+
 ## Optional brokers
 
 **Situation.** An audit broker is down. The service could still take orders without it, but it
@@ -220,6 +256,10 @@ BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
   classes that need it, so an operator knows what is degraded.
 - Throttling, timeouts and refused credentials fail one call only and do not mark the broker down.
 
+**broker-u21** broker-t130
+
+**broker-e275** broker-t132, broker-t138, broker-t55, broker-t58, broker-t216
+
 ## Pausing readers from the hub on every pod
 
 **Situation.** A downstream database is being migrated. For an hour, the consumers of
@@ -238,6 +278,10 @@ source, topic and group. A pod that starts while a pause holds starts paused.
 - The new state goes up as `broker.endpoint-paused` / `broker.endpoint-resumed` with the command's
   `reason` and `by`, so it is clear who paused what and why.
 - A resume that fails leaves the reader paused for the next resume; the others still resume.
+
+**broker-u22** broker-t165
+
+**broker-e276** broker-t95, broker-t97, broker-t98
 
 ## Endpoint reports and topic policies
 
@@ -268,6 +312,10 @@ export const OrderCreated = {
 - A consumer outside the policy fails at start with `leyyo.core.messaging.not-allowed`; a
   publisher outside it is warned, so topics in use keep working.
 
+**broker-u23** broker-t163, broker-t204
+
+**broker-d277** broker-t164
+
 ## The hook transport over a broker
 
 **Situation.** Leyyo's hooks (a source opened, a scheduler's job ran, a pause command) must reach
@@ -295,6 +343,80 @@ brokers.hook(brokerHookTransport(brokers.get('bus')), { digestKey: { id: 'k1', s
 `publish`: application events are fire-and-forget by design. Nest's `@MessagePattern` is ahead
 here for teams that want request/reply between services over a broker.
 
+**broker-u24** broker-t141, broker-t145, broker-t146, broker-t147, broker-t153
+
+**broker-e278** broker-t142, broker-t148, broker-t151, broker-t152, broker-t156, broker-t160, broker-t104
+
+**broker-d279** broker-t161, broker-t159, broker-t162
+
+## A time limit on every call to the server
+
+**Situation.** A network partition leaves the broker's server reachable but silent. A publish
+waits forever, the start of a consumer never ends, and a pod that is told to stop hangs on the
+close of its connection until Kubernetes kills it.
+
+**In NestJS.** Each client has its own timeouts, or none: kafkajs times out some requests, amqplib
+waits on a channel without end, and a `close()` that never answers holds the shutdown hook.
+
+**What Leyyo offers.** Every call of a driver (the open, a publish, the start of a consumer, the
+health check, the close) takes at most `callTimeoutMs` (120000 by default; 0 turns the limit off).
+Past it the call fails with `BrokerTimeoutError` (504) and the connection stays up; a consumer
+that starts after its call timed out is stopped at once, and a close that never ends is given up
+with one warning.
+
+**What it brings.**
+
+- A silent server costs one call its time limit, not the whole pod.
+- Startup and shutdown have an upper bound a team can count on.
+- A late answer cannot leave a consumer running that nobody waits for.
+
+**broker-u25** broker-t133, broker-t136, broker-t139
+
+**broker-e280** broker-t134, broker-t137, broker-t140, broker-t60, broker-t261
+
+## Connections that come back by themselves
+
+**Situation.** The broker's server restarts during a deploy, or the cloud removes an idle
+subscription. The service should pick up where it was, without a restart of its pods.
+
+**In NestJS.** Reconnecting is up to each client: kafkajs retries, amqplib does not (golevelup
+adds `amqp-connection-manager`), and a subscription deleted on the server is not created again.
+
+**What Leyyo offers.** A lost connection is opened again with waits that double from 1 s up to
+30 s, spread by 20 % so the pods do not come back at once. A NATS consumer removed on the server,
+a Pub/Sub subscription the server ended, a Service Bus broadcast subscription deleted on idle and
+an SQS broadcast queue removed under its consumer are created again with their consumers.
+
+**What it brings.**
+
+- A restart of the server is a pause in the logs, not an incident.
+- The pods do not storm the server together when it comes back.
+- A stop is never mistaken for a lost connection: it opens nothing again.
+
+**broker-u26** broker-t182, broker-t222, broker-t244, broker-t196
+
+**broker-e281** broker-t197, broker-t75, broker-t54, broker-t245
+
+## Connection fields a change while running cannot touch
+
+**Situation.** The config of a running service changes (a new value from the config server). A
+new retry count should apply to the next message; a new list of servers must not swap the
+connection under the running consumers.
+
+**In NestJS.** The transport options are read once at bootstrap; changing anything means a
+restart.
+
+**What Leyyo offers.** Each driver marks its connection fields `@Sealed` (Kafka's `brokers`,
+`clientId` and `ssl`, the endpoint and credentials of AWS, ...). A change while running never
+touches them; the tuning fields (retries, waits, timeouts) stay open and apply to the next call.
+
+**What it brings.**
+
+- Retries and timeouts are tuned without a deploy.
+- A wrong value pushed while running cannot cut every pod off its broker.
+
+**broker-u27** broker-t213, broker-t254, broker-t233, broker-t40, broker-t195, broker-t76
+
 ## Stop running handlers on shutdown (planned, todo [5])
 
 **Situation.** A pod is told to stop. Its handlers are in the middle of their work; the drain
@@ -306,6 +428,10 @@ should tell them to stop, not wait out the full handler timeout.
 the AWS batch loop finishes the rest of a batch. The plan is to abort the running handlers' signals
 on shutdown, so a drain is as short as the handlers allow.
 
+**broker-u28**
+
+**broker-e282** broker-t101
+
 ## At parity with NestJS
 
 - Kafka (and Redpanda) and RabbitMQ publish and subscribe, consumer groups and named connections
@@ -316,3 +442,7 @@ on shutdown, so a drain is as short as the handlers allow.
 - Health checks per broker (`broker-<name>` on `/infra/ready`): Nest has `@nestjs/terminus`
   indicators for some transports; Leyyo asks each server one cheap question.
 - A memory broker (`BrokerMemory`) for tests.
+
+**broker-u29** broker-t168, broker-t135, broker-t218, broker-t260
+
+**broker-d283** broker-t114

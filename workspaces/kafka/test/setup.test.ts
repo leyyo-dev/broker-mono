@@ -32,8 +32,8 @@ afterEach(() => {
   config.$testReset();
 });
 
-describe('[3.1] setup without a cluster', () => {
-  test('[3.1.1] the client does not exist before connecting', () => {
+describe('setup without a cluster', () => {
+  test('[broker-t205] the client does not exist before connecting', () => {
     const broker = BrokerKafka.create('early')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -41,13 +41,13 @@ describe('[3.1] setup without a cluster', () => {
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] connecting without the brokers of the config fails on the config', async () => {
+  test('[broker-t206] connecting without the brokers of the config fails on the config', async () => {
     config.load({ sources: [testTool.source()] });
     const broker = BrokerKafka.create('none').configure(BROKER_KAFKA_CONFIG).attach();
     await assert.rejects(broker.connect(), ConfigLoadError);
   });
 
-  test('[3.1.3] an empty list of brokers is a developer error', async () => {
+  test('[broker-t207] an empty list of brokers is a developer error', async () => {
     const broker = BrokerKafka.create('empty').configure({ brokers: [] }).attach();
     await assert.rejects(
       broker.connect(),
@@ -58,8 +58,8 @@ describe('[3.1] setup without a cluster', () => {
   });
 });
 
-describe('[3.2] stereotype', () => {
-  test('[3.2.1] an attached Kafka broker is a `broker:kafka`', () => {
+describe('stereotype', () => {
+  test('[broker-t208] an attached Kafka broker is a `broker:kafka`', () => {
     const broker = BrokerKafka.create('typed')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -68,8 +68,8 @@ describe('[3.2] stereotype', () => {
   });
 });
 
-describe('[3.3] call fields', () => {
-  test('[3.3.1] kafkaCall holds the partition and the offset of an event', async () => {
+describe('call fields', () => {
+  test('[broker-t209] kafkaCall holds the partition and the offset of an event', async () => {
     await asl.$test({ kind: 'event' }, () => {
       kafkaCall.setAll({ partition: 2, offset: '40' });
       testMatch.same([kafkaCall.partition, kafkaCall.offset], [2, '40']);
@@ -77,7 +77,7 @@ describe('[3.3] call fields', () => {
     });
   });
 
-  test('[3.3.2] kafkaCall is only for event contexts', async () => {
+  test('[broker-t210] kafkaCall is only for event contexts', async () => {
     await asl.$test({ kind: 'http' }, () => {
       assert.throws(() => {
         kafkaCall.setAll({ partition: 0, offset: '0' });
@@ -87,8 +87,8 @@ describe('[3.3] call fields', () => {
   });
 });
 
-describe('[3.4] config', () => {
-  test('[3.4.1] the main broker reads BROKER_KAFKA_*, another name its own keys', () => {
+describe('config', () => {
+  test('[broker-t211] the main broker reads BROKER_KAFKA_*, another name its own keys', () => {
     const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
     const events = BrokerKafka.create('events').configure(BROKER_KAFKA_CONFIG).attach();
     config.load({
@@ -107,7 +107,7 @@ describe('[3.4] config', () => {
     testMatch.like(events.$leyyo.options(), { brokers: ['c:3'], partitions: 1 });
   });
 
-  test('[3.4.2] the retries of the config are checked when they are read', () => {
+  test('[broker-t212] the retries of the config are checked when they are read', () => {
     const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
     config.load({
       sources: [
@@ -121,8 +121,8 @@ describe('[3.4] config', () => {
   });
 });
 
-describe('[3.5] sealed fields', () => {
-  test('[3.5.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t213] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerKafkaConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -131,7 +131,7 @@ describe('[3.5] sealed fields', () => {
   });
 });
 
-describe('[3.6] tries that outlast the poll interval', () => {
+describe('tries that outlast the poll interval', () => {
   /** A connected client whose consumers keep the settings they were made with. */
   const fakeKafka = (broker: BrokerKafka) => {
     const settings: { kafkaJS: Record<string, unknown> }[] = [];
@@ -156,7 +156,7 @@ describe('[3.6] tries that outlast the poll interval', () => {
     return settings;
   };
 
-  test('[3.6.1] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
+  test('[broker-t214] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
     const broker = BrokerKafka.create('evicted')
       .configure({ brokers: ['localhost:1'], retries: 100, handlerTimeoutMs: 3_600_000 })
       .attach();
@@ -172,7 +172,7 @@ describe('[3.6] tries that outlast the poll interval', () => {
     assert.equal(settings.length, 0);
   });
 
-  test('[3.6.2] the poll interval of a consumer outlasts its tries; the defaults keep the library one', async () => {
+  test('[broker-t215] the poll interval of a consumer outlasts its tries; the defaults keep the library one', async () => {
     const broker = BrokerKafka.create('patient')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -199,8 +199,8 @@ describe('[3.6] tries that outlast the poll interval', () => {
   });
 });
 
-describe('[3.7] failures of the cluster', () => {
-  test('[3.7.1] a message too large, a full queue or a quota, and a timeout fail the call only, by the code of librdkafka', () => {
+describe('failures of the cluster', () => {
+  test('[broker-t216] a message too large, a full queue or a quota, and a timeout fail the call only, by the code of librdkafka', () => {
     const broker = BrokerKafka.create('limits')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -220,7 +220,7 @@ describe('[3.7] failures of the cluster', () => {
     assert.ok(map(failure(-195, 'KafkaJSConnectionError')) instanceof BrokerUnavailableError);
   });
 
-  test('[3.7.2] a consumer that cannot subscribe is disconnected before the error is thrown', async () => {
+  test('[broker-t217] a consumer that cannot subscribe is disconnected before the error is thrown', async () => {
     const broker = BrokerKafka.create('leaking')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -262,8 +262,8 @@ describe('[3.7] failures of the cluster', () => {
   });
 });
 
-describe('[3.8] the health check and refused grants', () => {
-  test('[3.8.1] the health check asks the cluster for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
+describe('the health check and refused grants', () => {
+  test('[broker-t218] the health check asks the cluster for its topics; refused credentials or grants are BrokerAuthenticationError', async () => {
     const broker = BrokerKafka.create('pinged')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -294,8 +294,8 @@ describe('[3.8] the health check and refused grants', () => {
   });
 });
 
-describe('[3.9] what cannot crash or leak', () => {
-  test('[3.9.1] a hook that throws while the partitions are told is logged; the process goes on', async () => {
+describe('what cannot crash or leak', () => {
+  test('[broker-t219] a hook that throws while the partitions are told is logged; the process goes on', async () => {
     const broker = BrokerKafka.create('rebalanced')
       .configure({ brokers: ['localhost:1'] })
       .attach();
@@ -341,7 +341,7 @@ describe('[3.9] what cannot crash or leak', () => {
     }
   });
 
-  test('[3.9.2] an open whose admin client is refused disconnects the producer it connected', async () => {
+  test('[broker-t220] an open whose admin client is refused disconnects the producer it connected', async () => {
     const calls: string[] = [];
     const producer = vi.spyOn(confluent.KafkaJS.Kafka.prototype, 'producer').mockImplementation(
       () =>

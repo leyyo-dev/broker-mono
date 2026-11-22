@@ -7,8 +7,8 @@ afterEach(() => {
   brokers.$testReset();
 });
 
-describe('[8.1] back-off', () => {
-  test('[8.1.1] the wait doubles with every try, up to the longest wait', async () => {
+describe('back-off', () => {
+  test('[broker-t180] the wait doubles with every try, up to the longest wait', async () => {
     const broker = BrokerMemory.create().configure({}).attach();
     await broker.connect();
     const times: number[] = [];
@@ -36,11 +36,11 @@ describe('[8.1] back-off', () => {
     await broker.close();
   });
 
-  test('[8.1.2] the broker rejects a negative longest wait', () => {
+  test('[broker-t181] the broker rejects a negative longest wait', () => {
     assert.throws(() => BrokerMemory.create('bad').configure({ retryMaxDelayMs: -1 }).attach());
   });
 
-  test('[8.1.3] the waits of a reconnect double from 1 s up to 30 s, spread by 20 % at most', () => {
+  test('[broker-t182] the waits of a reconnect double from 1 s up to 30 s, spread by 20 % at most', () => {
     const broker = BrokerMemory.create('reconnect').configure({}).attach();
     const delayOf = (failures: number): number =>
       (broker as unknown as { retryDelayOf(failures: number): number }).retryDelayOf(failures);

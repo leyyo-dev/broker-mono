@@ -13,7 +13,7 @@ import { Connection } from 'rabbitmq-client';
 const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 
 describe.skipIf(url === undefined)(
-  '[2] rabbitmq',
+  'rabbitmq',
   () => {
     brokerSuite(
       2,
@@ -47,7 +47,7 @@ describe.skipIf(url === undefined)(
   120_000,
 );
 
-describe.skipIf(url === undefined)('[2.8] the channel of running messages', () => {
+describe.skipIf(url === undefined)('the channel of running messages', () => {
   /**
    * Closes the client connections of the broker on the server, through the management API: those
    * whose name (`<service>.<broker>`) ends with `.<broker>`.
@@ -78,7 +78,7 @@ describe.skipIf(url === undefined)('[2.8] the channel of running messages', () =
     return 0;
   };
 
-  test('[2.8.1] a connection the server closes under a running handler stops it; the message comes again', async () => {
+  test('[broker-t245] a connection the server closes under a running handler stops it; the message comes again', async () => {
     const prefix = `l${String(process.pid)}x${String(Date.now())}`;
     const broker = BrokerRabbitmq.create(prefix)
       .configure({ url: url ?? '' })

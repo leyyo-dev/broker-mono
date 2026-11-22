@@ -70,8 +70,8 @@ async function start(...classes: AnyClass[]) {
   return { broker, lifecycle };
 }
 
-describe('[15.1] handlers of the application', () => {
-  test('[15.1.1] listeners and producers loaded but not in the application are never started', async () => {
+describe('handlers of the application', () => {
+  test('[broker-t93] listeners and producers loaded but not in the application are never started', async () => {
     assert.ok(StrayListener.name !== '' && StrayProducer.name !== '');
     await start(FirstListener);
     const service = systemInfo.serviceName ?? 'service';
@@ -81,7 +81,7 @@ describe('[15.1] handlers of the application', () => {
     );
   });
 
-  test('[15.1.2] two applications in one process do not share their listeners', async () => {
+  test('[broker-t94] two applications in one process do not share their listeners', async () => {
     const first = await start(FirstListener);
     await first.broker.publish('scopes.first-seen', { data: {} });
     await first.broker.drain();

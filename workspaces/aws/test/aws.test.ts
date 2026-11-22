@@ -15,7 +15,7 @@ const config = {
 };
 
 describe.skipIf(endpoint === undefined)(
-  '[2] aws',
+  'aws',
   () => {
     brokerSuite(
       2,

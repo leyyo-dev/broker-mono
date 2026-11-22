@@ -28,8 +28,7 @@ export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
  * `brokerSuite(2, async (prefix) => ({ broker: ..., dispose: ... }), 30_000)`. The suite closes the
  * broker at the end, after `dispose`.
  */
-export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5000): void {
-  const n = String(file);
+export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 5000): void {
   const prefix = `t${String(process.pid)}x${String(Date.now())}`;
   const topic = (name: string): string => `${prefix}.${name}`;
   const used: string[] = [];
@@ -61,8 +60,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
     );
   });
 
-  describe(`[${n}.1] publish and consume`, () => {
-    test(`[${n}.1.1] delivers the data, key, version and correlation id`, async () => {
+  describe(`publish and consume`, () => {
+    test(`[broker-t81] delivers the data, key, version and correlation id`, async () => {
       const name = topic('order-created');
       used.push(name);
       const got: BrokerMessage<{ orderId: number }>[] = [];
@@ -97,7 +96,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await sub.stop();
     });
 
-    test(`[${n}.1.2] every group gets every message`, async () => {
+    test(`[broker-t82] every group gets every message`, async () => {
       const name = topic('order-paid');
       used.push(name);
       const a: number[] = [];
@@ -131,7 +130,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await subB.stop();
     });
 
-    test(`[${n}.1.3] writes the messaging fields of every attempt`, async () => {
+    test(`[broker-t83] writes the messaging fields of every attempt`, async () => {
       const name = topic('order-shipped');
       used.push(name);
       const seen: Record<string, string | number | undefined>[] = [];
@@ -160,8 +159,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
     });
   });
 
-  describe(`[${n}.2] failures`, () => {
-    test(`[${n}.2.1] tries a failed message again`, async () => {
+  describe(`failures`, () => {
+    test(`[broker-t84] tries a failed message again`, async () => {
       const name = topic('retry-once');
       used.push(name);
       let calls = 0;
@@ -181,7 +180,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await sub.stop();
     });
 
-    test(`[${n}.2.2] moves a message to the dead letters after its tries`, async () => {
+    test(`[broker-t85] moves a message to the dead letters after its tries`, async () => {
       const name = topic('always-fails');
       used.push(name);
       const dead: BrokerMessage[] = [];
@@ -214,7 +213,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await deadSub.stop();
     });
 
-    test(`[${n}.2.3] replays the dead letters to their topic, without the dlq headers`, async () => {
+    test(`[broker-t86] replays the dead letters to their topic, without the dlq headers`, async () => {
       const name = topic('replayed');
       used.push(name);
       let isBroken = true;
@@ -260,8 +259,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
     });
   });
 
-  describe(`[${n}.3] checks`, () => {
-    test(`[${n}.3.1] refuses bad topics, purposes and reserved headers`, async () => {
+  describe(`checks`, () => {
+    test(`[broker-t87] refuses bad topics, purposes and reserved headers`, async () => {
       await assert.rejects(broker.publish('Orders', { data: 1 }), DeveloperError);
       await assert.rejects(broker.publish('orders', { data: 1 }), DeveloperError);
       await assert.rejects(broker.publish(topic('x.dlq'), { data: 1 }), DeveloperError);
@@ -275,7 +274,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       );
     });
 
-    test(`[${n}.3.2] a broadcast group carries the instance`, async () => {
+    test(`[broker-t88] a broadcast group carries the instance`, async () => {
       const name = topic('cache-cleared');
       used.push(name);
       const sub = await broker.subscribe({
@@ -288,15 +287,15 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       await sub.stop();
     });
 
-    test(`[${n}.3.3] fails with BrokerUnavailableError once closed`, async () => {
+    test(`[broker-t89] fails with BrokerUnavailableError once closed`, async () => {
       await broker.close();
       await assert.rejects(broker.publish(topic('late'), { data: 1 }), BrokerUnavailableError);
       await broker.connect();
     });
   });
 
-  describe(`[${n}.6] hook transport`, () => {
-    test(`[${n}.6.1] the first request of a channel gets its answer, also when it comes back at once`, async () => {
+  describe(`hook transport`, () => {
+    test(`[broker-t90] the first request of a channel gets its answer, also when it comes back at once`, async () => {
       // A channel of this run only: leyyo.<prefix>.ping and its .reply.
       const channel = `${prefix}.ping`;
       used.push(`leyyo.${channel}`, `leyyo.${channel}.reply`);
@@ -313,8 +312,8 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
     });
   });
 
-  describe(`[${n}.7] from a handler`, () => {
-    test(`[${n}.7.1] a handler stops its own subscription without waiting for itself`, async () => {
+  describe(`from a handler`, () => {
+    test(`[broker-t91] a handler stops its own subscription without waiting for itself`, async () => {
       const name = topic('stopped-inside');
       used.push(name);
       const finished: boolean[] = [];
@@ -336,7 +335,7 @@ export function brokerSuite(file: number, create: BrokerSuiteFactory, waitMs = 5
       assert.ok(Date.now() - started < waitMs);
     });
 
-    test(`[${n}.7.2] a handler closes its own broker without waiting for itself`, async () => {
+    test(`[broker-t92] a handler closes its own broker without waiting for itself`, async () => {
       const name = topic('closed-inside');
       used.push(name);
       const finished: boolean[] = [];

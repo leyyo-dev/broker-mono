@@ -19,14 +19,14 @@ afterEach(() => {
   config.$testReset();
 });
 
-describe('[3.1] setup without Azure', () => {
-  test('[3.1.1] the clients do not exist before connecting', () => {
+describe('setup without Azure', () => {
+  test('[broker-t64] the clients do not exist before connecting', () => {
     const broker = BrokerAzure.create('early').configure({}).attach();
     assert.equal(broker.isConnected, false);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] connecting without a connection is a developer error', async () => {
+  test('[broker-t65] connecting without a connection is a developer error', async () => {
     config.load({ sources: [testTool.source()] });
     const error = await testTool.rejectionOf(
       BrokerAzure.create('none').configure(BROKER_AZURE_CONFIG).attach().connect(),
@@ -34,34 +34,34 @@ describe('[3.1] setup without Azure', () => {
     assert.equal((error as DeveloperError).code, 'leyyo.broker.azure.missing-connection');
   });
 
-  test('[3.1.3] each setup method is called once', () => {
+  test('[broker-t66] each setup method is called once', () => {
     const setup = BrokerAzure.create('twice').configure({ sessions: false });
     assert.throws(() => setup.configure({ sessions: true }), DeveloperError);
   });
 });
 
-describe('[3.2] names', () => {
-  test('[3.2.1] a subscription is named after its group', () => {
+describe('names', () => {
+  test('[broker-t67] a subscription is named after its group', () => {
     assert.equal(BrokerAzure.subscriptionOf('orders-service.billing'), 'orders-service.billing');
   });
 
-  test('[3.2.2] a long subscription name ends with a hash and stays within 50', () => {
+  test('[broker-t68] a long subscription name ends with a hash and stays within 50', () => {
     const name = BrokerAzure.subscriptionOf(`orders-service.billing.${'pod-'.repeat(10)}`);
     assert.equal(name.length, 50);
     assert.match(name, /-[0-9a-f]{8}$/);
   });
 });
 
-describe('[3.3] stereotype', () => {
-  test('[3.3.1] an attached Service Bus broker is a `broker:azure-servicebus`', () => {
+describe('stereotype', () => {
+  test('[broker-t69] an attached Service Bus broker is a `broker:azure-servicebus`', () => {
     const broker = BrokerAzure.create('typed').configure({}).attach();
     assert.equal(stereotypes.of(broker)?.kind, 'broker');
     assert.equal(stereotypes.of(broker)?.sub, 'azure-servicebus');
   });
 });
 
-describe('[3.4] config', () => {
-  test('[3.4.1] a named broker reads BROKER_AZURE_<NAME>_*', () => {
+describe('config', () => {
+  test('[broker-t70] a named broker reads BROKER_AZURE_<NAME>_*', () => {
     const orders = BrokerAzure.create('orders').configure(BROKER_AZURE_CONFIG).attach();
     config.load({
       sources: [
@@ -80,7 +80,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.2] the Entra ID fields of @leyyo/cloud-azure are read under BROKER_AZURE_*', () => {
+  test('[broker-t71] the Entra ID fields of @leyyo/cloud-azure are read under BROKER_AZURE_*', () => {
     const broker = BrokerAzure.create().configure(BROKER_AZURE_CONFIG).attach();
     config.load({
       sources: [
@@ -103,7 +103,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.3] a namespace without a credential gets the Entra ID credential of the options', async () => {
+  test('[broker-t72] a namespace without a credential gets the Entra ID credential of the options', async () => {
     const credential = { getToken: () => Promise.resolve(null) };
     const credentialOf = vi.spyOn(azureCredentials, 'credentialOf').mockReturnValue(credential);
     const exists = vi
@@ -133,7 +133,7 @@ describe('[3.4] config', () => {
     }
   });
 
-  test('[3.4.4] a connection string with Entra ID options or a credential is a developer error', async () => {
+  test('[broker-t73] a connection string with Entra ID options or a credential is a developer error', async () => {
     const connectionString = 'Endpoint=sb://x/;SharedAccessKeyName=k;SharedAccessKey=s';
     for (const [name, options] of [
       ['string-and-entra', { connectionString, managedIdentityClientId: 'mi' }],
@@ -150,8 +150,8 @@ describe('[3.4] config', () => {
   });
 });
 
-describe('[3.5] receiving', () => {
-  test('[3.5.1] a receive that fails is logged and tried again; the worker goes on', async () => {
+describe('receiving', () => {
+  test('[broker-t74] a receive that fails is logged and tried again; the worker goes on', async () => {
     const broker = BrokerAzure.create('failing')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
       .attach();
@@ -210,7 +210,7 @@ describe('[3.5] receiving', () => {
     testMatch.same(unhandled, []);
   });
 
-  test('[3.5.2] a broadcast subscription Service Bus deleted on idle is created again', async () => {
+  test('[broker-t75] a broadcast subscription Service Bus deleted on idle is created again', async () => {
     const broker = BrokerAzure.create('idle')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
       .attach();
@@ -275,8 +275,8 @@ describe('[3.5] receiving', () => {
   });
 });
 
-describe('[3.6] sealed fields', () => {
-  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t76] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerAzureConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -298,8 +298,8 @@ describe('[3.6] sealed fields', () => {
   });
 });
 
-describe('[3.7] failures of Service Bus', () => {
-  test('[3.7.1] a busy namespace, a quota, a timeout and a message too large fail the call only', () => {
+describe('failures of Service Bus', () => {
+  test('[broker-t77] a busy namespace, a quota, a timeout and a message too large fail the call only', () => {
     const broker = BrokerAzure.create('limits').configure({}).attach();
     const map = (e: unknown): unknown =>
       (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
@@ -319,8 +319,8 @@ describe('[3.7] failures of Service Bus', () => {
   });
 });
 
-describe('[3.8] a consumer whose worker fails', () => {
-  test('[3.8.1] a worker that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
+describe('a consumer whose worker fails', () => {
+  test('[broker-t78] a worker that ends with an error is logged, never an unhandled rejection, and the stop ends', async () => {
     const broker = BrokerAzure.create('broken')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
       .attach();
@@ -354,8 +354,8 @@ describe('[3.8] a consumer whose worker fails', () => {
   });
 });
 
-describe('[3.9] the health check and refused grants', () => {
-  test('[3.9.1] the health check asks whether a topic exists; UnauthorizedAccess and a 401 or 403 are BrokerAuthenticationError', async () => {
+describe('the health check and refused grants', () => {
+  test('[broker-t79] the health check asks whether a topic exists; UnauthorizedAccess and a 401 or 403 are BrokerAuthenticationError', async () => {
     const broker = BrokerAzure.create('pinged').configure({}).attach();
     const inner = broker as unknown as { _client: unknown };
     const asked: string[] = [];
@@ -389,7 +389,7 @@ describe('[3.9] the health check and refused grants', () => {
     }
   });
 
-  test('[3.9.2] the senders of the topics are bounded by maxTopics; an evicted one is closed', async () => {
+  test('[broker-t80] the senders of the topics are bounded by maxTopics; an evicted one is closed', async () => {
     const broker = BrokerAzure.create('bounded').configure({ maxTopics: 1 }).attach();
     const inner = broker as unknown as { _client: unknown; _senderOf(topic: string): unknown };
     const closed: string[] = [];

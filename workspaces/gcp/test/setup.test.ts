@@ -21,44 +21,44 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('[3.1] setup without Google Cloud', () => {
-  test('[3.1.1] the client does not exist before connecting', () => {
+describe('setup without Google Cloud', () => {
+  test('[broker-t185] the client does not exist before connecting', () => {
     const broker = BrokerGcp.create('early').configure({}).attach();
     assert.equal(broker.isConnected, false);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
   });
 
-  test('[3.1.2] each setup method is called once', () => {
+  test('[broker-t186] each setup method is called once', () => {
     const setup = BrokerGcp.create('twice').configure({ projectId: 'acme' });
     assert.throws(() => setup.configure({ projectId: 'other' }), DeveloperError);
   });
 });
 
-describe('[3.2] names', () => {
-  test('[3.2.1] a subscription is named after its group and topic', () => {
+describe('names', () => {
+  test('[broker-t187] a subscription is named after its group and topic', () => {
     assert.equal(
       BrokerGcp.subscriptionOf('orders-service.billing', 'orders.order-created'),
       'orders-service.billing--orders.order-created',
     );
   });
 
-  test('[3.2.2] a long subscription name ends with a hash and stays within 255', () => {
+  test('[broker-t188] a long subscription name ends with a hash and stays within 255', () => {
     const name = BrokerGcp.subscriptionOf(`svc.${'p'.repeat(200)}`, `a.${'b'.repeat(100)}`);
     assert.equal(name.length, 255);
     assert.match(name, /-[0-9a-f]{8}$/);
   });
 });
 
-describe('[3.3] stereotype', () => {
-  test('[3.3.1] an attached Pub/Sub broker is a `broker:gcp-pubsub`', () => {
+describe('stereotype', () => {
+  test('[broker-t189] an attached Pub/Sub broker is a `broker:gcp-pubsub`', () => {
     const broker = BrokerGcp.create('typed').configure({}).attach();
     assert.equal(stereotypes.of(broker)?.kind, 'broker');
     assert.equal(stereotypes.of(broker)?.sub, 'gcp-pubsub');
   });
 });
 
-describe('[3.4] config', () => {
-  test('[3.4.1] the client variables are aliases of BROKER_GCP_*', () => {
+describe('config', () => {
+  test('[broker-t190] the client variables are aliases of BROKER_GCP_*', () => {
     // The key itself would win over its alias.
     vi.stubEnv('BROKER_GCP_EMULATOR_HOST', undefined);
     vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'from-alias');
@@ -72,7 +72,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.2] the credential fields of @leyyo/cloud-gcp are read under BROKER_GCP_*', () => {
+  test('[broker-t191] the credential fields of @leyyo/cloud-gcp are read under BROKER_GCP_*', () => {
     vi.stubEnv('BROKER_GCP_EMULATOR_HOST', undefined);
     vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
     vi.stubEnv('BROKER_GCP_IMPERSONATE_SERVICE_ACCOUNT', 'events@acme.iam.gserviceaccount.com');
@@ -83,7 +83,7 @@ describe('[3.4] config', () => {
     });
   });
 
-  test('[3.4.3] the auth client of @leyyo/cloud-gcp only with a source, never over .native(...) or on the emulator', async () => {
+  test('[broker-t192] the auth client of @leyyo/cloud-gcp only with a source, never over .native(...) or on the emulator', async () => {
     vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
     const authClient = { fake: 'client' };
     const authOf = vi
@@ -132,7 +132,7 @@ describe('[3.4] config', () => {
     }
   });
 
-  test('[3.4.4] a credentials JSON that is not an object fails at connect', async () => {
+  test('[broker-t193] a credentials JSON that is not an object fails at connect', async () => {
     vi.stubEnv('PUBSUB_EMULATOR_HOST', undefined);
     const broker = BrokerGcp.create('bad-json')
       .configure({ projectId: 'p', credentialsJson: '{"private_key": ' })
@@ -143,8 +143,8 @@ describe('[3.4] config', () => {
   });
 });
 
-describe('[3.5] stopping', () => {
-  test('[3.5.1] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
+describe('stopping', () => {
+  test('[broker-t194] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
     const broker = BrokerGcp.create('stopping').configure({ projectId: 'local' }).attach();
     const events = new Map<string, (value: unknown) => void>();
     const acks: string[] = [];
@@ -203,8 +203,8 @@ describe('[3.5] stopping', () => {
   });
 });
 
-describe('[3.6] sealed fields', () => {
-  test('[3.6.1] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
+describe('sealed fields', () => {
+  test('[broker-t195] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry
       .decoratorsOf(BrokerGcpConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
@@ -219,7 +219,7 @@ describe('[3.6] sealed fields', () => {
   });
 });
 
-describe('[3.7] a subscription that closes', () => {
+describe('a subscription that closes', () => {
   /** A subscription of the library: its events, and how often it was opened and closed. */
   const fakeSubscription = () => {
     const events = new Map<string, (value?: unknown) => void>();
@@ -245,7 +245,7 @@ describe('[3.7] a subscription that closes', () => {
     };
   };
 
-  test('[3.7.1] a subscription the server ended (deleted, expired, denied) is created and opened again', async () => {
+  test('[broker-t196] a subscription the server ended (deleted, expired, denied) is created and opened again', async () => {
     vi.useFakeTimers();
     const broker = BrokerGcp.create('reopening').configure({ projectId: 'local' }).attach();
     const fake = fakeSubscription();
@@ -293,7 +293,7 @@ describe('[3.7] a subscription that closes', () => {
     }
   });
 
-  test('[3.7.2] the close of a stop opens nothing again', async () => {
+  test('[broker-t197] the close of a stop opens nothing again', async () => {
     vi.useFakeTimers();
     const broker = BrokerGcp.create('stopped').configure({ projectId: 'local' }).attach();
     const fake = fakeSubscription();
@@ -329,8 +329,8 @@ describe('[3.7] a subscription that closes', () => {
   });
 });
 
-describe('[3.8] failures of Pub/Sub', () => {
-  test('[3.8.1] RESOURCE_EXHAUSTED, DEADLINE_EXCEEDED and a message too large fail the call only', () => {
+describe('failures of Pub/Sub', () => {
+  test('[broker-t198] RESOURCE_EXHAUSTED, DEADLINE_EXCEEDED and a message too large fail the call only', () => {
     const broker = BrokerGcp.create('limits').configure({}).attach();
     const map = (e: unknown): unknown =>
       (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(e, 'publish');
@@ -349,8 +349,8 @@ describe('[3.8] failures of Pub/Sub', () => {
   });
 });
 
-describe('[3.9] the health check and refused grants', () => {
-  test('[3.9.1] the health check asks for one topic; PERMISSION_DENIED and UNAUTHENTICATED are BrokerAuthenticationError', async () => {
+describe('the health check and refused grants', () => {
+  test('[broker-t199] the health check asks for one topic; PERMISSION_DENIED and UNAUTHENTICATED are BrokerAuthenticationError', async () => {
     const broker = BrokerGcp.create('pinged').configure({}).attach();
     const inner = broker as unknown as { _client: unknown };
     const asked: unknown[] = [];
@@ -376,7 +376,7 @@ describe('[3.9] the health check and refused grants', () => {
     }
   });
 
-  test('[3.9.2] the publishers of the topics are bounded by maxTopics; an evicted one is flushed', async () => {
+  test('[broker-t200] the publishers of the topics are bounded by maxTopics; an evicted one is flushed', async () => {
     const broker = BrokerGcp.create('bounded').configure({ maxTopics: 2 }).attach();
     const inner = broker as unknown as { _client: unknown; _topicOf(topic: string): unknown };
     const flushed: string[] = [];
@@ -402,8 +402,8 @@ describe('[3.9] the health check and refused grants', () => {
   });
 });
 
-describe('[3.10] long tries', () => {
-  test('[3.10.1] the deadline of a message is extended past every try of it; the defaults keep 60 minutes', async () => {
+describe('long tries', () => {
+  test('[broker-t201] the deadline of a message is extended past every try of it; the defaults keep 60 minutes', async () => {
     const broker = BrokerGcp.create('patient').configure({ projectId: 'local' }).attach();
     const given: { maxExtensionTime?: { totalOf(unit: 'millisecond'): number } }[] = [];
     const inner = broker as unknown as {
@@ -437,8 +437,8 @@ describe('[3.10] long tries', () => {
   });
 });
 
-describe('[3.11] messages that cannot be settled', () => {
-  test('[3.11.1] a message whose nack throws is logged; the next one is still handled, nothing is unhandled', async () => {
+describe('messages that cannot be settled', () => {
+  test('[broker-t202] a message whose nack throws is logged; the next one is still handled, nothing is unhandled', async () => {
     const broker = BrokerGcp.create('settling').configure({ projectId: 'acme' }).attach();
     const inner = broker as unknown as {
       _listen(

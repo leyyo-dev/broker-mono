@@ -12,8 +12,8 @@ afterAll(async () => {
   await testResets.$testRun();
 });
 
-describe('[12.1] domain topics of the hub', () => {
-  test('[12.1.1] the needs of the hub are one broadcast consumer of the pod', async () => {
+describe('domain topics of the hub', () => {
+  test('[broker-t166] the needs of the hub are one broadcast consumer of the pod', async () => {
     config.load({ sources: [source] });
     const broker = BrokerMemory.create('topics').configure({}).attach();
     await broker.connect();
@@ -33,7 +33,7 @@ describe('[12.1] domain topics of the hub', () => {
     await broker.close();
   });
 
-  test('[12.1.2] a shared need is one consumer of the service; its failure comes again', async () => {
+  test('[broker-t167] a shared need is one consumer of the service; its failure comes again', async () => {
     const broker = BrokerMemory.create('shared-topics')
       .configure({ retries: 1, retryDelayMs: 1 })
       .attach();

@@ -9,7 +9,7 @@ const emulator = testTool.envOf('BROKER_GCP')['emulatorHost'];
 const projectId = 'leyyo-test';
 
 describe.skipIf(emulator === undefined)(
-  '[2] gcp',
+  'gcp',
   () => {
     brokerSuite(
       2,

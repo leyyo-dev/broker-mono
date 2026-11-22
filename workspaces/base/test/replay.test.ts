@@ -44,8 +44,8 @@ const codeOf = async (work: () => Promise<unknown>): Promise<string | undefined>
   return undefined;
 };
 
-describe('[13.1] replay', () => {
-  test('[13.1.1] a limit moves that many; the rest stays for the next replay', async () => {
+describe('replay', () => {
+  test('[broker-t175] a limit moves that many; the rest stays for the next replay', async () => {
     for (const data of [1, 2, 3]) {
       await broker.publish('orders.order-created', { data });
     }
@@ -68,7 +68,7 @@ describe('[13.1] replay', () => {
     );
   });
 
-  test('[13.1.2] a .dlq topic or a wrong option is a developer error', async () => {
+  test('[broker-t176] a .dlq topic or a wrong option is a developer error', async () => {
     assert.equal(
       await codeOf(() => broker.replay('orders.order-created.dlq')),
       'leyyo.broker.invalid-topic',
@@ -81,8 +81,8 @@ describe('[13.1] replay', () => {
   });
 });
 
-describe('[13.2] the task broker.replay', () => {
-  test('[13.2.1] is defined, and moves the dead letters of the topics it is given', async () => {
+describe('the task broker.replay', () => {
+  test('[broker-t177] is defined, and moves the dead letters of the topics it is given', async () => {
     assert.equal(
       tasks.find('broker.replay')?.description,
       'Moves the dead letters of topics back to them',
@@ -108,7 +108,7 @@ describe('[13.2] the task broker.replay', () => {
     );
   });
 
-  test('[13.2.2] refuses no topic, unknown flags and numbers that are not positive', async () => {
+  test('[broker-t178] refuses no topic, unknown flags and numbers that are not positive', async () => {
     for (const args of [[], ['t.x', '--force'], ['t.x', '--limit', '0'], ['t.x', '--broker']]) {
       assert.equal(
         await codeOf(() => brokerReplayTask.run(args)),
@@ -118,8 +118,8 @@ describe('[13.2] the task broker.replay', () => {
   });
 });
 
-describe('[13.3] credentials', () => {
-  test('[13.3.1] a dead letter and its replay keep no credential headers', async () => {
+describe('credentials', () => {
+  test('[broker-t179] a dead letter and its replay keep no credential headers', async () => {
     isBroken = true;
     await broker.publish('orders.order-created', {
       data: 5,

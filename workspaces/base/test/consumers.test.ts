@@ -90,8 +90,8 @@ afterEach(() => {
   brokers.$testReset();
 });
 
-describe('[14.1] pause, resume and close while a consumer starts', () => {
-  test('[14.1.1] a pause while a resume starts the consumer leaves the reader stopped', async () => {
+describe('pause, resume and close while a consumer starts', () => {
+  test('[broker-t95] a pause while a resume starts the consumer leaves the reader stopped', async () => {
     const broker = GatedMemory.createGated('race-pause').configure({}).attach();
     await broker.connect();
     const got: number[] = [];
@@ -117,7 +117,7 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     await broker.close();
   });
 
-  test('[14.1.2] a close while subscribe starts the consumer stops it', async () => {
+  test('[broker-t96] a close while subscribe starts the consumer stops it', async () => {
     const broker = GatedMemory.createGated('race-close').configure({}).attach();
     await broker.connect();
     broker.hold();
@@ -133,7 +133,7 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     assert.equal(broker.running, 0);
   });
 
-  test('[14.1.3] a resume that cannot start keeps the reader paused, and a later resume starts it', async () => {
+  test('[broker-t97] a resume that cannot start keeps the reader paused, and a later resume starts it', async () => {
     const broker = GatedMemory.createGated('race-fail').configure({}).attach();
     await broker.connect();
     await broker.subscribe({
@@ -164,7 +164,7 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
     await broker.close();
   });
 
-  test('[14.1.4] a resume that cannot start is tried again in the background until the reader runs', async () => {
+  test('[broker-t98] a resume that cannot start is tried again in the background until the reader runs', async () => {
     const broker = GatedMemory.createGated('race-retry').configure({}).attach();
     await broker.connect();
     await broker.subscribe({
@@ -211,8 +211,8 @@ describe('[14.1] pause, resume and close while a consumer starts', () => {
   });
 });
 
-describe('[14.2] handler timeout, limits and data versions', () => {
-  test('[14.2.1] a handler that takes longer than handlerTimeoutMs fails and goes to the dead letters', async () => {
+describe('handler timeout, limits and data versions', () => {
+  test('[broker-t99] a handler that takes longer than handlerTimeoutMs fails and goes to the dead letters', async () => {
     const broker = BrokerMemory.create('slow')
       .configure({ retries: 0, handlerTimeoutMs: 30 })
       .attach();
@@ -236,7 +236,7 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.close();
   });
 
-  test('[14.2.2] retries, waits and the timeout out of their limits are refused', async () => {
+  test('[broker-t100] retries, waits and the timeout out of their limits are refused', async () => {
     for (const options of [
       { retries: 101 },
       { retryDelayMs: 300_001 },
@@ -263,7 +263,7 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.close();
   });
 
-  test('[14.2.3] a stop ends the wait between two tries; the message is not dead-lettered', async () => {
+  test('[broker-t101] a stop ends the wait between two tries; the message is not dead-lettered', async () => {
     const broker = GatedMemory.createGated('stopping').configure({}).attach();
     await broker.connect();
     let tries = 0;
@@ -287,7 +287,7 @@ describe('[14.2] handler timeout, limits and data versions', () => {
     await broker.close();
   });
 
-  test('[14.2.4] a message with an invalid data-version goes to the dead letters untried; a missing one is 1', async () => {
+  test('[broker-t102] a message with an invalid data-version goes to the dead letters untried; a missing one is 1', async () => {
     const broker = GatedMemory.createGated('versions').configure({ retries: 0 }).attach();
     await broker.connect();
     const got: BrokerMessage[] = [];
@@ -332,8 +332,8 @@ describe('[14.2] handler timeout, limits and data versions', () => {
   });
 });
 
-describe('[14.3] hook requests', () => {
-  test('[14.3.1] the answers of a new transport are read from the newest, never the past ones', async () => {
+describe('hook requests', () => {
+  test('[broker-t103] the answers of a new transport are read from the newest, never the past ones', async () => {
     const broker = GatedMemory.createGated('replies').configure({}).attach();
     await broker.connect();
     const stop = await brokerHookReplier(broker).answer('test.ping', (data) =>
@@ -352,7 +352,7 @@ describe('[14.3] hook requests', () => {
     await broker.close();
   });
 
-  test('[14.3.2] a request waits until its answers are read, also when a new group starts late', async () => {
+  test('[broker-t104] a request waits until its answers are read, also when a new group starts late', async () => {
     const broker = GatedMemory.createGated('late-replies').configure({}).attach();
     broker.replyBlindMs = 300;
     await broker.connect();
@@ -366,13 +366,13 @@ describe('[14.3] hook requests', () => {
   });
 });
 
-describe('[14.4] timed-out handlers', () => {
+describe('timed-out handlers', () => {
   afterEach(() => {
     vi.useRealTimers();
     logger.$testReset();
   });
 
-  test('[14.4.1] a handler that ignores its signal is never tried again next to itself', async () => {
+  test('[broker-t105] a handler that ignores its signal is never tried again next to itself', async () => {
     vi.useFakeTimers();
     const lines = logger.$testCapture();
     const broker = BrokerMemory.create('overrun')
@@ -416,7 +416,7 @@ describe('[14.4] timed-out handlers', () => {
     await broker.close();
   });
 
-  test('[14.4.2] a handler that honours its signal ends within the grace and is tried again', async () => {
+  test('[broker-t106] a handler that honours its signal ends within the grace and is tried again', async () => {
     vi.useFakeTimers();
     const broker = BrokerMemory.create('honoured')
       .configure({ retries: 1, retryDelayMs: 0, handlerTimeoutMs: 1000 })
@@ -453,7 +453,7 @@ describe('[14.4] timed-out handlers', () => {
     await broker.close();
   });
 
-  test('[14.4.3] a handlerGraceMs out of its limits is refused', () => {
+  test('[broker-t107] a handlerGraceMs out of its limits is refused', () => {
     for (const handlerGraceMs of [-1, 600_001, 1.5]) {
       assert.throws(
         () => BrokerMemory.create('grace').configure({ handlerGraceMs }).attach(),
@@ -463,7 +463,7 @@ describe('[14.4] timed-out handlers', () => {
     }
   });
 
-  test('[14.4.4] a message whose lease the driver lost has its handler aborted and is failed back, never tried again or dead-lettered', async () => {
+  test('[broker-t108] a message whose lease the driver lost has its handler aborted and is failed back, never tried again or dead-lettered', async () => {
     const broker = RefusingBroker.refusing('leased')
       .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 60_000 })
       .attach();
@@ -496,8 +496,8 @@ describe('[14.4] timed-out handlers', () => {
   });
 });
 
-describe('[14.5] writers of many topics', () => {
-  test('[14.5.1] the producer markers of topics are bounded; publishing to many topics never grows them without end', async () => {
+describe('writers of many topics', () => {
+  test('[broker-t109] the producer markers of topics are bounded; publishing to many topics never grows them without end', async () => {
     const broker = BrokerMemory.create('many-topics').configure({}).attach();
     await broker.connect();
     for (let index = 0; index < 1_010; index++) {
@@ -509,8 +509,8 @@ describe('[14.5] writers of many topics', () => {
   });
 });
 
-describe('[14.6] topics the broker keeps', () => {
-  test('[14.6.1] maxTopics bounds the created topics and the producer markers; an evicted topic is created again on its next use', async () => {
+describe('topics the broker keeps', () => {
+  test('[broker-t110] maxTopics bounds the created topics and the producer markers; an evicted topic is created again on its next use', async () => {
     const broker = BrokerMemory.create('few-topics').configure({ maxTopics: 2 }).attach();
     await broker.connect();
     for (const topic of ['devices.reading-a', 'devices.reading-b', 'devices.reading-c']) {
@@ -528,7 +528,7 @@ describe('[14.6] topics the broker keeps', () => {
     await broker.close();
   });
 
-  test('[14.6.2] a maxTopics out of its range is refused', () => {
+  test('[broker-t111] a maxTopics out of its range is refused', () => {
     for (const maxTopics of [0, 1_000_001, 2.5]) {
       assert.throws(
         () => BrokerMemory.create('bad-topics').configure({ maxTopics }).attach(),
@@ -539,12 +539,12 @@ describe('[14.6] topics the broker keeps', () => {
   });
 });
 
-describe('[14.7] wave 4 leftovers', () => {
+describe('wave 4 leftovers', () => {
   afterEach(() => {
     logger.$testReset();
   });
 
-  test('[14.7.1] a hook reply that cannot be published is logged and dropped; the handler runs once', async () => {
+  test('[broker-t112] a hook reply that cannot be published is logged and dropped; the handler runs once', async () => {
     const lines = logger.$testCapture();
     const broker = BrokerMemory.create('lost-replies').configure({}).attach();
     await broker.connect();
@@ -566,7 +566,7 @@ describe('[14.7] wave 4 leftovers', () => {
     await broker.close();
   });
 
-  test('[14.7.2] a topic with a version segment still works and is warned about once', async () => {
+  test('[broker-t113] a topic with a version segment still works and is warned about once', async () => {
     const lines = logger.$testCapture();
     const broker = BrokerMemory.create('versioned').configure({}).attach();
     await broker.connect();
@@ -578,7 +578,7 @@ describe('[14.7] wave 4 leftovers', () => {
     await broker.close();
   });
 
-  test('[14.7.3] the memory driver refuses a send to a topic it never created with a DeveloperError', async () => {
+  test('[broker-t114] the memory driver refuses a send to a topic it never created with a DeveloperError', async () => {
     const broker = BrokerMemory.create('unknown-topic').configure({}).attach();
     await broker.connect();
     const send = (

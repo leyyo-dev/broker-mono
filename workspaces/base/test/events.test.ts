@@ -12,6 +12,8 @@ import {
   Field,
   Input,
   messaging,
+  NoInput,
+  Output,
   stereotypes,
   systemInfo,
   ValidationError,
@@ -47,6 +49,7 @@ let failures = 0;
 class OrderListener {
   @OnEvent('orders.order-created')
   @Input(OrderCreated)
+  @Output('undefined')
   created(data: OrderCreated, ctx: HandlerContext): Promise<void> {
     got.push({ data, message: ctx.get(EVENT_MESSAGE), correlationId: asl.correlationId });
     return Promise.resolve();
@@ -72,7 +75,8 @@ const calls: Record<string, unknown>[] = [];
 @Listener({ purpose: 'shipping' })
 class ShipmentListener {
   @OnEvent('orders.order-shipped')
-  shipped(_data: unknown, ctx: HandlerContext): Promise<void> {
+  @NoInput()
+  shipped(_input: undefined, ctx: HandlerContext): Promise<void> {
     calls.push({
       system: messaging.system,
       destination: messaging.destination,
@@ -107,8 +111,8 @@ afterEach(async () => {
   failures = 0;
 });
 
-describe('[5.1] listener', () => {
-  test('[5.1.1] handles a message with its input, message and correlation id', async () => {
+describe('listener', () => {
+  test('[broker-t115] handles a message with its input, message and correlation id', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await asl.run(
@@ -124,7 +128,7 @@ describe('[5.1] listener', () => {
     assert.equal(got[0].correlationId, 'c-1');
   });
 
-  test('[5.1.2] one group per class, the purpose from the options or the class name', async () => {
+  test('[broker-t116] one group per class, the purpose from the options or the class name', async () => {
     await openMemory();
     await listeners.mount({ listeners: [OrderListener, AuditTrailListener] });
     const service = systemInfo.serviceName ?? 'service';
@@ -134,7 +138,7 @@ describe('[5.1] listener', () => {
     );
   });
 
-  test('[5.1.3] a failing method is tried again, then its message goes to the dead letters', async () => {
+  test('[broker-t117] a failing method is tried again, then its message goes to the dead letters', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-failed', { data: {} });
@@ -143,7 +147,7 @@ describe('[5.1] listener', () => {
     assert.equal(broker.native.get('orders.order-failed.dlq')?.length, 1);
   });
 
-  test('[5.1.4] data that does not pass its input goes to the dead letters without retries', async () => {
+  test('[broker-t118] data that does not pass its input goes to the dead letters without retries', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
     await broker.publish('orders.order-created', { data: { orderId: 'o-3', amount: 'many' } });
@@ -153,16 +157,16 @@ describe('[5.1] listener', () => {
     assert.equal(dead?.headers['dlq-attempts'], '1');
   });
 
-  test('[5.1.5] a listener class is a `listener` and is injectable', () => {
+  test('[broker-t119] a listener class is a `listener` and is injectable', () => {
     assert.equal(stereotypes.of(OrderListener)?.kind, 'listener');
     assert.ok(container.get(OrderListener) instanceof OrderListener);
   });
 
-  test('[5.1.6] a missing broker stops the mount', async () => {
+  test('[broker-t120] a missing broker stops the mount', async () => {
     await assert.rejects(listeners.mount({ listeners: [OrderListener] }), DeveloperError);
   });
 
-  test('[5.1.7] runs in the event context with its call fields, the message only in ctx', async () => {
+  test('[broker-t121] runs in the event context with its call fields, the message only in ctx', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await asl.run('test', () => broker.publish('orders.order-shipped', { data: {} }), {
@@ -185,7 +189,7 @@ describe('[5.1] listener', () => {
     ]);
   });
 
-  test('[5.1.8] the headers of a message are the request of its caller, names in lower case', async () => {
+  test('[broker-t122] the headers of a message are the request of its caller, names in lower case', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [ShipmentListener] });
     await broker.publish('orders.order-shipped', {
@@ -197,8 +201,8 @@ describe('[5.1] listener', () => {
   });
 });
 
-describe('[5.2] producer', () => {
-  test('[5.2.1] publishes its data with the version, key and headers', async () => {
+describe('producer', () => {
+  test('[broker-t123] publishes its data with the version, key and headers', async () => {
     const broker = await openMemory();
     await broker.ensureTopics(['orders.order-created']);
     await container
@@ -211,7 +215,7 @@ describe('[5.2] producer', () => {
     assert.equal(sent.headers['tenant'], 't-1');
   });
 
-  test('[5.2.2] data that does not pass its input is not sent', async () => {
+  test('[broker-t124] data that does not pass its input is not sent', async () => {
     const broker = await openMemory();
     await assert.rejects(
       container
@@ -222,17 +226,17 @@ describe('[5.2] producer', () => {
     assert.equal(broker.native.get('orders.order-created'), undefined);
   });
 
-  test('[5.2.3] a producer class is a `producer`', () => {
+  test('[broker-t125] a producer class is a `producer`', () => {
     assert.equal(stereotypes.of(OrderProducer)?.kind, 'producer');
   });
 
-  test('[5.2.4] a @Publish method outside a producer throws', () => {
+  test('[broker-t126] a @Publish method outside a producer throws', () => {
     assert.throws(() => published(), DeveloperError);
   });
 });
 
-describe('[5.3] propagation', () => {
-  test('[5.3.1] the propagated context fields reach the listener, in the baggage header', async () => {
+describe('propagation', () => {
+  test('[broker-t127] the propagated context fields reach the listener, in the baggage header', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
       tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
@@ -258,7 +262,7 @@ describe('[5.3] propagation', () => {
     assert.equal(sent?.headers['baggage'], 'test.broker.Tenant.tenantId=%22t-9%22');
   });
 
-  test('[5.3.2] a broker that does not trust baggage (the default) leaves its fields out', async () => {
+  test('[broker-t128] a broker that does not trust baggage (the default) leaves its fields out', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.UntrustedTenant', {
       tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });
@@ -283,7 +287,7 @@ describe('[5.3] propagation', () => {
     testMatch.same(seen, [undefined]);
   });
 
-  test('[5.3.3] without a setting of the broker, PROPAGATION_TRUSTED_KINDS decides by the listener kind', async () => {
+  test('[broker-t129] without a setting of the broker, PROPAGATION_TRUSTED_KINDS decides by the listener kind', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.KindTenant', {
       tenantId: { type: 'leyyo.core.PlainText', propagate: true },
     });

@@ -4,7 +4,9 @@ import {
   config,
   connections,
   DeveloperError,
+  Input,
   logger,
+  Output,
   ServiceUnavailableError,
   tasks,
   testResets,
@@ -38,16 +40,18 @@ afterEach(async () => {
   await testResets.$testRun();
 });
 
-describe('[7.1] health checks', () => {
+describe('health checks', () => {
   // Last: its listener and producer stay in the registry, bound to the broker `events`.
-  test('[7.1.3] an optional broker that cannot open lets the start go on, fails fast, comes back and subscribes its listeners', async () => {
+  test('[broker-t130] an optional broker that cannot open lets the start go on, fails fast, comes back and subscribes its listeners', async () => {
     vi.useFakeTimers();
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Listener({ broker: 'events', purpose: 'audit' })
     class AuditListener {
       @OnEvent('audits.entry-written')
-      written(data: unknown): Promise<void> {
+      @Input('number')
+      @Output('undefined')
+      written(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -85,15 +89,17 @@ describe('[7.1] health checks', () => {
   });
 });
 
-describe('[7.2] tasks of leyyo run', () => {
-  // After [7.1.3]: its listener and producer stay in the registry, bound to the broker `events`.
-  test('[7.2.1] a task run opens the broker and declares the producers but subscribes no listener', async () => {
+describe('tasks of leyyo run', () => {
+  // After broker-t130: its listener and producer stay in the registry, bound to the broker `events`.
+  test('[broker-t131] a task run opens the broker and declares the producers but subscribes no listener', async () => {
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Listener({ broker: 'events', purpose: 'report' })
     class ReportListener {
       @OnEvent('reports.report-made')
-      made(data: unknown): Promise<void> {
+      @Input('number')
+      @Output('undefined')
+      made(data: number): Promise<void> {
         got.push(data);
         return Promise.resolve();
       }
@@ -118,9 +124,9 @@ describe('[7.2] tasks of leyyo run', () => {
   });
 });
 
-describe('[7.3] what a failed call tells of the broker', () => {
-  // After [7.2.1]: its listeners stay in the registry, bound to the broker `events`.
-  test('[7.3.1] a throttled, timed-out or too large publish fails that call only; the connection stays up', async () => {
+describe('what a failed call tells of the broker', () => {
+  // After broker-t131: its listeners stay in the registry, bound to the broker `events`.
+  test('[broker-t132] a throttled, timed-out or too large publish fails that call only; the connection stays up', async () => {
     config.load({ sources: [testTool.source()] });
     const events = RefusingBroker.refusing('events').configure({}).optional().attach();
     const host = new BrokerHost();
@@ -158,8 +164,8 @@ describe('[7.3] what a failed call tells of the broker', () => {
   });
 });
 
-describe('[7.4] the time limit of a call and the health check', () => {
-  test('[7.4.1] a publish past callTimeoutMs fails with BrokerTimeoutError (504); the connection stays up', async () => {
+describe('the time limit of a call and the health check', () => {
+  test('[broker-t133] a publish past callTimeoutMs fails with BrokerTimeoutError (504); the connection stays up', async () => {
     config.load({ sources: [testTool.source()] });
     const events = RefusingBroker.refusing('events')
       .configure({ callTimeoutMs: 20 })
@@ -182,7 +188,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
     }
   });
 
-  test('[7.4.2] a consumer that starts after its call timed out is stopped at once', async () => {
+  test('[broker-t134] a consumer that starts after its call timed out is stopped at once', async () => {
     const broker = RefusingBroker.refusing('late').configure({ callTimeoutMs: 20 }).attach();
     await broker.connect();
     let open: () => void = () => undefined;
@@ -203,7 +209,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
     await broker.close();
   });
 
-  test('[7.4.3] the health check asks the server; no answer within callTimeoutMs is BrokerTimeoutError, a refused grant BrokerAuthenticationError', async () => {
+  test('[broker-t135] the health check asks the server; no answer within callTimeoutMs is BrokerTimeoutError, a refused grant BrokerAuthenticationError', async () => {
     const broker = RefusingBroker.refusing('pinged').configure({ callTimeoutMs: 20 }).attach();
     await broker.connect();
     let asked = 0;
@@ -223,7 +229,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
     await assert.rejects(broker.ping(), BrokerUnavailableError);
   });
 
-  test('[7.4.4] an open past callTimeoutMs fails with BrokerTimeoutError; the open that ends later leaves the broker open', async () => {
+  test('[broker-t136] an open past callTimeoutMs fails with BrokerTimeoutError; the open that ends later leaves the broker open', async () => {
     const broker = RefusingBroker.refusing('slow-open').configure({ callTimeoutMs: 20 }).attach();
     let open: () => void = () => undefined;
     broker.openGate = new Promise((resolve) => {
@@ -237,7 +243,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
     await broker.close();
   });
 
-  test('[7.4.5] callTimeoutMs 0 turns the limit off; a value out of its range is refused', async () => {
+  test('[broker-t137] callTimeoutMs 0 turns the limit off; a value out of its range is refused', async () => {
     const broker = RefusingBroker.refusing('unbounded').configure({ callTimeoutMs: 0 }).attach();
     await broker.connect();
     let open: () => void = () => undefined;
@@ -258,7 +264,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
     }
   });
 
-  test('[7.4.6] refused credentials or grants fail the call with BrokerAuthenticationError; the connection stays up', async () => {
+  test('[broker-t138] refused credentials or grants fail the call with BrokerAuthenticationError; the connection stays up', async () => {
     config.load({ sources: [testTool.source()] });
     const events = RefusingBroker.refusing('events').configure({}).optional().attach();
     const host = new BrokerHost();
@@ -275,7 +281,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
       await host.close();
     }
   });
-  test('[7.4.7] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
+  test('[broker-t139] a close whose connection never closes ends within callTimeoutMs and says so once', async () => {
     const lines = logger.$testCapture();
     try {
       const broker = RefusingBroker.refusing('stuck-close')
@@ -296,7 +302,7 @@ describe('[7.4] the time limit of a call and the health check', () => {
       logger.$testReset();
     }
   });
-  test('[7.4.8] the start of a consumer gets a signal that aborts when its call runs out of time', async () => {
+  test('[broker-t140] the start of a consumer gets a signal that aborts when its call runs out of time', async () => {
     const broker = RefusingBroker.refusing('signalled').configure({ callTimeoutMs: 20 }).attach();
     await broker.connect();
     broker.consumeGate = new Promise(() => undefined);

@@ -9,8 +9,8 @@ afterEach(() => {
   brokers.$testReset();
 });
 
-describe('[3.2] setup', () => {
-  test('[3.2.1] each setup method is called once', () => {
+describe('setup', () => {
+  test('[broker-t169] each setup method is called once', () => {
     const setup = BrokerMemory.create('a').configure({ retries: 1 });
     assert.equal(
       testTool.codeOf(() => setup.configure({ retries: 2 })),
@@ -18,7 +18,7 @@ describe('[3.2] setup', () => {
     );
   });
 
-  test('[3.2.2] checks the options', () => {
+  test('[broker-t170] checks the options', () => {
     assert.equal(
       testTool.codeOf(() => BrokerMemory.create('b').configure({ retries: -1 }).attach()),
       'leyyo.broker.invalid-options',
@@ -26,23 +26,23 @@ describe('[3.2] setup', () => {
   });
 });
 
-describe('[3.4] stereotype', () => {
-  test('[3.4.1] an attached broker is a `broker` with its driver as the sub-kind', () => {
+describe('stereotype', () => {
+  test('[broker-t171] an attached broker is a `broker` with its driver as the sub-kind', () => {
     const main = BrokerMemory.create('main').configure({}).attach();
     assert.equal(stereotypes.of(main)?.kind, 'broker');
     assert.equal(stereotypes.of(main)?.sub, 'memory');
   });
 });
 
-describe('[3.5] configure', () => {
-  test('[3.5.2] the memory broker has no config to read', () => {
+describe('configure', () => {
+  test('[broker-t172] the memory broker has no config to read', () => {
     assert.equal(
       testTool.codeOf(() => BrokerMemory.create('ref').configure('leyyo.x.Config').attach()),
       'leyyo.broker.no-config',
     );
   });
 
-  test('[3.5.3] create() and create("main") are the same name', () => {
+  test('[broker-t173] create() and create("main") are the same name', () => {
     BrokerMemory.create().configure({}).attach();
     assert.equal(
       testTool.codeOf(() => BrokerMemory.create('main').configure({}).attach()),
@@ -50,7 +50,7 @@ describe('[3.5] configure', () => {
     );
   });
 
-  test('[3.5.4] $leyyo.build() makes a broker outside the pool', async () => {
+  test('[broker-t174] $leyyo.build() makes a broker outside the pool', async () => {
     const owned = BrokerMemory.create('owned').configure({ retries: 0 }).$leyyo.build();
     assert.equal(brokers.find('owned'), undefined);
     testMatch.same(owned.$leyyo.options(), { retries: 0 });
