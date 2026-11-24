@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-nats",
-  "version": "2.0.9",
+  "version": "2.0.10",
   "description": "The NATS JetStream driver of the Leyyo broker, through the official nats.js client",
   "keywords": [
     "leyyo",
@@ -11,13 +11,13 @@
     "x-be-component",
     "x-mr-child"
   ],
-  "homepage": "https://github.com/leyyonet/broker-mono#readme",
+  "homepage": "https://github.com/leyyo-dev/broker-mono#readme",
   "bugs": {
-    "url": "https://github.com/leyyonet/broker-mono/issues"
+    "url": "https://github.com/leyyo-dev/broker-mono/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/leyyonet/broker-mono.git",
+    "url": "git+https://github.com/leyyo-dev/broker-mono.git",
     "directory": "workspaces/nats"
   },
   "license": "ISC",
