@@ -504,7 +504,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   /**
    * Receives and handles messages until it is stopped. A failed receive is logged, reported to the
    * connection (only `BrokerUnavailableError` marks the broker down) and tried again after a
-   * growing wait; the first receive that works again reports the broker up.
+   * growing wait; the first receive that works again reports the broker up. A stop ends the batch
+   * at its next message: the messages not begun yet are given back unhandled.
    */
   private async _loop(
     firstUrl: string,
@@ -570,7 +571,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       try {
         for (const [index, message] of messages.entries()) {
           const group = this._isFifo() ? message.Attributes?.MessageGroupId : undefined;
-          if (group !== undefined && failedGroups.has(group)) {
+          // A consumer that stops handles no further message of the batch: the rest is given
+          // back at once, so the stop never waits for them and another consumer takes them.
+          if (isStopped() || (group !== undefined && failedGroups.has(group))) {
             keeps[index]?.stop();
             await this._release(url, message.ReceiptHandle ?? '');
             continue;
@@ -843,7 +846,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             {
               value: message.Body ?? '',
               headers: {
-                'dlq-error': error.name,
+                'dlq-error': this.errorNameOf(error),
                 'dlq-attempts': '0',
                 'dlq-topic': topic,
               },

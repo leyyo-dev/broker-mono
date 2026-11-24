@@ -328,13 +328,28 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     let reopening: Promise<void> | undefined;
     let lastError: unknown;
     // Closes in a row without a message between them: the wait before the next open grows.
-    const state = { failures: 0 };
+    // `inChain`: the messages handled or waiting in the chain.
+    const state = { failures: 0, inChain: 0 };
     subscription.on('message', (message: Message) => {
       state.failures = 0;
       // A message that cannot be settled (the stream closed under its ack) is logged; the chain
       // goes on with the next one and never rejects unobserved.
+      // A message that comes while another one is handled waits for it in the chain.
+      const isWaiting = state.inChain > 0;
+      state.inChain++;
       chain = chain
-        .then(() => this._handleOne(topic, message, options))
+        .then(() => {
+          if (isWaiting && stopping.aborted) {
+            // A stopped consumer begins no message that waited behind another: it is given back
+            // at once, so the stop never waits for it; the one in hand still finishes.
+            message.nack();
+            return undefined;
+          }
+          return this._handleOne(topic, message, options);
+        })
+        .finally(() => {
+          state.inChain--;
+        })
         .catch((e: unknown) => {
           log.error('a message could not be settled', e, { topic, group: options.group });
         });

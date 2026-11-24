@@ -463,6 +463,88 @@ describe('consumers', () => {
     }
   });
 
+  test('[broker-t289] a stop gives back the message waiting for a slot unhandled (NAK); the one in hand finishes', async () => {
+    const broker = offline('stop-waiting', { concurrency: 1 });
+    const queue: unknown[] = [];
+    let wake: () => void = () => undefined;
+    let isClosed = false;
+    const messages = {
+      close: () => {
+        isClosed = true;
+        wake();
+        return Promise.resolve();
+      },
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          while (queue.length === 0 && !isClosed) {
+            await new Promise<void>((r) => {
+              wake = r;
+            });
+          }
+          if (isClosed) {
+            return;
+          }
+          yield queue.shift();
+        }
+      },
+    };
+    (broker as unknown as { _connected: unknown })._connected = {
+      jsm: { consumers: { add: () => Promise.resolve({ name: 'billing_invoices' }) } },
+      js: {
+        consumers: {
+          get: () => Promise.resolve({ consume: () => Promise.resolve(messages) }),
+        },
+      },
+    };
+    const acks: number[] = [];
+    const naks: number[] = [];
+    const message = (index: number): object => ({
+      headers: undefined,
+      seq: index,
+      info: { stream: 'orders_order-placed', streamSequence: index },
+      string: () => '{}',
+      working: () => undefined,
+      ack: () => {
+        acks.push(index);
+      },
+      nak: () => {
+        naks.push(index);
+      },
+    });
+    let handled = 0;
+    let finish: () => void = () => undefined;
+    const options = {
+      group: 'billing.invoices',
+      topics: ['orders.order-placed'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage: () => {
+        handled++;
+        return new Promise<void>((r) => {
+          finish = r;
+        });
+      },
+    };
+    const inner = broker as unknown as {
+      _startStream(topic: string, options: object): Promise<unknown>;
+      _stopRun(run: unknown, options: object): Promise<void>;
+    };
+    const run = await inner._startStream('orders.order-placed', options);
+    queue.push(message(0), message(1));
+    wake();
+    await vi.waitFor(() => {
+      assert.equal(handled, 1);
+    });
+    // The second message waits for the slot of the first while the run stops.
+    await testTool.settle(10);
+    const stopping = inner._stopRun(run, options);
+    finish();
+    await stopping;
+    assert.equal(handled, 1);
+    testMatch.same(acks, [0]);
+    testMatch.same(naks, [1]);
+  });
+
   test('[broker-t241] a timeout, a message too large or a full stream fails the call only, not the connection', () => {
     const broker = offline('limits');
     const map = (e: unknown): unknown =>
@@ -537,6 +619,7 @@ describe('a consumer whose loop ends', () => {
         done: Promise.resolve(),
         stream: 'orders_order-placed',
         name: 'billing_invoices',
+        stopping: new AbortController(),
       });
     inner._restartStream = () => Promise.reject(new Error('the run could not close'));
     const unhandled: unknown[] = [];

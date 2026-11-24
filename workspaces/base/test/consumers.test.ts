@@ -1,6 +1,13 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { DeveloperError, HandlerTimeoutError, logger } from '@leyyo/core';
+import {
+  ConflictError,
+  DeveloperError,
+  ErrorDef,
+  findByFqn,
+  HandlerTimeoutError,
+  logger,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BrokerSetup,
@@ -232,7 +239,7 @@ describe('handler timeout, limits and data versions', () => {
     await broker.drain();
     const dead = broker.native.get('orders.order-slow.dlq') ?? [];
     assert.equal(dead.length, 1);
-    assert.equal(dead[0]?.headers['dlq-error'], 'HandlerTimeoutError');
+    assert.equal(dead[0]?.headers['dlq-error'], 'leyyo.core.HandlerTimeoutError');
     await broker.close();
   });
 
@@ -322,7 +329,11 @@ describe('handler timeout, limits and data versions', () => {
         d.headers['dlq-error'],
         d.headers['dlq-attempts'],
       ]),
-      ['NaN', '0', '-1', '1.5', ''].map((v) => [v, 'BrokerDataVersionInvalidError', '0']),
+      ['NaN', '0', '-1', '1.5', ''].map((v) => [
+        v,
+        'leyyo.broker.BrokerDataVersionInvalidError',
+        '0',
+      ]),
     );
     await assert.rejects(
       broker.publish('orders.order-versioned', { data: 1, dataVersion: 0 }),
@@ -449,7 +460,7 @@ describe('timed-out handlers', () => {
     assert.equal(most, 1);
     const dead = broker.native.get('orders.order-honoured.dlq') ?? [];
     assert.equal(dead.length, 1);
-    assert.equal(dead[0]?.headers['dlq-error'], 'HandlerTimeoutError');
+    assert.equal(dead[0]?.headers['dlq-error'], 'leyyo.core.HandlerTimeoutError');
     await broker.close();
   });
 
@@ -590,6 +601,103 @@ describe('wave 4 leftovers', () => {
       send('orders.never-made', []),
       testMatch.error({ code: 'leyyo.broker.memory.unknown-topic' }),
     );
+    await broker.close();
+  });
+});
+
+/** An error with an FQN, as the errors of an application are declared. */
+@ErrorDef({ message: 'Order {{orderId}} is locked', fqn: 'leyyo.broker.test.OrderLockedError' })
+class OrderLockedError extends ConflictError {}
+
+describe('stopping running handlers', () => {
+  /** A handler that ends only when its signal is aborted, failing with its reason. */
+  const honouring = (signals: AbortSignal[]) => (m: BrokerMessage) => {
+    signals.push(m.signal);
+    return new Promise<void>((_resolve, reject) => {
+      m.signal.addEventListener('abort', () => {
+        reject(m.signal.reason as Error);
+      });
+    });
+  };
+
+  test('[broker-t284] a stop aborts the running try; it ends at once, is not tried again nor dead-lettered', async () => {
+    const broker = BrokerMemory.create('stop-running')
+      .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 60_000 })
+      .attach();
+    await broker.connect();
+    const signals: AbortSignal[] = [];
+    const subscription = await broker.subscribe({
+      topics: 'orders.order-running',
+      purpose: 'billing',
+      handler: honouring(signals),
+    });
+    await broker.publish('orders.order-running', { data: 1 });
+    await testTool.until(() => signals.length === 1);
+    const startedAt = performance.now();
+    await subscription.stop();
+    assert.ok(performance.now() - startedAt < 1000);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0]?.aborted, true);
+    assert.ok(signals[0].reason instanceof BrokerUnavailableError);
+    testMatch.same(broker.native.get('orders.order-running.dlq'), []);
+    await broker.close();
+  });
+
+  test('[broker-t285] close() aborts the running tries of every consumer, but not the try of the handler that closes', async () => {
+    const broker = BrokerMemory.create('close-running')
+      .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 60_000 })
+      .attach();
+    await broker.connect();
+    const signals: AbortSignal[] = [];
+    await broker.subscribe({
+      topics: 'orders.order-waiting',
+      purpose: 'billing',
+      handler: honouring(signals),
+    });
+    let ownSignal: AbortSignal | undefined;
+    let closing: Promise<void> | undefined;
+    await broker.subscribe({
+      topics: 'orders.order-closing',
+      purpose: 'shipping',
+      handler: async (m) => {
+        ownSignal = m.signal;
+        closing = broker.close();
+        await closing;
+      },
+    });
+    await broker.publish('orders.order-waiting', { data: 1 });
+    await testTool.until(() => signals.length === 1);
+    const startedAt = performance.now();
+    await broker.publish('orders.order-closing', { data: 1 });
+    await testTool.until(() => closing !== undefined);
+    await closing;
+    await testTool.until(() => signals[0]?.aborted === true);
+    assert.ok(performance.now() - startedAt < 1000);
+    assert.ok(signals[0]?.reason instanceof BrokerUnavailableError);
+    assert.equal(ownSignal?.aborted, false);
+    testMatch.same(broker.native.get('orders.order-waiting.dlq'), []);
+  });
+
+  test('[broker-t287] dlq-error holds the FQN of the error class, so it revives; the class name without one', async () => {
+    const broker = BrokerMemory.create('dlq-fqn').configure({ retries: 0 }).attach();
+    await broker.connect();
+    await broker.subscribe({
+      topics: 'orders.order-locked',
+      purpose: 'billing',
+      handler: () => Promise.reject(new OrderLockedError({ orderId: 7 })),
+    });
+    await broker.subscribe({
+      topics: 'orders.order-plain',
+      purpose: 'shipping',
+      handler: () => Promise.reject(new Error('plain')),
+    });
+    await broker.publish('orders.order-locked', { data: 1 });
+    await broker.publish('orders.order-plain', { data: 1 });
+    await broker.drain();
+    const locked = broker.native.get('orders.order-locked.dlq')?.[0]?.headers['dlq-error'];
+    assert.equal(locked, 'leyyo.broker.test.OrderLockedError');
+    assert.equal(findByFqn(locked), OrderLockedError);
+    assert.equal(broker.native.get('orders.order-plain.dlq')?.[0]?.headers['dlq-error'], 'Error');
     await broker.close();
   });
 });

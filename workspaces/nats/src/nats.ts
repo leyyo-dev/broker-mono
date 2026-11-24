@@ -77,6 +77,8 @@ interface StreamRun {
   readonly done: Promise<void>;
   readonly stream: string;
   readonly name: string;
+  /** Aborted when the run stops: a message that waits for a free slot is given back unhandled. */
+  readonly stopping: AbortController;
 }
 
 const ID_HEADER = 'Nats-Msg-Id';
@@ -514,6 +516,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   /** Stops one run of a loop; a broadcast consumer is removed with it. */
   private async _stopRun(run: StreamRun, options: WireConsumerOptions): Promise<void> {
+    run.stopping.abort();
     await run.messages.close();
     await run.done;
     if (options.isBroadcast && this._connected !== undefined) {
@@ -547,6 +550,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     // `BROADCAST_INACTIVE_MS` offline) ends the loop instead of waiting for it forever: the loop is
     // reported down and starts again with a growing wait, creating its consumer again.
     const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
+    const stopping = new AbortController();
     const done = (async () => {
       const running = new Set<Promise<void>>();
       try {
@@ -559,6 +563,12 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
             await Promise.race(running);
           }
           clearInterval(waiting);
+          if (stopping.signal.aborted) {
+            // The run stops: a message taken while it waited for a slot is not begun, so the
+            // stop never waits for it; the server sends it again at once.
+            message.nak();
+            continue;
+          }
           const one: Promise<void> = this._handleOne(topic, message, options, ackWaitMs, lease)
             .catch((e: unknown) => {
               log.error('a message could not be settled', e, { stream, group: options.group });
@@ -574,7 +584,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     })().catch((e: unknown) => {
       log.error('a consumer stopped', e, { stream, group: options.group });
     });
-    return { messages, done, stream, name };
+    return { messages, done, stream, name, stopping };
   }
 
   /** The consumer's name: the durable one of a group, or the one the server gave a broadcast. */

@@ -283,7 +283,7 @@ describe('a body that is not an SNS envelope', () => {
         topicArn: `${aws.account}:${BrokerAws.topicNameOf('orders.order-created.dlq')}`,
         message: 'not json',
         headers: {
-          'dlq-error': 'BrokerEnvelopeInvalidError',
+          'dlq-error': 'leyyo.broker.aws.BrokerEnvelopeInvalidError',
           'dlq-attempts': '0',
           'dlq-topic': 'orders.order-created',
         },
@@ -371,6 +371,52 @@ describe('a batch of messages', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test('[broker-t286] a stop ends a batch at its next message: the rest is given back unhandled', async () => {
+    const arn = `arn:aws:sns:eu-central-1:123456789012:${BrokerAws.topicNameOf('orders.order-created')}`;
+    const envelope = (id: string) => ({
+      Body: JSON.stringify({ TopicArn: arn, Message: '{}', MessageId: id }),
+      ReceiptHandle: `r-${id}`,
+    });
+    const aws = fakeAws([envelope('1'), envelope('2'), envelope('3')]);
+    const broker = BrokerAws.create('batch-stop')
+      .configure({ region: 'eu-central-1', concurrency: 3 })
+      .attach();
+    await broker.connect();
+    let handled = 0;
+    let finish: () => void = () => undefined;
+    const consumer = await (broker as unknown as Consuming).consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage: () => {
+        handled++;
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    await vi.waitFor(() => {
+      assert.equal(handled, 1);
+    });
+    const stopping = consumer.stop();
+    finish();
+    await stopping;
+    await broker.close();
+    assert.equal(handled, 1);
+    const deleted = aws.sqsCommands
+      .filter((c) => c instanceof sqs.DeleteMessageCommand)
+      .map((c) => c.input.ReceiptHandle);
+    testMatch.same(deleted, ['r-1']);
+    const givenBack = aws.sqsCommands
+      .filter(
+        (c): c is InstanceType<typeof sqs.ChangeMessageVisibilityCommand> =>
+          c instanceof sqs.ChangeMessageVisibilityCommand && c.input.VisibilityTimeout === 0,
+      )
+      .map((c) => c.input.ReceiptHandle);
+    testMatch.same(givenBack, ['r-2', 'r-3']);
   });
 });
 

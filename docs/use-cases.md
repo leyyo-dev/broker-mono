@@ -58,7 +58,8 @@ is a script nobody shares.
 
 **What Leyyo offers.** Every driver retries a failed message (`retries`, 3 by default) with a
 doubling wait (`retryDelayMs` 1000 up to `retryMaxDelayMs` 30000), then moves it to `<topic>.dlq`
-with `dlq-error`, `dlq-attempts` and `dlq-topic` headers. `broker.replay(topic, { limit, idleMs })`
+with `dlq-error` (the FQN of the error class, so `findByFqn` revives it), `dlq-attempts` and
+`dlq-topic` headers. `broker.replay(topic, { limit, idleMs })`
 moves the dead letters back, also as a task:
 
 ```bash
@@ -75,7 +76,7 @@ leyyo run broker.replay orders.order-created --limit 500
 - A replay sends each message before it leaves the dead letters: a stop sends it twice, never
   loses it; a second replay moves only what came since.
 
-**broker-u16** broker-t117, broker-t180, broker-t175, broker-t177
+**broker-u16** broker-t117, broker-t180, broker-t175, broker-t177, broker-t287
 
 **broker-e265** broker-t118, broker-t179, broker-t101, broker-t255, broker-t256, broker-t41
 
@@ -270,7 +271,9 @@ else the pod does) or add a feature flag to every handler.
 
 **What Leyyo offers.** With `MESSAGING_COMMANDS=broker`, the readers take `broker.pause-reader` and
 `broker.resume-reader` from the hub of `@leyyo/core`. A command names readers by service, pod,
-source, topic and group. A pod that starts while a pause holds starts paused.
+source, topic and group. A pod that starts while a pause holds starts paused. A pause stops the
+consumer like a stop: the signals of its running handlers abort and their messages come again
+from the broker.
 
 **What it brings.**
 
@@ -417,20 +420,30 @@ touches them; the tuning fields (retries, waits, timeouts) stay open and apply t
 
 **broker-u27** broker-t213, broker-t254, broker-t233, broker-t40, broker-t195, broker-t76
 
-## Stop running handlers on shutdown (planned, todo [5])
+## Stop running handlers on shutdown
 
 **Situation.** A pod is told to stop. Its handlers are in the middle of their work; the drain
 should tell them to stop, not wait out the full handler timeout.
 
 **In NestJS.** `enableShutdownHooks` closes the transports; running handlers are not told.
 
-**What is planned.** Today `close()` aborts only the waits between tries, not the running try, and
-the AWS batch loop finishes the rest of a batch. The plan is to abort the running handlers' signals
-on shutdown, so a drain is as short as the handlers allow.
+**What Leyyo offers.** A stop of a subscription, a pause and `close()` abort the `message.signal`
+of the running tries with `BrokerUnavailableError` (`op: 'stop'`). Such a try is not tried again
+in the process and never goes to the dead letters: the message fails back to the driver and comes
+again. The messages a driver holds but has not begun are given back at once: the rest of an SQS or
+Service Bus batch, a NATS message waiting for a slot (`nak`), the Pub/Sub messages queued behind
+the one in hand (`nack`).
 
-**broker-u28**
+**What it brings.**
 
-**broker-e282** broker-t101
+- A drain is as short as the handlers allow; a handler that ignores its signal is still waited for
+  up to its timeout.
+- A stop never sends a message to the dead letters, nor loses one.
+- The handler that stops its own subscription or closes its own broker keeps its signal.
+
+**broker-u28** broker-t284, broker-t286, broker-t288, broker-t289, broker-t290
+
+**broker-e282** broker-t101, broker-t285
 
 ## At parity with NestJS
 

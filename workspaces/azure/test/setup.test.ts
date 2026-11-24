@@ -275,6 +275,79 @@ describe('receiving', () => {
   });
 });
 
+describe('stopping', () => {
+  test('[broker-t288] a stop ends a batch at its next message: the rest is given back unhandled', async () => {
+    const broker = BrokerAzure.create('batch-stop')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
+      .attach();
+    const batch = ['one', 'two', 'three'].map((id) => ({
+      messageId: id,
+      body: Buffer.from(`"${id}"`),
+      applicationProperties: {},
+    }));
+    let isReceived = false;
+    const completed: unknown[] = [];
+    const abandoned: unknown[] = [];
+    const receiver = {
+      receiveMessages: () => {
+        if (!isReceived) {
+          isReceived = true;
+          return Promise.resolve(batch);
+        }
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            resolve([]);
+          }, 20),
+        );
+      },
+      completeMessage: (m: { messageId: string }) => {
+        completed.push(m.messageId);
+        return Promise.resolve();
+      },
+      abandonMessage: (m: { messageId: string }) => {
+        abandoned.push(m.messageId);
+        return Promise.resolve();
+      },
+      close: () => Promise.resolve(),
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      messages: { createReceiver: () => receiver, close: () => Promise.resolve() },
+      admin: { subscriptionExists: () => Promise.resolve(true) },
+    };
+    let handled = 0;
+    let finish: () => void = () => undefined;
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => {
+          handled++;
+          return new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        },
+      });
+      await vi.waitFor(() => {
+        assert.equal(handled, 1);
+      });
+      const stopping = consumer.stop();
+      finish();
+      await stopping;
+    } finally {
+      inner._client = undefined;
+    }
+    assert.equal(handled, 1);
+    testMatch.same(completed, ['one']);
+    testMatch.same(abandoned, ['two', 'three']);
+  });
+});
+
 describe('sealed fields', () => {
   test('[broker-t76] the connection fields are sealed, so a change while running never touches them; tuning fields stay open', () => {
     const sealed = registry

@@ -60,9 +60,11 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
   no order.
 - A broadcast group (`isBroadcast`) gets subscriptions that are removed when it stops, or a day
   after its instance is gone.
-- A consumer that stops lets the messages in hand finish and acknowledges them (`closeOptions`
-  `WAIT` of the library) instead of giving them back (`NACK`, the library's default), so no
-  message is handled twice because of a stop.
+- A consumer that stops lets the message in hand finish (its handler's signal is aborted) and
+  settles it as it ended (`closeOptions` `WAIT` of the library, not the library's default `NACK` of
+  everything), so a message handled to its end is never given back because of a stop. The
+  messages queued behind it are not begun: they are given back at once (`NACK`), so the stop never
+  waits for them.
 - `<topic>.dlq` has a subscription of its own, so dead letters are kept (7 days, the most Pub/Sub
   allows).
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to

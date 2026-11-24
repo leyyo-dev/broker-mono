@@ -507,7 +507,10 @@ export class BrokerAzure extends BrokerBase<
     });
   }
 
-  /** Handles the messages of a receiver until it has none for a moment (or a message fails). */
+  /**
+   * Handles the messages of a receiver until it has none for a moment, a message fails, or the
+   * consumer stops (then at the next message of the batch, the rest given back).
+   */
   private async _drain(
     receiver: ServiceBusReceiver,
     topic: string,
@@ -520,6 +523,12 @@ export class BrokerAzure extends BrokerBase<
         return;
       }
       for (const [index, message] of batch.entries()) {
+        if (isStopped()) {
+          // A consumer that stops handles no further message of the batch: the rest is given
+          // back at once, so the stop never waits for them.
+          await Promise.allSettled(batch.slice(index).map((m) => receiver.abandonMessage(m)));
+          return;
+        }
         if (!(await this._handleOne(receiver, topic, message, options))) {
           // The rest come again after the failed one, so the order holds.
           await Promise.allSettled(batch.slice(index + 1).map((m) => receiver.abandonMessage(m)));

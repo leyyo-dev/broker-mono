@@ -4,6 +4,7 @@ import {
   connections,
   correlation,
   DeveloperError,
+  getFqn,
   HandlerTimeoutError,
   type HookSet,
   logger,
@@ -159,6 +160,11 @@ interface Turns {
 /** One message of a subscription being handled. */
 interface Turn {
   readonly owner: Turns;
+  /**
+   * Aborted when its consumer stops or the broker closes: the running try's signal is aborted
+   * with it, and the message is not tried again here (it comes again).
+   */
+  readonly stopping: AbortController;
 }
 
 /** A running consumer: what aborts the waits between its tries, and its handlers' turns. */
@@ -213,9 +219,14 @@ export interface BrokerMessage<D = unknown> {
   readonly dataVersion: number;
   readonly headers: Readonly<Record<string, string>>;
   /**
-   * Aborted, with `HandlerTimeoutError`, when the try runs longer than its `handlerTimeoutMs`; each
-   * try gets a signal of its own. Pass it to the calls the handler makes (`fetch`, drivers) or
-   * check it between steps, and stop when it is aborted; a handler that ignores it keeps running.
+   * Aborted, with `HandlerTimeoutError`, when the try runs longer than its `handlerTimeoutMs`; with
+   * `BrokerUnavailableError` (`op: 'stop'`) when its consumer stops or the broker closes (a pause,
+   * `stop()`, `close()` at shutdown), so a drain does not wait for the whole timeout. Each try gets
+   * a signal of its own. Pass it to the calls the handler makes (`fetch`, drivers) or check it
+   * between steps, and stop when it is aborted; a handler that ignores it keeps running, and the
+   * stop waits for it up to its timeout. A try stopped this way is not tried again in the process
+   * and never goes to the dead letters: the message comes again. The handler of a consumer that
+   * stops its own subscription or closes its own broker keeps its signal.
    */
   readonly signal: AbortSignal;
 }
@@ -683,6 +694,19 @@ export abstract class BrokerBase<
   }
 
   /**
+   * The name a dead letter keeps of the error that sent it there (`dlq-error`): the FQN of its
+   * class (`getFqn` of `@leyyo/core`), like the errors of the answers, so the other side revives
+   * it; the class name for a class without one, the type for a value that is not an `Error`. For
+   * a driver that moves a message to the dead letters itself.
+   */
+  protected errorNameOf(error: unknown): string {
+    if (!(error instanceof Error)) {
+      return typeof error;
+    }
+    return getFqn(error.constructor) ?? error.name;
+  }
+
+  /**
    * The headers a dead letter keeps (`_storedHeaders`): those without credentials. For a driver
    * that moves a message to the dead letters itself.
    */
@@ -749,8 +773,9 @@ export abstract class BrokerBase<
     await Promise.allSettled(readers.map((r) => r.queue));
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
-    consumers.forEach(([, { controller }]) => {
+    consumers.forEach(([, { controller, turns }]) => {
       controller.abort();
+      this._stopTurns(turns);
     });
     // From a handler, its own consumer's stop waits for that handler: it is not waited for.
     const isFromHandler = consumers.some(([, { turns }]) => this._isOwnTurn(turns));
@@ -1277,10 +1302,20 @@ export abstract class BrokerBase<
             signal: callSignal,
             onMessage: (topic, wire) => {
               readers.get(topic)?.();
-              const turn: Turn = { owner: turns };
+              const turn: Turn = { owner: turns, stopping: new AbortController() };
               turns.active.add(turn);
               return this._brokerTurns
-                .run(turn, () => this._handle(topic, group, wire, options.handler, retry, signal))
+                .run(turn, () =>
+                  this._handle(
+                    topic,
+                    group,
+                    wire,
+                    options.handler,
+                    retry,
+                    signal,
+                    turn.stopping.signal,
+                  ),
+                )
                 .finally(() => {
                   turns.active.delete(turn);
                 });
@@ -1391,6 +1426,9 @@ export abstract class BrokerBase<
   private async _stopConsumer(consumer: WireConsumer): Promise<void> {
     const entry = this._brokerConsumers.get(consumer);
     entry?.controller.abort();
+    if (entry !== undefined) {
+      this._stopTurns(entry.turns);
+    }
     this._brokerConsumers.delete(consumer);
     await this._stopWire(consumer, entry !== undefined && this._isOwnTurn(entry.turns));
   }
@@ -1411,6 +1449,20 @@ export abstract class BrokerBase<
         driver: this.tech,
       });
     });
+  }
+
+  /**
+   * Aborts the running tries of a consumer that stops (their handlers' signals), so its stop does
+   * not wait for their whole timeout. The caller's own try, when a handler stops its own consumer
+   * or closes its broker, keeps running: it asked for the stop and ends by itself.
+   */
+  private _stopTurns(turns: Turns): void {
+    const own = this._brokerTurns.getStore();
+    for (const turn of turns.active) {
+      if (turn !== own) {
+        turn.stopping.abort(new BrokerUnavailableError({ broker: this.name, op: 'stop' }));
+      }
+    }
   }
 
   /**
@@ -1634,9 +1686,10 @@ export abstract class BrokerBase<
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
     signal: AbortSignal,
+    stopping: AbortSignal,
   ): Promise<void> {
     const startedAt = performance.now();
-    const result = await this._consume(topic, group, wire, handler, retry, signal);
+    const result = await this._consume(topic, group, wire, handler, retry, signal, stopping);
     brokerMetrics.consumed(this.name, topic, result, (performance.now() - startedAt) / 1000);
   }
 
@@ -1644,7 +1697,9 @@ export abstract class BrokerBase<
    * Runs the handler with retries, then sends the message to the dead letters; answers how it
    * ended. A message whose `data-version` is not a positive integer goes to the dead letters
    * without a try (`BrokerDataVersionInvalidError`), like one whose data is not JSON. When the consumer
-   * stops (`signal`) between two tries, it fails: not handled, it comes again.
+   * stops (`signal`) between two tries, it fails: not handled, it comes again. When it stops while a
+   * try runs (`stopping`), that try's signal is aborted, and the message fails the same way, never
+   * tried again or dead-lettered here.
    */
   private async _consume<D>(
     topic: string,
@@ -1653,6 +1708,7 @@ export abstract class BrokerBase<
     handler: (message: BrokerMessage<D>) => Promise<void>,
     retry: RetryPolicy,
     signal: AbortSignal,
+    stopping: AbortSignal,
   ): Promise<ConsumeResult> {
     const { retries } = retry;
     const version = wire.headers['data-version'];
@@ -1689,6 +1745,8 @@ export abstract class BrokerBase<
     let overrun: Promise<void> | undefined;
     // A function: the driver aborts the lease meanwhile, which the compiler does not see.
     const isLost = (): boolean => wire.leaseLost?.aborted === true;
+    // A function too: the consumer stops meanwhile.
+    const isStopping = (): boolean => stopping.aborted;
     while (message !== undefined && attempts <= retries) {
       if (isLost()) {
         // Another consumer has it now: no try here (fencing), not even a first one.
@@ -1703,6 +1761,10 @@ export abstract class BrokerBase<
           broker: this.name,
           op: 'lease',
         });
+      }
+      if (isStopping()) {
+        // The consumer stops: no try begins, the message comes again.
+        throw BrokerUnavailableError.from(stopping.reason, { broker: this.name, op: 'consume' });
       }
       attempts++;
       const current = message;
@@ -1727,6 +1789,7 @@ export abstract class BrokerBase<
                 overrun = running;
               },
               wire.leaseLost,
+              stopping,
             );
           },
           correlationId === undefined ? {} : { correlationId },
@@ -1766,6 +1829,17 @@ export abstract class BrokerBase<
             },
           );
           throw e;
+        }
+        if (isStopping()) {
+          // The consumer stopped while the try ran: not tried again, never a dead letter here.
+          log.warn('a consumer stopped while its handler ran; the message comes again', e, {
+            broker: this.name,
+            driver: this.tech,
+            topic,
+            group,
+            attempt,
+          });
+          throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
         }
         // Data that breaks its type does not get better by trying again.
         if (e instanceof ValidationError) {
@@ -1812,7 +1886,7 @@ export abstract class BrokerBase<
       topic,
       attempts,
     });
-    const name = lastError instanceof Error ? lastError.name : typeof lastError;
+    const name = this.errorNameOf(lastError);
     try {
       await this.bounded('dead-letter', () =>
         this.send(topic + DLQ, [
@@ -1874,15 +1948,26 @@ export abstract class BrokerBase<
    * Runs a try of a handler with a signal of its own. A try that takes longer than `timeoutMs`
    * fails with `HandlerTimeoutError`: its signal is aborted with it, and the failure is answered
    * once the handler ended or `graceMs` passed. A handler still running then is given to
-   * `onOverrun`, so the caller never starts another try next to it.
+   * `onOverrun`, so the caller never starts another try next to it. A consumer that stops
+   * (`stopping`) aborts the signal too, with its reason; the try is still waited for, up to its
+   * timeout, so a handler that honours its signal ends the stop at once.
    */
   private async _timed(
     work: (signal: AbortSignal) => Promise<void>,
     retry: RetryPolicy,
     onOverrun: (running: Promise<void>) => void,
     lease?: AbortSignal,
+    stopping?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
+    const onStop = (): void => {
+      controller.abort(stopping?.reason);
+    };
+    if (stopping?.aborted === true) {
+      onStop();
+    } else {
+      stopping?.addEventListener('abort', onStop, { once: true });
+    }
     // A handler that throws at once fails like one that rejects.
     const running = Promise.resolve().then(() => work(controller.signal));
     const state = { isSettled: false };
@@ -1910,6 +1995,7 @@ export abstract class BrokerBase<
       if (onLost !== undefined) {
         lease?.removeEventListener('abort', onLost);
       }
+      stopping?.removeEventListener('abort', onStop);
     }
     const isLost = lease?.aborted === true && !state.isSettled;
     if (!isTimedOut && !isLost) {

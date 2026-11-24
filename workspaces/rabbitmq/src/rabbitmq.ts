@@ -457,7 +457,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           value: wire.value,
           headers: {
             ...this.storedHeadersOf(wire.headers),
-            'dlq-error': error instanceof Error ? error.name : typeof error,
+            'dlq-error': this.errorNameOf(error),
             'dlq-attempts': String(delivery),
             'dlq-topic': topic,
           },

@@ -201,6 +201,63 @@ describe('stopping', () => {
     assert.equal(closeOptions?.behavior, 'WAIT');
     testMatch.same(acks, ['ack']);
   });
+
+  test('[broker-t290] a stop gives back the messages queued behind the one in hand (NACK); that one finishes', async () => {
+    const broker = BrokerGcp.create('stop-queued')
+      .configure({ projectId: 'local', concurrency: 3 })
+      .attach();
+    const events = new Map<string, (value: unknown) => void>();
+    const settled: string[] = [];
+    const subscription = {
+      on: (event: string, listener: (value: unknown) => void) => {
+        events.set(event, listener);
+      },
+      close: () => Promise.resolve(),
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: () => Promise.resolve(),
+      subscription: () => subscription,
+    };
+    let handled = 0;
+    let finish: () => void = () => undefined;
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => {
+          handled++;
+          return new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        },
+      });
+      for (const id of ['1', '2', '3']) {
+        events.get('message')?.({
+          id,
+          attributes: {},
+          data: Buffer.from('1'),
+          ack: () => void settled.push(`ack-${id}`),
+          nack: () => void settled.push(`nack-${id}`),
+        });
+      }
+      await vi.waitFor(() => {
+        assert.equal(handled, 1);
+      });
+      const stopping = consumer.stop();
+      finish();
+      await stopping;
+    } finally {
+      inner._client = undefined;
+    }
+    assert.equal(handled, 1);
+    testMatch.same(settled, ['ack-1', 'nack-2', 'nack-3']);
+  });
 });
 
 describe('sealed fields', () => {
