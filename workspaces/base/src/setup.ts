@@ -179,7 +179,6 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
         },
       );
     }
-    this._isUsed = true;
     const settings = sourceSettings.of(
       this._given.value,
       this._own,
@@ -190,6 +189,9 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
     if (this._hooks !== undefined) {
       built.$leyyo.setHooks(this._hooks);
     }
+    // Used only once built: a build that fails leaves the setup open, so the start reports
+    // the real error, not `leyyo.core.setup.attached`.
+    this._isUsed = true;
     return built;
   }
 
