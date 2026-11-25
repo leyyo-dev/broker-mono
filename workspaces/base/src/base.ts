@@ -1,5 +1,6 @@
 import {
   asl,
+  callHandler,
   BaseError,
   connections,
   correlation,
@@ -1780,6 +1781,7 @@ export abstract class BrokerBase<
               attempt,
               ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
             });
+            callHandler.set('source', topic);
             propagation.fromInbound(wire.headers, { trusted });
             wire.writeCallFields?.();
             return this._timed(
