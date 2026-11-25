@@ -13,6 +13,7 @@ import {
   type IoOptions,
   type MessagingTarget,
   type UniversalDecorator,
+  typeRecords,
 } from '@leyyo/core';
 import { brokers } from './pool.ts';
 
@@ -188,11 +189,22 @@ function install(cls: AnyClass, options: ProducerOptions): void {
     const spec = entry.options as PublishSpec;
     const [input] =
       inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
-    const type = (input?.options as IoOptions | undefined)?.type;
+    const given = (input?.options as IoOptions | undefined)?.type;
+    // Without @Input the data is checked against the method's recorded input (types.json of
+    // leyyo gen), as the receiver of the same type checks it; the record is read at the first send.
+    let recorded: string | undefined | null = null;
+    const checked = (data: unknown): unknown => {
+      if (given === undefined && recorded === null) {
+        const input = typeRecords.signatureOf(cls, member)?.input;
+        recorded = input === 'void' || input === 'undefined' ? undefined : input;
+      }
+      const type = given ?? recorded ?? undefined;
+      return type === undefined ? data : parseInput(data, type);
+    };
     Object.defineProperty(proto, member, {
       value: async (data: unknown, produce: ProduceOptions = {}): Promise<void> => {
         await brokers.get(options.broker).publish(spec.topic, {
-          data: type === undefined ? data : parseInput(data, type),
+          data: checked(data),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
           ...(produce.key === undefined ? {} : { key: produce.key }),
           ...(produce.headers === undefined ? {} : { headers: produce.headers }),

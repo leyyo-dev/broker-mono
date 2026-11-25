@@ -1716,9 +1716,6 @@ export abstract class BrokerBase<
     const dataVersion = version === undefined ? 1 : Number(version);
     const isVersionValid =
       version === undefined || (/^[1-9][0-9]*$/.test(version) && Number.isSafeInteger(dataVersion));
-    const correlationId = correlation.fromEvent(wire.headers);
-    // The broker's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
-    const trusted = this.resolved().isBaggageTrusted;
     let lastError: unknown;
     let attempts = 0;
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
@@ -1771,30 +1768,16 @@ export abstract class BrokerBase<
       const current = message;
       const attempt = attempts;
       try {
-        await asl.run(
-          'event',
-          () => {
-            messaging.setAll({
-              system: this.tech,
-              destination: topic,
-              group,
-              attempt,
-              ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
-            });
-            callHandler.set('source', topic);
-            propagation.fromInbound(wire.headers, { trusted });
-            wire.writeCallFields?.();
-            return this._timed(
-              (signal) => handler({ ...current, signal }),
-              retry,
-              (running) => {
-                overrun = running;
-              },
-              wire.leaseLost,
-              stopping,
-            );
-          },
-          correlationId === undefined ? {} : { correlationId },
+        await this._inEvent(topic, group, wire, attempt, () =>
+          this._timed(
+            (signal) => handler({ ...current, signal }),
+            retry,
+            (running) => {
+              overrun = running;
+            },
+            wire.leaseLost,
+            stopping,
+          ),
         );
         return attempt === 1 ? 'ok' : 'retried';
       } catch (e) {
@@ -1875,45 +1858,84 @@ export abstract class BrokerBase<
         }
       }
     }
-    if (topic.endsWith(DLQ)) {
-      log.error('a dead letter could not be handled', lastError, {
+    // The dead-letter step and its lines belong to the message, as its tries do: the event context
+    // of its last try (its correlation id, topic, group and attempt), never the caller's of the
+    // code that delivered it (a memory driver runs in the publisher's context).
+    return this._inEvent(topic, group, wire, attempts, async (): Promise<ConsumeResult> => {
+      if (topic.endsWith(DLQ)) {
+        log.error('a dead letter could not be handled', lastError, {
+          driver: this.tech,
+          topic,
+          attempts,
+        });
+        return 'dropped';
+      }
+      log.error('a message goes to the dead letters', lastError, {
         driver: this.tech,
         topic,
         attempts,
       });
-      return 'dropped';
-    }
-    log.error('a message goes to the dead letters', lastError, {
-      driver: this.tech,
-      topic,
-      attempts,
-    });
-    const name = this.errorNameOf(lastError);
-    try {
-      await this.bounded('dead-letter', () =>
-        this.send(topic + DLQ, [
-          {
-            ...(wire.key === undefined ? {} : { key: wire.key }),
-            value: wire.value,
-            headers: {
-              ...this._storedHeaders(wire.headers),
-              'dlq-error': name,
-              'dlq-attempts': String(attempts),
-              'dlq-topic': topic,
+      const name = this.errorNameOf(lastError);
+      try {
+        await this.bounded('dead-letter', () =>
+          this.send(topic + DLQ, [
+            {
+              ...(wire.key === undefined ? {} : { key: wire.key }),
+              value: wire.value,
+              headers: {
+                ...this._storedHeaders(wire.headers),
+                'dlq-error': name,
+                'dlq-attempts': String(attempts),
+                'dlq-topic': topic,
+              },
             },
-          },
-        ]),
-      );
-    } catch (e) {
-      log.error('a message could not go to the dead letters; it comes again', e, {
-        broker: this.name,
-        driver: this.tech,
-        topic,
-        group,
-      });
-      throw e;
-    }
-    return 'dead-letter';
+          ]),
+        );
+      } catch (e) {
+        log.error('a message could not go to the dead letters; it comes again', e, {
+          broker: this.name,
+          driver: this.tech,
+          topic,
+          group,
+        });
+        throw e;
+      }
+      return 'dead-letter';
+    });
+  }
+
+  /**
+   * Runs `work` in the event context of a message: its messaging fields (system, destination,
+   * group, attempt, message id), its source, the baggage of its headers when trusted and its
+   * correlation id.
+   */
+  private _inEvent<T>(
+    topic: string,
+    group: string,
+    wire: WireMessage,
+    attempt: number,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const correlationId = correlation.fromEvent(wire.headers);
+    // The broker's own setting, or `undefined` to leave it to `PROPAGATION_TRUSTED_KINDS`.
+    const trusted = this.resolved().isBaggageTrusted;
+    return asl.run(
+      'event',
+      () => {
+        messaging.setAll({
+          system: this.tech,
+          destination: topic,
+          group,
+          attempt,
+          ...(wire.messageId === undefined ? {} : { messageId: wire.messageId }),
+        });
+        callHandler.set('source', topic);
+        propagation.fromInbound(wire.headers, { trusted });
+        wire.writeCallFields?.();
+        return work();
+      },
+      correlationId === undefined ? {} : { correlationId },
+    );
   }
 
   private _checkOptions(options: O): void {

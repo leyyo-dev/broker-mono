@@ -1,4 +1,7 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -10,7 +13,10 @@ import {
   defineAslRules,
   DeveloperError,
   Field,
+  Fqn,
   Input,
+  packageAssets,
+  typeRecords,
   messaging,
   NoInput,
   Output,
@@ -148,6 +154,36 @@ describe('listener', () => {
     assert.equal(broker.native.get('orders.order-failed.dlq')?.length, 1);
   });
 
+  test('[broker-t292] the dead-letter step logs in the event context of its message', async () => {
+    const broker = await openMemory();
+    await listeners.mount({ listeners: [OrderListener] });
+    const printed: string[] = [];
+    const spies = (['log', 'warn', 'error'] as const).map((k) =>
+      vi.spyOn(console, k).mockImplementation((text: unknown) => {
+        printed.push(String(text));
+      }),
+    );
+    onTestFinished(() => {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    });
+    await asl.run('test', () => broker.publish('orders.order-failed', { data: {} }), {
+      correlationId: 'c-dlq',
+    });
+    await broker.drain();
+    await testTool.flush();
+    const line = printed.find((p) => p.includes('a message goes to the dead letters'));
+    const parsed = JSON.parse(line ?? '{}') as {
+      context?: Record<string, unknown>;
+      attributes?: Record<string, unknown>;
+    };
+    testMatch.like(parsed, {
+      context: { kind: 'event', correlationId: 'c-dlq' },
+      attributes: { 'messaging.destination.name': 'orders.order-failed' },
+    });
+  });
+
   test('[broker-t118] data that does not pass its input goes to the dead letters without retries', async () => {
     const broker = await openMemory();
     await listeners.mount({ listeners: [OrderListener] });
@@ -226,6 +262,45 @@ describe('producer', () => {
       ValidationError,
     );
     assert.equal(broker.native.get('orders.order-created'), undefined);
+  });
+
+  test('[broker-t291] without @Input the data is checked against the recorded input of types.json', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'leyyo-producer-'));
+    onTestFinished(() => {
+      packageAssets.$testReset();
+      typeRecords.$testReset();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    mkdirSync(join(dir, 'leyyo'));
+    writeFileSync(
+      join(dir, 'leyyo', 'types.json'),
+      JSON.stringify({
+        version: 1,
+        package: { name: 'app' },
+        types: { 'brokertest.BikeRented': { fields: { hours: { type: 'number' } } } },
+        handlers: { 'brokertest.RentalProducer.rented': { input: 'brokertest.BikeRented' } },
+      }),
+    );
+    packageAssets.useAppDir(dir);
+    typeRecords.$testReset();
+    @Producer()
+    @Fqn('brokertest.RentalProducer')
+    class RentalProducer {
+      @Publish('rentals.bike-rented')
+      rented(data: { hours: number }, options?: ProduceOptions): Promise<void> {
+        return published(data, options);
+      }
+    }
+    const broker = await openMemory();
+    await broker.ensureTopics(['rentals.bike-rented']);
+    const producer = new RentalProducer();
+    await assert.rejects(
+      producer.rented({ hours: 'many' } as unknown as { hours: number }),
+      ValidationError,
+    );
+    assert.equal(broker.native.get('rentals.bike-rented')?.length ?? 0, 0);
+    await producer.rented({ hours: 2 });
+    assert.equal(broker.native.get('rentals.bike-rented')?.length, 1);
   });
 
   test('[broker-t125] a producer class is a `producer`', () => {
