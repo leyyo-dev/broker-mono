@@ -1,8 +1,10 @@
 import {
+  type AnyClass,
   asl,
   callHandler,
   BaseError,
   connections,
+  contractNames,
   correlation,
   DeveloperError,
   getFqn,
@@ -746,16 +748,22 @@ export abstract class BrokerBase<
   }
 
   /**
-   * The name a dead letter keeps of the error that sent it there (`dlq-error`): the FQN of its
-   * class (`getFqn` of `@leyyo/core`), like the errors of the answers, so the other side revives
-   * it; the class name for a class without one, the type for a value that is not an `Error`. For
-   * a driver that moves a message to the dead letters itself.
+   * The name a dead letter keeps of the error that sent it there (`dlq-error`), as the answers name
+   * it, so the other side revives it: an error class of Leyyo by `contractNames.nameOf` of
+   * `@leyyo/core` (its FQN, else its class name with the warning `leyyo.core.fqn.missing`), a
+   * revived error by the name it came with, a native one by its FQN or its name, and the type for a
+   * value that is not an `Error`. For a driver that moves a message to the dead letters itself.
    */
   protected errorNameOf(error: unknown): string {
     if (!(error instanceof Error)) {
       return typeof error;
     }
-    return getFqn(error.constructor) ?? error.name;
+    if (error.name !== error.constructor.name) {
+      return error.name;
+    }
+    return error instanceof BaseError
+      ? contractNames.nameOf(error.constructor as AnyClass)
+      : (getFqn(error.constructor) ?? error.name);
   }
 
   /**

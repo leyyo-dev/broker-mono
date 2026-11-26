@@ -1,6 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  BaseError,
   ConflictError,
   DeveloperError,
   ErrorDef,
@@ -702,6 +703,44 @@ describe('stopping running handlers', () => {
     assert.equal(locked, 'leyyo.broker.test.OrderLockedError');
     assert.equal(findByFqn(locked), OrderLockedError);
     assert.equal(broker.native.get('orders.order-plain.dlq')?.[0]?.headers['dlq-error'], 'Error');
+    await broker.close();
+  });
+
+  test('[broker-t307] dlq-error names an error class through contractNames: one without an FQN is warned about, a revived one keeps its name', async () => {
+    class LooseError extends BaseError {}
+    const broker = BrokerMemory.create('dlq-loose').configure({ retries: 0 }).attach();
+    await broker.connect();
+    await broker.subscribe({
+      topics: 'orders.order-loose',
+      purpose: 'billing',
+      handler: () => Promise.reject(new LooseError('loose')),
+    });
+    await broker.subscribe({
+      topics: 'orders.order-revived',
+      purpose: 'shipping',
+      handler: () => {
+        // An error of another service, revived here under the name it came with.
+        const revived = new LooseError('revived');
+        revived.name = 'com.other.OrderGoneError';
+        return Promise.reject(revived);
+      },
+    });
+    const lines = logger.$testCapture();
+    try {
+      await broker.publish('orders.order-loose', { data: 1 });
+      await broker.publish('orders.order-revived', { data: 1 });
+      await broker.drain();
+      testMatch.like(
+        lines.filter((l) => l.error?.params?.['class'] === 'LooseError'),
+        [{ error: { code: 'leyyo.core.fqn.missing' } }],
+      );
+    } finally {
+      logger.$testReset();
+    }
+    const errorOf = (topic: string): string | undefined =>
+      broker.native.get(`${topic}.dlq`)?.[0]?.headers['dlq-error'];
+    assert.equal(errorOf('orders.order-loose'), 'LooseError');
+    assert.equal(errorOf('orders.order-revived'), 'com.other.OrderGoneError');
     await broker.close();
   });
 });
