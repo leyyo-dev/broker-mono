@@ -8,6 +8,7 @@ export {
   BrokerBase,
   RESERVED_HEADERS,
   type BrokerBaseLeyyo,
+  type BrokerConsumerState,
   type BrokerErrorClass,
   type BrokerMessage,
   type BrokerOptions,
@@ -47,6 +48,7 @@ export type { BrokerHook } from './hooks.ts';
 export { BrokerHost } from './host.ts';
 export { brokerMetrics, type BrokerMetrics } from './metrics.ts';
 export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
+export { ConsumerStatusItems, type ConsumerStatus } from './consumer-status.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';
 export {

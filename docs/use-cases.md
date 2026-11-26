@@ -261,6 +261,8 @@ BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
 
 **broker-e275** broker-t132, broker-t138, broker-t55, broker-t58, broker-t216
 
+**broker-e303** broker-t300, broker-t301, broker-t302 — the check also tells whether the consumers of the pod still take messages, and how far behind they are where the driver reads it cheaply; a dead consumer turns the service DEGRADED, a paused one does not
+
 ## Pausing readers from the hub on every pod
 
 **Situation.** A downstream database is being migrated. For an hour, the consumers of

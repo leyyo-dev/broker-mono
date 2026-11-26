@@ -14,6 +14,8 @@ interface Group {
   offset: Map<string, number>;
   chain: Promise<void>;
   isStopped: boolean;
+  /** Set by `$testEnd`: the consumer ended by itself. */
+  hasEnded?: boolean;
   /** The deliveries of the message each topic is at, while it is not handled. */
   readonly deliveries: Map<string, number>;
 }
@@ -67,6 +69,18 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
   protected open(): Promise<void> {
     this._isConnected = true;
     return Promise.resolve();
+  }
+
+  /**
+   * Only for tests: ends the consumer of a group as if its loop failed, so it takes no more
+   * messages and tells it is no longer running (`WireConsumer.isRunning`).
+   */
+  $testEnd(group: string): void {
+    const found = this._groups.get(group);
+    if (found !== undefined) {
+      found.isStopped = true;
+      found.hasEnded = true;
+    }
   }
 
   /** Waits until every group handled what was published so far. */
@@ -131,6 +145,16 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
     this._groups.set(options.group, group);
     this._deliver(group);
     return Promise.resolve({
+      isRunning: () => group.hasEnded !== true,
+      // The messages after the group's offset on each topic; nothing to ask in memory.
+      lag: () =>
+        Promise.resolve(
+          options.topics.reduce(
+            (sum, t) =>
+              sum + Math.max(0, (this._topics.get(t)?.length ?? 0) - (group.offset.get(t) ?? 0)),
+            0,
+          ),
+        ),
       stop: async () => {
         group.isStopped = true;
         if (this._groups.get(options.group) === group) {

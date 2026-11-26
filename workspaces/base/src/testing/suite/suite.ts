@@ -159,6 +159,42 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
     });
   });
 
+  describe(`consumers of the pod`, () => {
+    test(`[broker-t300] a consumer is listed running, with the message in hand and its lag where the driver reads it`, async () => {
+      const name = topic('order-held');
+      used.push(name);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let begun = 0;
+      const sub = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('held'),
+        fromBeginning: true,
+        handler: async () => {
+          begun++;
+          await held;
+        },
+      });
+      try {
+        for (let i = 0; i < 4; i++) {
+          await broker.publish(name, { data: i });
+        }
+        await testTool.until(() => begun === 1, { timeoutMs: waitMs, intervalMs: 50 });
+        const [state, ...others] = (await broker.consumers()).filter((c) => c.group === sub.group);
+        assert.equal(others.length, 0);
+        testMatch.like(state, { topics: [name], status: 'running', handling: 1 });
+        // The three behind the one in hand wait at least; a driver that cannot read it leaves it out.
+        assert.ok(state?.lag === undefined || state.lag >= 3, `lag ${String(state?.lag)}`);
+      } finally {
+        release();
+        await sub.stop();
+      }
+      assert.equal((await broker.consumers()).filter((c) => c.group === sub.group).length, 0);
+    });
+  });
+
   describe(`failures`, () => {
     test(`[broker-t84] tries a failed message again`, async () => {
       const name = topic('retry-once');

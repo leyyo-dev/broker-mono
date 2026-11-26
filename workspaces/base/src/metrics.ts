@@ -1,4 +1,10 @@
-import { metricFactory, testResets, type MetricCounter, type MetricHistogram } from '@leyyo/core';
+import {
+  metricFactory,
+  testResets,
+  type MetricCounter,
+  type MetricGauge,
+  type MetricHistogram,
+} from '@leyyo/core';
 import type { ConsumeResult } from './consume-result.ts';
 
 /**
@@ -10,6 +16,12 @@ export interface BrokerMetrics {
   published(connection: string, topic: string, count: number): void;
   /** Counts a consumed message and how long its handling took, retries included. */
   consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void;
+  /**
+   * Sets the messages waiting for a consumer group of this pod, as read at the health check
+   * (`BrokerBase.consumers`). `group` is `<service>.<purpose>`, without the instance of a
+   * broadcast, so the label stays bounded.
+   */
+  lag(connection: string, group: string, messages: number): void;
   /** Only for tests: forgets the metrics, so they are created again at their next use. */
   $testReset(): void;
 }
@@ -18,6 +30,9 @@ class BrokerMetricsImpl implements BrokerMetrics {
   private _published: MetricCounter | undefined;
   private _consumed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
+  private _lag: MetricGauge | undefined;
+  /** The value each gauge of lag holds: a gauge of the core only goes up and down. */
+  private readonly _lagValues = new Map<string, number>();
 
   published(connection: string, topic: string, count: number): void {
     this._published ??= metricFactory.createCounter({
@@ -43,7 +58,25 @@ class BrokerMetricsImpl implements BrokerMetrics {
     this._duration.observe({ connection, topic }, seconds);
   }
 
+  lag(connection: string, group: string, messages: number): void {
+    this._lag ??= metricFactory.createGauge({
+      name: 'broker_consumer_lag_messages',
+      help: 'Messages waiting for a consumer group, as read at the last health check',
+      labelNames: ['connection', 'group'],
+    });
+    const key = `${connection}\u0000${group}`;
+    const delta = messages - (this._lagValues.get(key) ?? 0);
+    this._lagValues.set(key, messages);
+    if (delta > 0) {
+      this._lag.inc({ connection, group }, delta);
+    } else if (delta < 0) {
+      this._lag.dec({ connection, group }, -delta);
+    }
+  }
+
   $testReset(): void {
+    this._lag = undefined;
+    this._lagValues.clear();
     this._published = undefined;
     this._consumed = undefined;
     this._duration = undefined;

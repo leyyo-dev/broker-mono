@@ -38,6 +38,7 @@ import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
+import type { ConsumerStatus } from './consumer-status.ts';
 import { brokerMetrics } from './metrics.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
 
@@ -157,6 +158,11 @@ export interface BrokerBaseLeyyo<O> {
 /** The messages a subscription's handlers work on now: the calls they make run inside one. */
 interface Turns {
   readonly active: Set<Turn>;
+  /** The consumer group, with the instance of a broadcast. */
+  readonly group: string;
+  /** The group without the instance of a broadcast: the label of its metrics. */
+  readonly metricGroup: string;
+  readonly topics: readonly string[];
 }
 
 /** One message of a subscription being handled. */
@@ -188,6 +194,8 @@ interface BrokerReader {
   queue: Promise<void>;
   /** Ends the tries in the background after a resume that failed (`_retryResume`). */
   resuming?: AbortController | undefined;
+  /** Whether its first start is under way. */
+  isStarting: boolean;
 }
 
 /** The options of consumers that are numbers, with the smallest and the largest value each takes. */
@@ -371,6 +379,33 @@ export interface ReplayResult {
 /** A consumer of the driver. */
 export interface WireConsumer {
   stop(): Promise<void>;
+  /**
+   * Whether the consumer still takes messages: `false` once it ended by itself (its loop failed
+   * and does not start again). Read at every health check, so it reads state only. Left out by a
+   * driver whose consumers start again on their own.
+   */
+  isRunning?(): boolean;
+  /**
+   * The messages of its topics waiting for its group, read in one cheap question of the server
+   * (Kafka: the end offsets less the committed ones), at every health check. Left out by a driver
+   * that cannot tell it cheaply.
+   */
+  lag?(signal: AbortSignal): Promise<number>;
+}
+
+/** How a consumer of the pod is doing: an entry of `BrokerBase.consumers()`. */
+export interface BrokerConsumerState {
+  /** The consumer group, with the instance of a broadcast. */
+  readonly group: string;
+  readonly topics: readonly string[];
+  readonly status: ConsumerStatus;
+  /** The messages its handlers work on now. */
+  readonly handling: number;
+  /**
+   * The messages of its topics waiting for its group, for a running consumer of a driver that
+   * reads it cheaply; missing when it could not be read.
+   */
+  readonly lag?: number;
 }
 
 /**
@@ -851,6 +886,74 @@ export abstract class BrokerBase<
   }
 
   /**
+   * The consumers of this pod and how they are doing, for the health check of the broker: those
+   * of the application and Leyyo's own. A consumer is alive while it takes messages, whether or
+   * not a handler runs; one paused by the hub is not down. The lag of a running consumer is read
+   * where the driver can read it cheaply (`WireConsumer.lag`), within `callTimeoutMs`, and set on
+   * the metric `broker_consumer_lag_messages`; one that cannot be read is left out, never a
+   * failure.
+   */
+  async consumers(signal?: AbortSignal): Promise<readonly BrokerConsumerState[]> {
+    const states: Promise<BrokerConsumerState>[] = [];
+    const listed = new Set<Turns>();
+    for (const reader of this._brokerReaders) {
+      listed.add(reader.turns);
+      const status: ConsumerStatus = reader.isStarting
+        ? 'starting'
+        : reader.isPaused
+          ? this._pauseOf(reader) === undefined
+            ? 'down'
+            : 'paused'
+          : reader.consumer === undefined
+            ? 'down'
+            : this._runningOf(reader.consumer);
+      states.push(this._stateOf(reader.turns, status, reader.consumer, signal));
+    }
+    for (const [consumer, entry] of this._brokerConsumers) {
+      if (!listed.has(entry.turns)) {
+        states.push(this._stateOf(entry.turns, this._runningOf(consumer), consumer, signal));
+      }
+    }
+    return Promise.all(states);
+  }
+
+  /** `running`, or `down` when the driver tells its consumer ended by itself. */
+  private _runningOf(consumer: WireConsumer): ConsumerStatus {
+    return consumer.isRunning?.() === false ? 'down' : 'running';
+  }
+
+  /** The state of one consumer, with its lag when it runs and the driver reads it. */
+  private async _stateOf(
+    turns: Turns,
+    status: ConsumerStatus,
+    consumer: WireConsumer | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<BrokerConsumerState> {
+    const state: BrokerConsumerState = {
+      group: turns.group,
+      topics: turns.topics,
+      status,
+      handling: turns.active.size,
+    };
+    if (status !== 'running' || consumer?.lag === undefined || signal?.aborted === true) {
+      return state;
+    }
+    try {
+      const lag = await this.bounded(
+        'lag',
+        (own) =>
+          consumer.lag?.(signal === undefined ? own : AbortSignal.any([own, signal])) ??
+          Promise.resolve(0),
+      );
+      brokerMetrics.lag(this.name, turns.metricGroup, lag);
+      return { ...state, lag };
+    } catch {
+      // The lag is a detail: a consumer whose lag could not be read is still reported.
+      return state;
+    }
+  }
+
+  /**
    * Publishes one message; the topic is created once when it is missing. The topic may be given
    * by its policy; a service outside its writers is warned about once, the message still goes.
    * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.reserved-header`.
@@ -1301,7 +1404,12 @@ export abstract class BrokerBase<
             assigned = resolve;
           })
         : undefined;
-    const turns: Turns = { active: new Set() };
+    const turns: Turns = {
+      active: new Set(),
+      group,
+      metricGroup: [owner, options.purpose].join('.'),
+      topics: [...topics],
+    };
     const start = (signal: AbortSignal): Promise<WireConsumer> =>
       this._run(
         'subscribe',
@@ -1374,6 +1482,7 @@ export abstract class BrokerBase<
       start,
       consumer: undefined,
       isPaused: false,
+      isStarting: false,
       queue: Promise.resolve(),
     };
     this._brokerReaders.add(reader);
@@ -1425,7 +1534,13 @@ export abstract class BrokerBase<
    */
   private async _startReader(reader: BrokerReader): Promise<boolean> {
     const controller = new AbortController();
-    const consumer = await reader.start(controller.signal);
+    let consumer: WireConsumer;
+    reader.isStarting = true;
+    try {
+      consumer = await reader.start(controller.signal);
+    } finally {
+      reader.isStarting = false;
+    }
     if (!this._brokerReaders.has(reader) || reader.isPaused) {
       controller.abort();
       await consumer.stop();

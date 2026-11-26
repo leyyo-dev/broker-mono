@@ -305,10 +305,46 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       throw e;
     }
     return {
+      lag: () => this._lagOf(options),
       stop: async () => {
         await consumer.disconnect();
       },
     };
+  }
+
+  /**
+   * The messages of a consumer's topics after its group's committed offsets: one question for the
+   * group's offsets and one per topic for its end offsets, on the admin client. A partition the
+   * group never committed counts from its start for a group that reads from the beginning, else
+   * as nothing behind. Offsets are committed every few seconds, so the lag trails a little.
+   */
+  private async _lagOf(options: WireConsumerOptions): Promise<number> {
+    const { admin } = this._ready();
+    const [committed, ends] = await Promise.all([
+      admin.fetchOffsets({ groupId: options.group, topics: [...options.topics] }),
+      Promise.all(
+        options.topics.map(async (topic) => ({
+          topic,
+          partitions: await admin.fetchTopicOffsets(topic),
+        })),
+      ),
+    ]);
+    const done = new Map<string, number>();
+    for (const t of committed) {
+      for (const p of t.partitions) {
+        done.set(`${t.topic}:${String(p.partition)}`, Number(p.offset));
+      }
+    }
+    let lag = 0;
+    for (const { topic, partitions } of ends) {
+      for (const p of partitions) {
+        const end = Number(p.high);
+        const at = done.get(`${topic}:${String(p.partition)}`) ?? -1;
+        const from = at >= 0 ? at : options.fromBeginning ? Number(p.low) : end;
+        lag += Math.max(0, end - from);
+      }
+    }
+    return lag;
   }
 
   /**

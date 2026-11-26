@@ -381,10 +381,17 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const abort = new AbortController();
     // Observed at once: a loop that ends with an error (its client went away under it) is logged,
     // never an unhandled rejection while the consumer runs.
-    const done = this._loop(bound.url, rebind, options, abort.signal).catch((e: unknown) => {
-      log.error('a consumer stopped', e, { group: options.group });
-    });
+    let hasEnded = false;
+    const done = this._loop(bound.url, rebind, options, abort.signal)
+      .catch((e: unknown) => {
+        log.error('a consumer stopped', e, { group: options.group });
+      })
+      .finally(() => {
+        hasEnded = true;
+      });
     return {
+      // The loop ends only on a stop or a failure: ended without a stop, it takes nothing.
+      isRunning: () => !hasEnded || abort.signal.aborted,
       stop: async () => {
         abort.abort();
         await done;

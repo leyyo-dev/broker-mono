@@ -20,7 +20,9 @@ import { producers } from './producer.ts';
 /**
  * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
  * Every broker gets a non-critical health check, `broker-<name>`, through `healthChecks` of
- * `@leyyo/core`, and `brokerMetrics` measures the messages; both reach the endpoints once the
+ * `@leyyo/core`: the server answers its ping and every consumer of the pod is alive (a dead one
+ * makes the check `DOWN`, so the service `DEGRADED`), with the consumers and their lag in its
+ * details, and `brokerMetrics` measures the messages; both reach the endpoints once the
  * application plugs a health and metrics package into the core.
  * Joins the application when the package is imported; never call it yourself.
  */
@@ -79,10 +81,31 @@ export class BrokerHost {
           name,
           critical: false,
           ...this._connectionOf(connection.name),
-          check: () => connection.ping(),
+          check: async (signal) => {
+            await connection.ping();
+            return this._consumersOf(connection, signal);
+          },
         });
       }
     }
+  }
+
+  /**
+   * The consumers of a broker for its check: `DOWN` when one is down, with every consumer in the
+   * details; nothing (`UP`) when the pod has none.
+   */
+  private async _consumersOf(
+    broker: BrokerBase,
+    signal: AbortSignal,
+  ): Promise<{ status: 'UP' | 'DOWN'; details: { consumers: unknown } } | undefined> {
+    const consumers = await broker.consumers(signal);
+    if (consumers.length === 0) {
+      return undefined;
+    }
+    return {
+      status: consumers.some((c) => c.status === 'down') ? 'DOWN' : 'UP',
+      details: { consumers },
+    };
   }
 
   /**

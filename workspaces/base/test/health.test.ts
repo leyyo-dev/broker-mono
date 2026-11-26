@@ -321,3 +321,93 @@ describe('the time limit of a call and the health check', () => {
     await broker.close();
   });
 });
+
+describe('the consumers in the health check', () => {
+  test('[broker-t301] the check lists the consumers with their lag; one whose loop ended makes it DOWN', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const broker = BrokerMemory.create('events').configure({}).attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      const sub = await broker.subscribe({
+        topics: 'stocks.stock-counted',
+        purpose: 'counter',
+        handler: () => Promise.resolve(),
+      });
+      await broker.publish('stocks.stock-counted', { data: 1 });
+      await broker.drain();
+      const check = infra.checks.get('broker-events');
+      assert.equal(check?.critical, false);
+      // The listeners of the tests before run on this broker too; this one is looked at.
+      const read = async (): Promise<{ status: string; mine: unknown[] }> => {
+        const result = (await check.check(new AbortController().signal)) as {
+          status: string;
+          details: { consumers: { group: string }[] };
+        };
+        return {
+          status: result.status,
+          mine: result.details.consumers.filter((c) => c.group === sub.group),
+        };
+      };
+      testMatch.same(await read(), {
+        status: 'UP',
+        mine: [
+          {
+            group: sub.group,
+            topics: ['stocks.stock-counted'],
+            status: 'running',
+            handling: 0,
+            lag: 0,
+          },
+        ],
+      });
+      broker.$testEnd(sub.group);
+      // A message after the end is not taken: the consumer is down, nothing reads its lag.
+      await broker.publish('stocks.stock-counted', { data: 2 });
+      testMatch.same(await read(), {
+        status: 'DOWN',
+        mine: [{ group: sub.group, topics: ['stocks.stock-counted'], status: 'down', handling: 0 }],
+      });
+      await sub.stop();
+      testMatch.like(await read(), { status: 'UP', mine: [] });
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t302] the lag read at a check goes to broker_consumer_lag_messages by the group without its instance', async () => {
+    const infra = testTool.infra();
+    const broker = BrokerMemory.create('lagging').configure({}).attach();
+    await broker.connect();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sub = await broker.subscribe({
+      topics: 'stocks.stock-moved',
+      purpose: 'mover',
+      isBroadcast: true,
+      handler: () => held,
+    });
+    try {
+      for (let i = 0; i < 3; i++) {
+        await broker.publish('stocks.stock-moved', { data: i });
+      }
+      testMatch.like(await broker.consumers(), [{ group: sub.group, lag: 3, handling: 1 }]);
+      release();
+      await broker.drain();
+      testMatch.like(await broker.consumers(), [{ lag: 0 }]);
+      const group = sub.group.split('.').slice(0, 2).join('.');
+      assert.notEqual(group, sub.group);
+      testMatch.same(infra.metrics.get('broker_consumer_lag_messages')?.calls, [
+        { op: 'inc', labels: { connection: 'lagging', group }, value: 3 },
+        { op: 'dec', labels: { connection: 'lagging', group }, value: 3 },
+      ]);
+    } finally {
+      release();
+      await sub.stop();
+      await broker.close();
+    }
+  });
+});

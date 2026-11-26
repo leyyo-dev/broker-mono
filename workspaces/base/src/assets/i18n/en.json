@@ -5,6 +5,12 @@
     "dead-letter": "Sent to the dead letters",
     "kept": "Dead letter kept"
   },
+  "leyyo.broker.ConsumerStatus": {
+    "running": "Running",
+    "starting": "Starting",
+    "paused": "Paused",
+    "down": "Down"
+  },
   "leyyo.broker.error": {
     "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})",
     "BrokerQuotaError": "Broker {{broker}} refused the call: a limit was reached ({{op}})",
