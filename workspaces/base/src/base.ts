@@ -2319,7 +2319,7 @@ export abstract class BrokerBase<
   }
 
   private _instance(): string {
-    return systemInfo.hostname.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    return systemInfo.instance.toLowerCase().replace(/[^a-z0-9-]/g, '-');
   }
 
   /**
