@@ -1,11 +1,11 @@
 import { ContentTooLargeError, ErrorDef } from '@leyyo/core';
+import { FQN } from '../namespace.ts';
 
 /**
  * The broker refused a message as larger than it takes; sending it again does not help (413). The
  * connection stays up.
  */
-@ErrorDef({
+@ErrorDef(FQN, {
   message: 'Broker {{broker}} refused a message as too large ({{op}})',
-  fqn: 'leyyo.broker.BrokerMessageTooLargeError',
 })
 export class BrokerMessageTooLargeError extends ContentTooLargeError {}

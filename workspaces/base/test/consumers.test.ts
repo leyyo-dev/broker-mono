@@ -7,6 +7,7 @@ import {
   findByFqn,
   HandlerTimeoutError,
   logger,
+  defineNamespace,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -23,6 +24,9 @@ import {
 } from '@leyyo/broker';
 import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
 import { RefusingBroker } from './fixtures/support.ts';
+
+/** The FQN prefix of the errors of this test file. */
+const FQN = defineNamespace('leyyo.broker.test');
 
 /** A memory broker whose consumers start only when the test lets them, and that counts them. */
 class GatedMemory extends BrokerMemory {
@@ -606,7 +610,7 @@ describe('wave 4 leftovers', () => {
 });
 
 /** An error with an FQN, as the errors of an application are declared. */
-@ErrorDef({ message: 'Order {{orderId}} is locked', fqn: 'leyyo.broker.test.OrderLockedError' })
+@ErrorDef(FQN, { message: 'Order {{orderId}} is locked' })
 class OrderLockedError extends ConflictError {}
 
 describe('stopping running handlers', () => {
