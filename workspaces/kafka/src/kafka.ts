@@ -311,13 +311,23 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     };
   }
 
-  /** Runs a consumer: hands every message to the base. */
+  /**
+   * Runs a consumer: hands every message to the base. Kafka counts no deliveries: a message the
+   * base gives back is read again from its offset, so the driver counts them itself, per
+   * partition (`deliveryCount`): only the offset in hand can come again there. The count lives in
+   * the process; a rebalance or a restart begins it again.
+   */
   private async _startReading(
-    consumer: KafkaJS.Consumer,
+    consumer: Pick<KafkaJS.Consumer, 'run'>,
     options: WireConsumerOptions,
   ): Promise<void> {
+    // The offset given back last on each partition (`topic:partition`), and its deliveries.
+    const givenBack = new Map<string, { readonly offset: string; readonly count: number }>();
     await consumer.run({
       eachMessage: async ({ topic, partition, message }) => {
+        const slot = `${topic}:${String(partition)}`;
+        const last = givenBack.get(slot);
+        const deliveryCount = last?.offset === message.offset ? last.count + 1 : 1;
         const headers: Record<string, string> = {};
         for (const [k, v] of Object.entries(message.headers ?? {})) {
           const text = BrokerKafka.headerTextOf(v);
@@ -325,14 +335,21 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
             headers[k] = text;
           }
         }
-        await options.onMessage(topic, {
-          ...(message.key === null ? {} : { key: message.key.toString() }),
-          value: message.value?.toString() ?? 'null',
-          headers,
-          writeCallFields: () => {
-            kafkaCall.setAll({ partition, offset: message.offset });
-          },
-        });
+        try {
+          await options.onMessage(topic, {
+            ...(message.key === null ? {} : { key: message.key.toString() }),
+            value: message.value?.toString() ?? 'null',
+            headers,
+            deliveryCount,
+            writeCallFields: () => {
+              kafkaCall.setAll({ partition, offset: message.offset });
+            },
+          });
+        } catch (e) {
+          givenBack.set(slot, { offset: message.offset, count: deliveryCount });
+          throw e;
+        }
+        givenBack.delete(slot);
       },
     });
   }

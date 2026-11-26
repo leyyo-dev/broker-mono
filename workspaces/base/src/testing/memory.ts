@@ -14,6 +14,8 @@ interface Group {
   offset: Map<string, number>;
   chain: Promise<void>;
   isStopped: boolean;
+  /** The deliveries of the message each topic is at, while it is not handled. */
+  readonly deliveries: Map<string, number>;
 }
 
 /** What `BrokerMemory` keeps: the messages of each topic. */
@@ -25,7 +27,7 @@ export type BrokerMemoryOptions = BrokerOptions;
 /**
  * A broker in the process's memory, for tests of code that publishes or consumes:
  * `BrokerMemory.create().configure({}).attach()`. Each group gets every message once, in order; a
- * message whose handling fails comes again to the same group. It has no config:
+ * message whose handling fails comes again to the same group, its `deliveryCount` one higher. It has no config:
  * `.configure(...)` takes only options.
  */
 export class BrokerMemory extends BrokerBase<MemoryTopics> {
@@ -119,7 +121,13 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
           options.fromBeginning ? 0 : (this._topics.get(t)?.length ?? 0),
         ]),
       );
-    const group: Group = { options, offset, chain: Promise.resolve(), isStopped: false };
+    const group: Group = {
+      options,
+      offset,
+      chain: Promise.resolve(),
+      isStopped: false,
+      deliveries: new Map(),
+    };
     this._groups.set(options.group, group);
     this._deliver(group);
     return Promise.resolve({
@@ -147,13 +155,18 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
           if (message === undefined) {
             break;
           }
+          // Counted like a server does: a message given back comes again with one delivery more.
+          const deliveryCount = (group.deliveries.get(topic) ?? 0) + 1;
+          group.deliveries.set(topic, deliveryCount);
           try {
             await group.options.onMessage(topic, {
               ...message,
               messageId: `${topic}:${String(next)}`,
+              deliveryCount,
             });
             next++;
             group.offset.set(topic, next);
+            group.deliveries.delete(topic);
           } catch {
             // Not handled: it comes again with the next delivery.
             return;

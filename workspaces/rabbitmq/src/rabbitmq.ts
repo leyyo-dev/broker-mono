@@ -400,12 +400,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       message.exchange === '' && headers['dlq-topic'] !== undefined
         ? headers['dlq-topic'] + BROKER_DLQ_SUFFIX
         : message.exchange;
+    // Earlier deliveries returned without being handled, counted by the quorum queue.
+    const delivery = Number(message.headers?.[DELIVERY_COUNT_HEADER] ?? 0) + 1;
     const wire: WireMessage = {
       ...(key === undefined ? {} : { key }),
       value: message.rawBody.toString('utf8'),
       headers,
       ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
       leaseLost: lost,
+      ...(Number.isSafeInteger(delivery) ? { deliveryCount: delivery } : {}),
     };
     try {
       await options.onMessage(topic, wire);
@@ -414,8 +417,6 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         // Its channel closed: it comes again to another consumer, never to the dead letters here.
         throw e;
       }
-      // Earlier deliveries returned without being handled; this is one more.
-      const delivery = Number(message.headers?.[DELIVERY_COUNT_HEADER] ?? 0) + 1;
       const limit = this.resolved().deliveryLimit ?? DEFAULT_DELIVERY_LIMIT;
       if (!Number.isSafeInteger(delivery) || delivery < limit) {
         // Not handled: the queue gives it again.

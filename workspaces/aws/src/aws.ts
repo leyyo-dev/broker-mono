@@ -527,8 +527,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             QueueUrl: url,
             MaxNumberOfMessages: max,
             WaitTimeSeconds: WAIT_SECONDS,
-            // The group of each message, so a failed one holds back the rest of its group (FIFO).
-            ...(this._isFifo() ? { MessageSystemAttributeNames: ['MessageGroupId' as const] } : {}),
+            // How often SQS gave each message (`deliveryCount`) and, on FIFO, its group, so a
+            // failed one holds back the rest of its group.
+            MessageSystemAttributeNames: this._isFifo()
+              ? ['ApproximateReceiveCount', 'MessageGroupId']
+              : ['ApproximateReceiveCount'],
           }),
           // The long poll and callTimeoutMs: a receive on a half-open socket never holds the loop.
           { abortSignal: this._limitOf(WAIT_SECONDS * 1000, signal) },
@@ -809,6 +812,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         headers[name] = header;
       }
     }
+    // Counted by SQS, the first receive included.
+    const received = Number(message.Attributes?.ApproximateReceiveCount);
     return {
       topic,
       wire: {
@@ -816,6 +821,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         value,
         headers,
         ...(typeof MessageId === 'string' ? { messageId: MessageId } : {}),
+        ...(Number.isSafeInteger(received) && received > 0 ? { deliveryCount: received } : {}),
       },
     };
   }
@@ -824,7 +830,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * Sends a message that is not an SNS envelope to `<topic>.dlq` with its body as it came, and
    * deletes it: trying it again would show it again at once, without end, ahead of the rest of
    * its batch (and of its FIFO group). One that came on a `.dlq` topic is dropped, like a dead
-   * letter the base could not handle. When the publish fails it stays hidden and comes again
+   * letter that cannot be read at all. When the publish fails it stays hidden and comes again
    * after the visibility timeout.
    */
   private async _deadLetter(

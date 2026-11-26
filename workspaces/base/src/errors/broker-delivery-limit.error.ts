@@ -1,0 +1,14 @@
+import { ErrorDef, LoopDetectedError } from '@leyyo/core';
+import { FQN } from '../namespace.ts';
+
+/**
+ * A message the broker delivered again and again without it being handled (a handler that never
+ * ends within its grace, a process that dies on it): its deliveries used up the tries of its
+ * consumer (`retries + 1`), so it goes to the dead letters with this error's name, without
+ * another try (508).
+ */
+@ErrorDef(FQN, {
+  message:
+    'A message of {{topic}} on broker {{broker}} came {{deliveries}} times without being handled',
+})
+export class BrokerDeliveryLimitError extends LoopDetectedError {}

@@ -23,6 +23,7 @@ export {
 } from './base.ts';
 export { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 export { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
+export { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 export { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 export { BrokerQuotaError } from './errors/broker-quota.error.ts';
 export { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';

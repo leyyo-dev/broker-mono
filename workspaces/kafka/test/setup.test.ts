@@ -387,3 +387,54 @@ describe('what cannot crash or leak', () => {
     }
   });
 });
+
+describe('deliveries', () => {
+  test('[broker-t296] the driver counts the deliveries of an offset given back, per partition', async () => {
+    const broker = BrokerKafka.create('deliveries')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    type EachMessage = (payload: {
+      topic: string;
+      partition: number;
+      message: { key: null; value: Buffer; headers: object; offset: string };
+    }) => Promise<void>;
+    let eachMessage: EachMessage = () => Promise.resolve();
+    const consumer = {
+      run: (config: { eachMessage: EachMessage }) => {
+        eachMessage = config.eachMessage;
+        return Promise.resolve();
+      },
+    };
+    const counts: (number | undefined)[] = [];
+    let failures = 2;
+    const options = {
+      group: 'orders.billing',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage: (_topic: string, wire: { deliveryCount?: number }) => {
+        counts.push(wire.deliveryCount);
+        return failures-- > 0 ? Promise.reject(new Error('given back')) : Promise.resolve();
+      },
+    };
+    await (
+      broker as unknown as {
+        _startReading(c: typeof consumer, o: typeof options): Promise<void>;
+      }
+    )._startReading(consumer, options);
+    const deliver = (offset: string, partition = 0): Promise<void> =>
+      eachMessage({
+        topic: 'orders.order-created',
+        partition,
+        message: { key: null, value: Buffer.from('1'), headers: {}, offset },
+      }).catch(() => undefined);
+    await deliver('7');
+    await deliver('7');
+    await deliver('7');
+    // Handled: the next offset starts again at one, as does another partition.
+    await deliver('8');
+    await deliver('7', 1);
+    testMatch.same(counts, [1, 2, 3, 1, 1]);
+    assert.equal(failures < 0, true);
+  });
+});

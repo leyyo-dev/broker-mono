@@ -638,6 +638,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
         value: message.string(),
         headers,
         messageId: messageId ?? `${message.info.stream}:${String(message.seq)}`,
+        // Counted by the server, the first delivery included.
+        deliveryCount: message.info.deliveryCount,
         writeCallFields: () => {
           natsCall.setAll({ stream: message.info.stream, sequence: message.info.streamSequence });
         },

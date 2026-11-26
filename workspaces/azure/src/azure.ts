@@ -564,6 +564,10 @@ export class BrokerAzure extends BrokerBase<
         value: Buffer.isBuffer(body) ? body.toString('utf8') : String(body),
         headers,
         ...(message.messageId === undefined ? {} : { messageId: String(message.messageId) }),
+        // Service Bus counts the deliveries before this one (locks that ran out, abandons).
+        ...(message.deliveryCount === undefined
+          ? {}
+          : { deliveryCount: message.deliveryCount + 1 }),
       });
     } catch {
       // The base logged why (`onMessage`); the error is not logged twice.

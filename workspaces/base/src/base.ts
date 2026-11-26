@@ -33,6 +33,7 @@ import type { BrokerMessageTooLargeError } from './errors/broker-message-too-lar
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
+import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
@@ -302,6 +303,16 @@ export interface WireMessage {
    * cannot tell (its library keeps the lease itself).
    */
   readonly leaseLost?: AbortSignal;
+  /**
+   * How many times the broker delivered the message, this delivery included (1 the first time),
+   * when the driver can tell: the server's own count (NATS `deliveryCount`, SQS
+   * `ApproximateReceiveCount`, the `x-delivery-count` of a quorum queue, Service Bus
+   * `deliveryCount`, Pub/Sub `deliveryAttempt` with a dead-letter policy) or the driver's own
+   * (Kafka, per partition). Each earlier delivery counts as one try spent (`_consume`): a message
+   * the broker keeps giving back still reaches the dead letters after `retries + 1` tries. Left out
+   * when nothing counts them.
+   */
+  readonly deliveryCount?: number;
 }
 
 /** What the driver needs to run a consumer. */
@@ -391,6 +402,11 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'dlq-attempts',
   'dlq-topic',
 ]);
+
+/** A dead letter whose handler failed: given back to the driver with the handler's error. */
+interface KeptDeadLetter {
+  readonly error: unknown;
+}
 
 /** How a consumer tries a failed message again. */
 interface RetryPolicy {
@@ -1691,7 +1707,13 @@ export abstract class BrokerBase<
   ): Promise<void> {
     const startedAt = performance.now();
     const result = await this._consume(topic, group, wire, handler, retry, signal, stopping);
-    brokerMetrics.consumed(this.name, topic, result, (performance.now() - startedAt) / 1000);
+    const seconds = (performance.now() - startedAt) / 1000;
+    if (typeof result === 'object') {
+      // A failed dead letter stays: the driver gives it back instead of acknowledging it.
+      brokerMetrics.consumed(this.name, topic, 'kept', seconds);
+      throw result.error;
+    }
+    brokerMetrics.consumed(this.name, topic, result, seconds);
   }
 
   /**
@@ -1701,6 +1723,16 @@ export abstract class BrokerBase<
    * stops (`signal`) between two tries, it fails: not handled, it comes again. When it stops while a
    * try runs (`stopping`), that try's signal is aborted, and the message fails the same way, never
    * tried again or dead-lettered here.
+   *
+   * Redeliveries of the broker count (`WireMessage.deliveryCount`): every earlier delivery is one
+   * try spent, so a message given back again and again (a handler that overruns its grace, a pod
+   * that dies on it) goes to the dead letters once its deliveries used up `retries + 1` tries,
+   * untried as `BrokerDeliveryLimitError`. Dead letters (`.dlq`) are not limited this way.
+   *
+   * A dead letter whose handler failed every try is never acknowledged: after the longest wait
+   * between tries (`maxDelayMs`, which paces a reader that keeps failing) it is given back to the
+   * driver (`KeptDeadLetter`), so the broker keeps it and gives it again; there is no further
+   * place to move it (`nam.9.4`).
    */
   private async _consume<D>(
     topic: string,
@@ -1710,14 +1742,21 @@ export abstract class BrokerBase<
     retry: RetryPolicy,
     signal: AbortSignal,
     stopping: AbortSignal,
-  ): Promise<ConsumeResult> {
+  ): Promise<ConsumeResult | KeptDeadLetter> {
     const { retries } = retry;
+    const isDeadLetter = topic.endsWith(DLQ);
+    // Earlier deliveries of the broker, one try each; dead letters have nowhere further to go.
+    const deliveries = wire.deliveryCount;
+    const spent =
+      isDeadLetter || deliveries === undefined || !Number.isSafeInteger(deliveries)
+        ? 0
+        : Math.max(0, deliveries - 1);
     const version = wire.headers['data-version'];
     const dataVersion = version === undefined ? 1 : Number(version);
     const isVersionValid =
       version === undefined || (/^[1-9][0-9]*$/.test(version) && Number.isSafeInteger(dataVersion));
     let lastError: unknown;
-    let attempts = 0;
+    let attempts = Math.min(spent, retries + 1);
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
     if (isVersionValid) {
       try {
@@ -1730,6 +1769,24 @@ export abstract class BrokerBase<
         };
       } catch (e) {
         lastError = e;
+      }
+      if (message !== undefined && attempts > retries) {
+        // The broker gave it back as often as it may be tried: no further try runs next to a
+        // stuck one or on a pod that would die on it again.
+        log.warn('a message came more often than it may be tried; it goes to the dead letters', {
+          broker: this.name,
+          driver: this.tech,
+          topic,
+          group,
+          deliveries,
+          retries,
+        });
+        lastError = new BrokerDeliveryLimitError({
+          broker: this.name,
+          topic,
+          deliveries: String(deliveries),
+        });
+        message = undefined;
       }
     } else {
       // No version a handler knows: trying it does not help, and dropping it would lose it.
@@ -1779,7 +1836,7 @@ export abstract class BrokerBase<
             stopping,
           ),
         );
-        return attempt === 1 ? 'ok' : 'retried';
+        return attempt === 1 && spent === 0 ? 'ok' : 'retried';
       } catch (e) {
         lastError = e;
         if (isLost()) {
@@ -1861,47 +1918,55 @@ export abstract class BrokerBase<
     // The dead-letter step and its lines belong to the message, as its tries do: the event context
     // of its last try (its correlation id, topic, group and attempt), never the caller's of the
     // code that delivered it (a memory driver runs in the publisher's context).
-    return this._inEvent(topic, group, wire, attempts, async (): Promise<ConsumeResult> => {
-      if (topic.endsWith(DLQ)) {
-        log.error('a dead letter could not be handled', lastError, {
+    return this._inEvent(
+      topic,
+      group,
+      wire,
+      attempts,
+      async (): Promise<ConsumeResult | KeptDeadLetter> => {
+        if (isDeadLetter) {
+          log.error('a dead letter could not be handled; it stays and comes again', lastError, {
+            driver: this.tech,
+            topic,
+            attempts,
+          });
+          // Paces a reader that keeps failing: the broker gives it again only after the wait.
+          await retryTool.wait(retry.maxDelayMs, signal);
+          return { error: lastError };
+        }
+        log.error('a message goes to the dead letters', lastError, {
           driver: this.tech,
           topic,
           attempts,
         });
-        return 'dropped';
-      }
-      log.error('a message goes to the dead letters', lastError, {
-        driver: this.tech,
-        topic,
-        attempts,
-      });
-      const name = this.errorNameOf(lastError);
-      try {
-        await this.bounded('dead-letter', () =>
-          this.send(topic + DLQ, [
-            {
-              ...(wire.key === undefined ? {} : { key: wire.key }),
-              value: wire.value,
-              headers: {
-                ...this._storedHeaders(wire.headers),
-                'dlq-error': name,
-                'dlq-attempts': String(attempts),
-                'dlq-topic': topic,
+        const name = this.errorNameOf(lastError);
+        try {
+          await this.bounded('dead-letter', () =>
+            this.send(topic + DLQ, [
+              {
+                ...(wire.key === undefined ? {} : { key: wire.key }),
+                value: wire.value,
+                headers: {
+                  ...this._storedHeaders(wire.headers),
+                  'dlq-error': name,
+                  'dlq-attempts': String(attempts),
+                  'dlq-topic': topic,
+                },
               },
-            },
-          ]),
-        );
-      } catch (e) {
-        log.error('a message could not go to the dead letters; it comes again', e, {
-          broker: this.name,
-          driver: this.tech,
-          topic,
-          group,
-        });
-        throw e;
-      }
-      return 'dead-letter';
-    });
+            ]),
+          );
+        } catch (e) {
+          log.error('a message could not go to the dead letters; it comes again', e, {
+            broker: this.name,
+            driver: this.tech,
+            topic,
+            group,
+          });
+          throw e;
+        }
+        return 'dead-letter';
+      },
+    );
   }
 
   /**

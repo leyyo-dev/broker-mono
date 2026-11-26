@@ -1,5 +1,6 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
@@ -53,5 +54,115 @@ describe('back-off', () => {
         );
       }
     });
+  });
+});
+
+describe('redeliveries of the broker', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A handler that never ends on its first call (it ignores its signal), then does `next`. */
+  const stuckOnce = (
+    next: () => Promise<void>,
+  ): { handler: () => Promise<void>; calls: () => number } => {
+    let count = 0;
+    return {
+      handler: () => {
+        count++;
+        return count === 1 ? new Promise<void>(() => undefined) : next();
+      },
+      calls: () => count,
+    };
+  };
+
+  test('[broker-t293] a message given back as often as it may be tried goes to the dead letters untried', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerMemory.create('given-back')
+      .configure({ retries: 0, retryDelayMs: 0, handlerTimeoutMs: 1000, handlerGraceMs: 500 })
+      .attach();
+    await broker.connect();
+    const stuck = stuckOnce(() => Promise.resolve());
+    await broker.subscribe({
+      topics: 'orders.order-given',
+      purpose: 'billing',
+      handler: stuck.handler,
+    });
+    await broker.publish('orders.order-given', { data: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // The stuck try failed back to the driver: not a dead letter yet.
+    testMatch.same(broker.native.get('orders.order-given.dlq'), []);
+    // The next publish brings the first message again, as its second delivery.
+    await broker.publish('orders.order-given', { data: 2 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const dead = broker.native.get('orders.order-given.dlq') ?? [];
+    const [first] = dead;
+    assert.equal(dead.length, 1);
+    assert.ok(first !== undefined);
+    assert.equal(first.value, '1');
+    assert.equal(first.headers['dlq-error'], 'leyyo.broker.BrokerDeliveryLimitError');
+    assert.equal(first.headers['dlq-attempts'], '1');
+    // Untried on its second delivery; only the second message ran.
+    assert.equal(stuck.calls(), 2);
+    await broker.close();
+  });
+
+  test('[broker-t294] a redelivered message gets only the tries its earlier deliveries left', async () => {
+    vi.useFakeTimers();
+    const broker = BrokerMemory.create('tries-left')
+      .configure({ retries: 2, retryDelayMs: 0, handlerTimeoutMs: 1000, handlerGraceMs: 500 })
+      .attach();
+    await broker.connect();
+    const stuck = stuckOnce(() => Promise.reject(new Error('down')));
+    await broker.subscribe({
+      topics: 'orders.order-left',
+      purpose: 'billing',
+      handler: stuck.handler,
+    });
+    await broker.publish('orders.order-left', { data: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await broker.publish('orders.order-left', { data: 2 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const dead = (broker.native.get('orders.order-left.dlq') ?? []).filter((d) => d.value === '1');
+    assert.equal(dead.length, 1);
+    // One try on the first delivery, two on the second: three in all, as `retries: 2` allows.
+    const [first] = dead;
+    assert.ok(first !== undefined);
+    assert.equal(first.headers['dlq-attempts'], '3');
+    assert.equal(first.headers['dlq-error'], 'Error');
+    await broker.close();
+  });
+
+  test('[broker-t295] a dead letter whose handler fails stays and comes again', async () => {
+    const broker = BrokerMemory.create('kept').configure({ retries: 0, retryDelayMs: 0 }).attach();
+    await broker.connect();
+    await broker.subscribe({
+      topics: 'orders.order-kept',
+      purpose: 'billing',
+      handler: () => Promise.reject(new Error('down')),
+    });
+    const seen: unknown[] = [];
+    let isFailing = true;
+    await broker.subscribe({
+      topics: 'orders.order-kept.dlq',
+      purpose: 'dlq-reader',
+      fromBeginning: true,
+      retryMaxDelayMs: 10,
+      handler: (m) => {
+        seen.push(m.data);
+        return isFailing ? Promise.reject(new Error('still down')) : Promise.resolve();
+      },
+    });
+    await broker.publish('orders.order-kept', { data: 1 });
+    await broker.drain();
+    testMatch.same(seen, [1]);
+    // Not acknowledged: the next dead letter brings the first one again before itself.
+    isFailing = false;
+    await broker.publish('orders.order-kept', { data: 2 });
+    // The dead letter is written while the first group drains; the reader's turn follows it.
+    await broker.drain();
+    await broker.drain();
+    testMatch.same(seen, [1, 1, 2]);
+    await broker.close();
   });
 });

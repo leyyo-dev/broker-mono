@@ -443,6 +443,8 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
         value: message.data.toString('utf8'),
         headers,
         messageId: message.id,
+        // Counted by the server only for a subscription with a dead-letter policy; 0 otherwise.
+        ...(message.deliveryAttempt > 0 ? { deliveryCount: message.deliveryAttempt } : {}),
       });
       message.ack();
     } catch {
