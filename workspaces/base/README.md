@@ -117,7 +117,7 @@ stopped while its handler ran; the message comes again`). The stop still waits f
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
   `attempt`. A driver adds only what it alone has (`kafkaCall` of `@leyyo/broker-kafka`).
 - `@leyyo/broker/testing` has `BrokerMemory` (`BrokerMemory.create().configure({}).attach()`) and
-  `brokerSuite`, the tests every driver passes. `BrokerMemory` is a test helper and stays there:
+  `brokerSuite` (of `@leyyo/broker/testing/suite`), the tests every driver passes. `BrokerMemory` is a test helper and stays there:
   only tests import `/testing`. While developing, the application runs on a driver against a local
   server (Kafka, RabbitMQ or NATS in a container), as it will in production; `main.ts` never
   imports a testing entry point.

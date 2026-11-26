@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker",
-  "version": "2.0.27",
+  "version": "2.0.28",
   "description": "The message broker base of the Leyyo platform for Node.js: named brokers, publishing, consumer groups, retries and dead letters, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -34,6 +34,11 @@
       "@leyyo/broker-mono": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
+    },
+    "./testing/suite": {
+      "@leyyo/broker-mono": "./src/testing/suite/index.ts",
+      "types": "./dist/testing/suite/index.d.ts",
+      "default": "./dist/testing/suite/index.js"
     }
   },
   "files": [

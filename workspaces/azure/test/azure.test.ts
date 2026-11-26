@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing';
+import { brokerSuite } from '@leyyo/broker/testing/suite';
 import { BrokerAzure, serviceBus } from '@leyyo/broker-azure';
 
 // Runs against Service Bus (or its emulator) when BROKER_AZURE_CONNECTION_STRING is set;

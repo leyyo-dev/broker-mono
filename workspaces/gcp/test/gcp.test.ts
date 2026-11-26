@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing';
+import { brokerSuite } from '@leyyo/broker/testing/suite';
 import { BrokerGcp, pubsub } from '@leyyo/broker-gcp';
 
 // Runs against the Pub/Sub emulator when BROKER_GCP_EMULATOR_HOST is set (locally

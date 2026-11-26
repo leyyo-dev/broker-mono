@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing';
+import { brokerSuite } from '@leyyo/broker/testing/suite';
 import { BrokerAws, sns, sqs } from '@leyyo/broker-aws';
 
 // Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.

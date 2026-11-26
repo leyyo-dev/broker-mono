@@ -1,4 +1,3 @@
-// A memory broker for tests of code that publishes or consumes, and the shared tests of broker
-// drivers (the suite needs Vitest).
+// A memory broker for tests of code that publishes or consumes; the shared tests of broker drivers
+// (they need Vitest) are in `@leyyo/broker/testing/suite`.
 export { BrokerMemory, type BrokerMemoryOptions, type MemoryTopics } from './memory.ts';
-export { brokerSuite, type BrokerSuiteFactory, type BrokerSuiteTarget } from './suite.ts';
