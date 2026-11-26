@@ -7,6 +7,7 @@ import {
   BrokerQuotaError,
   BrokerSetup,
   BrokerTimeoutError,
+  BrokerUnavailableError,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -23,9 +24,13 @@ export async function openMemory(
   return broker;
 }
 
-/** A memory broker whose open fails while `failOpen` is set. */
+/**
+ * A memory broker whose open fails while `failOpen` is set, and whose health question, sends and
+ * consumers fail while `isDropped` is set, like a server cut off after it opened.
+ */
 export class FlakyBroker extends BrokerMemory {
   failOpen: Error | undefined;
+  isDropped = false;
 
   /** The setup of a flaky broker. */
   static flaky(name?: string): BrokerSetup<FlakyBroker, BrokerMemoryOptions> {
@@ -38,6 +43,22 @@ export class FlakyBroker extends BrokerMemory {
 
   protected override open(): Promise<void> {
     return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  }
+
+  protected override pingServer(): Promise<void> {
+    return this.isDropped ? this._dropped('ping') : Promise.resolve();
+  }
+
+  protected override send(topic: string, messages: readonly WireMessage[]): Promise<void> {
+    return this.isDropped ? this._dropped('publish') : super.send(topic, messages);
+  }
+
+  protected override consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    return this.isDropped ? this._dropped('subscribe') : super.consume(options);
+  }
+
+  private _dropped(op: string): Promise<never> {
+    return Promise.reject(new BrokerUnavailableError({ broker: this.name, op }));
   }
 }
 

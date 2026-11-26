@@ -151,7 +151,7 @@ to one of them is made in all four:
   server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
   them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.
 - The contract of every data source area (pool, setup, host, attach guard, optional connections,
-  health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
+  closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
   `workspaces/base/test/contract.test.ts`, through the memory broker; the guard tests of every
   package are `guardSuite(...)`. Config sources, thrown errors, waits and the keys of a server
   suite come from `testTool` of `@leyyo/core/testing`.

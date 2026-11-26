@@ -35,6 +35,9 @@ dataSourceContractSuite(15, {
       ? new BrokerUnavailableError({ broker: broker.name, op: 'connect' })
       : undefined;
   },
+  drop: (connection, isDropped) => {
+    (connection as FlakyBroker).isDropped = isDropped;
+  },
   infra: true,
   reset: () => {
     connections.$testReset();
