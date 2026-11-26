@@ -39,6 +39,13 @@ installs the client.
 npm install @leyyo/core @leyyo/broker @leyyo/broker-kafka
 ```
 
+The client is a native module over librdkafka. Its releases ship prebuilt binaries for the Node.js
+versions of their time (Node.js 24 on 2026-11-26, not 26). On a Node.js without one, `npm install`
+builds librdkafka from source: it needs a C/C++ toolchain and Python (Xcode Command Line Tools on
+macOS, `build-essential` and `python3` in a Debian image) and takes minutes. An image of a service
+that uses Kafka runs on a Node.js with a prebuilt binary, or brings the toolchain in its build
+stage.
+
 ```ts
 BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_BROKERS=h1:9092;h2:9092
 BrokerKafka.create('events')
