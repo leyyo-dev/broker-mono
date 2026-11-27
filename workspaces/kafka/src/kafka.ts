@@ -366,10 +366,11 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
    * Runs a consumer: hands every message to the base, up to `concurrency` partitions at once.
    * The library gives a partition to one of its workers at a time, so the messages of a partition
    * are handled one after the other, in their order; a retry holds its own partition only. The
-   * offset of a message is stored once the base answers it, and committed with the others of its
-   * partition every few seconds, on a revoke and on the close; a message given back is sought
-   * again, so nothing after it in its partition is committed first. A revoke and a stop wait for
-   * the messages in hand (the library runs them out before it gives up the partitions).
+   * library's own commit does the rest: `eachMessage` returns only once the base answered, so the
+   * library stores the offset after the message is handled and commits the stored offsets every
+   * few seconds, on a revoke and on the close; a message given back (a throw) is sought again by
+   * the library, so nothing after it in its partition is committed first. A revoke and a stop wait
+   * for the messages in hand (the library runs them out before it gives up the partitions).
    *
    * Kafka counts no deliveries: a message the base gives back is read again from its offset, so
    * the driver counts them itself, per partition (`deliveryCount`): only the offset in hand can
