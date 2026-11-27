@@ -11,9 +11,7 @@ dataSourceContractSuite(15, {
   area: 'broker',
   tech: 'memory',
   pool: brokers,
-  // The contract opens every connection at bootstrap: eager, as before brokers opened on their
-  // first use (broker-308); the lazy open is covered by broker-t319 and the tests after it.
-  setup: (name) => FlakyBroker.flaky(name).configure({ eager: true }),
+  setup: (name) => FlakyBroker.flaky(name).configure({}),
   bare: (name) => BrokerMemory.create(name),
   host: () => new BrokerHost(),
   // A message published and consumed, so both the counters and the durations are measured.

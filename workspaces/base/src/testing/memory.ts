@@ -33,6 +33,9 @@ export type BrokerMemoryOptions = BrokerOptions;
  * `.configure(...)` takes only options.
  */
 export class BrokerMemory extends BrokerBase<MemoryTopics> {
+  /** Opens at start unless `eager: false` (or the area's `_EAGER` key) says otherwise. */
+  static override defaultEager = true;
+
   private readonly _topics: MemoryTopics = new Map();
   private readonly _groups = new Map<string, Group>();
   /** Where the readers of kept dead letters (`isKept`) are, by topic: what they took is gone. */

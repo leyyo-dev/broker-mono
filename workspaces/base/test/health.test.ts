@@ -106,7 +106,7 @@ describe('tasks of leyyo run', () => {
       }
     }
     assert.equal(ReportListener.name, 'ReportListener');
-    const events = BrokerMemory.create('events').configure({}).attach();
+    const events = BrokerMemory.create('events').configure({ eager: false }).attach();
     const declare = vi.spyOn(events, 'declare');
     tasks.$testRequest('broker.replay');
     try {

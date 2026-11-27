@@ -92,7 +92,7 @@ describe('brokers opened on their first use', () => {
   test('[broker-t319] a broker without listeners stays closed at start, healthy, and opens on its first publish, once for concurrent ones', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
-    const main = RefusingBroker.refusing().configure({}).attach();
+    const main = RefusingBroker.refusing().configure({ eager: false }).attach();
     const host = new BrokerHost();
     await host.connect();
     try {
@@ -158,7 +158,7 @@ describe('brokers opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const events = BrokerMemory.create('events').configure({}).attach();
     const eager = BrokerMemory.create('eager').configure({ eager: true }).attach();
-    const lazy = BrokerMemory.create('lazy').configure({}).attach();
+    const lazy = BrokerMemory.create('lazy').configure({ eager: false }).attach();
     const host = new BrokerHost();
     await host.connect();
     testMatch.same([events.isConnected, eager.isConnected, lazy.isConnected], [true, true, false]);
@@ -191,7 +191,9 @@ describe('brokers opened on their first use', () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
     const lines = logger.$testCapture();
-    const events = BrokerMemory.create('events').configure({ listeners: false }).attach();
+    const events = BrokerMemory.create('events')
+      .configure({ listeners: false, eager: false })
+      .attach();
     const host = new BrokerHost();
     await host.connect();
     try {
@@ -226,7 +228,9 @@ describe('brokers opened on their first use', () => {
     // BROKER_LISTENERS=off holds the listeners of every broker back, over the broker setting.
     config.load({ sources: [testTool.source({ BROKER_LISTENERS: 'off' })] });
     const area = testTool.infra();
-    const listening = BrokerMemory.create('events').configure({ listeners: true }).attach();
+    const listening = BrokerMemory.create('events')
+      .configure({ listeners: true, eager: false })
+      .attach();
     const offHost = new BrokerHost();
     await offHost.connect();
     try {
@@ -249,9 +253,9 @@ describe('brokers opened on their first use', () => {
 
   test('[broker-t330] a lazy broker opens on its first subscribe, ensureTopics and replay too', async () => {
     config.load({ sources: [testTool.source()] });
-    const reader = BrokerMemory.create('reader').configure({}).attach();
-    const setup = BrokerMemory.create('setup').configure({}).attach();
-    const replayer = BrokerMemory.create('replayer').configure({}).attach();
+    const reader = BrokerMemory.create('reader').configure({ eager: false }).attach();
+    const setup = BrokerMemory.create('setup').configure({ eager: false }).attach();
+    const replayer = BrokerMemory.create('replayer').configure({ eager: false }).attach();
     // The listener of broker-t321 is still bound to the broker `events`.
     BrokerMemory.create('events').configure({}).attach();
     const opens = [reader, setup, replayer].map((b) => vi.spyOn(b, 'connect'));
@@ -300,7 +304,7 @@ describe('brokers opened on their first use', () => {
 
   test('[broker-t331] a required broker whose first open fails fails the call as unavailable; its next use opens it again', async () => {
     config.load({ sources: [testTool.source()] });
-    const main = FlakyBroker.flaky().configure({}).attach();
+    const main = FlakyBroker.flaky().configure({ eager: false }).attach();
     // The listener of broker-t321 is still bound to the broker `events`.
     BrokerMemory.create('events').configure({}).attach();
     const open = vi.spyOn(main, 'connect');
@@ -332,7 +336,7 @@ describe('brokers opened on their first use', () => {
   test('[broker-t332] an optional broker whose first open fails is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     vi.useFakeTimers();
-    const events = FlakyBroker.flaky('audit').configure({}).optional().attach();
+    const events = FlakyBroker.flaky('audit').configure({ eager: false }).optional().attach();
     // The listener of broker-t321 is still bound to the broker `events`.
     BrokerMemory.create('events').configure({}).attach();
     const open = vi.spyOn(events, 'connect');
@@ -367,5 +371,31 @@ describe('brokers opened on their first use', () => {
     } finally {
       await host.close();
     }
+  });
+
+  test('[broker-t333] a memory connection opens at start, so its native reads at once; eager: false or BROKER_EAGER=false leave it for its first use', async () => {
+    config.load({ sources: [testTool.source()] });
+    const memory = BrokerMemory.create('memory').configure({}).attach();
+    const lazy = BrokerMemory.create('lazy').configure({ eager: false }).attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({}).attach();
+    assert.equal(memory.$leyyo.isEager(), true);
+    assert.equal(lazy.$leyyo.isEager(), false);
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      assert.equal(memory.isConnected, true);
+      assert.equal(connections.find('broker', 'memory')?.isIdle, false);
+      assert.equal(memory.native.size, 0);
+      assert.equal(lazy.isConnected, false);
+    } finally {
+      await host.close();
+    }
+    await reset();
+
+    // The area's key still wins over the default of the memory driver.
+    config.load({ sources: [testTool.source({ BROKER_EAGER: 'false' })] });
+    const held = BrokerMemory.create('held').configure({}).attach();
+    assert.equal(held.$leyyo.isEager(), false);
   });
 });
