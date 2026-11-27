@@ -653,6 +653,8 @@ describe('stopping running handlers', () => {
       .configure({ retries: 3, retryDelayMs: 0, handlerTimeoutMs: 60_000 })
       .attach();
     await broker.connect();
+    // The store, read while open: `native` is not readable after the close.
+    const topics = broker.native;
     const signals: AbortSignal[] = [];
     await broker.subscribe({
       topics: 'orders.order-waiting',
@@ -680,7 +682,7 @@ describe('stopping running handlers', () => {
     assert.ok(performance.now() - startedAt < 1000);
     assert.ok(signals[0]?.reason instanceof BrokerUnavailableError);
     assert.equal(ownSignal?.aborted, false);
-    testMatch.same(broker.native.get('orders.order-waiting.dlq'), []);
+    testMatch.same(topics.get('orders.order-waiting.dlq'), []);
   });
 
   test('[broker-t287] dlq-error holds the FQN of the error class, so it revives; the class name without one', async () => {

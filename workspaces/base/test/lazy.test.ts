@@ -398,4 +398,27 @@ describe('brokers opened on their first use', () => {
     const held = BrokerMemory.create('held').configure({}).attach();
     assert.equal(held.$leyyo.isEager(), false);
   });
+
+  test('[broker-t334] the native store of a memory broker is a developer error while it is not open, before the first open and after the close', async () => {
+    config.load({ sources: [testTool.source()] });
+    const lazy = BrokerMemory.create('lazy').configure({ eager: false }).attach();
+    BrokerMemory.create('events').configure({}).attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      assert.equal(lazy.isConnected, false);
+      assert.equal(
+        testTool.codeOf(() => lazy.native),
+        'leyyo.broker.not-open',
+      );
+      await lazy.publish('orders.order-created', { data: 1 });
+      assert.equal(lazy.native.get('orders.order-created')?.length, 1);
+    } finally {
+      await host.close();
+    }
+    assert.equal(
+      testTool.codeOf(() => lazy.native),
+      'leyyo.broker.not-open',
+    );
+  });
 });

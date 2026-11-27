@@ -58,9 +58,12 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
     super('memory', name, settings);
   }
 
-  /** The messages of each topic. */
+  /**
+   * The messages of each topic.
+   * @throws {DeveloperError} `leyyo.broker.not-open` before the broker is open.
+   */
   get native(): MemoryTopics {
-    return this._topics;
+    return this.requireOpen(this._isConnected ? this._topics : undefined, 'memory topics');
   }
 
   /** Whether the broker is open. */
