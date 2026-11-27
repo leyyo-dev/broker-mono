@@ -188,6 +188,11 @@ this file gathers the reasons.
   a failure of the check.
 - Metrics: `broker_messages_published_total`, `broker_messages_consumed_total{result}`,
   `broker_message_duration_seconds`, `broker_consumer_lag_messages{group}`.
+- Tracing (2026-11-27, broker-329): with a tracer plugged into the core (`@leyyo/app-otel`), each
+  try of a message runs in a span `process <topic>` and the dead-letter step in `settle <topic>`,
+  children of the message's `traceparent`. The span sits in the base, around the handler, so the
+  handler's span is its child and the lines written after the handler (its failure, the dead
+  letter) carry the trace; every driver gets it without code of its own.
 
 ## 8. Hooks
 
@@ -228,10 +233,15 @@ Each driver's README has its options, its mapping and its errors. The choices:
   librdkafka. Missing topics are created with `partitions` (3), so the cluster's automatic topic
   creation can stay off. The producer is idempotent (`acks` -1, at most 5 in flight), set by the
   driver so `.native(...)` cannot loosen it: the order of a partition survives the library's
-  retries. A consumer handles up to `concurrency` partitions at once, each in its order; the
-  library's own commit stores an offset only after the base answered (no reader of its own,
-  2026-11-27). The retries hold the partition, so the driver raises the poll interval when the
-  tries of a message may outlast it, up to the 12 h librdkafka allows. Redpanda needs no package of
+  retries. A consumer reads through a partition reader of the driver (2026-11-27, broker-326):
+  the library fetches only while no message is in hand, so handling a message inside its
+  `eachMessage` stalled every partition behind one slow message. Its `eachMessage` only queues the
+  message; the reader handles up to `concurrency` partitions at once, each in its order, pauses a
+  partition at 100 waiting messages and resumes it at 50, and commits the next offset of a message
+  only once it is handled (`autoCommit` off, since the library would commit it once queued). A
+  revoke and a stop wait for the messages in hand and commit them. The retries hold the
+  partition, so the driver raises the poll interval when the tries of a message may outlast it, up
+  to the 12 h librdkafka allows. Redpanda needs no package of
   its own: it speaks the Kafka protocol.
 - **RabbitMQ**: `rabbitmq-client`, which reconnects and declares its queues again on its own. A
   topic is a durable fanout exchange, a group a quorum queue. The queues have no dead-letter
@@ -251,7 +261,11 @@ Each driver's README has its options, its mapping and its errors. The choices:
   ever. The queues have no `RedrivePolicy`: the retries run in the process.
 - **GCP**: Pub/Sub topics and a subscription per topic and group, ordered by default. A stop
   settles the message in hand as it ended (`WAIT`, not the library's `NACK` of everything), so a
-  message handled to its end is never given back because of a stop.
+  message handled to its end is never given back because of a stop. The library holds back no
+  message for its flow control (`allowExcessMessages`, 2026-11-27, broker-326): one held there is
+  never handed over once the subscription closes yet stays leased, so a stop that waits (`WAIT`)
+  hung until the end of its extension (`@google-cloud/pubsub` 6.3.2). `maxMessages`
+  (`concurrency`) stays the server's flow control.
 - **Azure**: Service Bus topics and a subscription per topic named after the group, with sessions
   by default for the order of a key. Locks are renewed while the tries in the process go on, so
   Service Bus never hands a message to another consumer meanwhile.
@@ -313,3 +327,9 @@ Each driver's README has its options, its mapping and its errors. The choices:
     Redis Streams (Redis is a cache without a disk, `cas.1.3`). Job queues are leyyo/queue-mono,
     MQTT leyyo/mqtt-mono; leyyo/pubsub-mono handed the clouds over on 2026-11-07, since they keep
     and acknowledge messages.
+20. **A `@Lazy()` listener keeps its declaration on its class** (2026-11-27, common-1475): its
+    record, written by `leyyo gen` from the class, is read at start instead of the class, so the
+    listener is declared once, where an eager one is, and subscribed like a `listeners.lazy` one.
+    A record that no longer fits its class is a warning, not a failure, and a message of a topic
+    the class dropped goes to the dead letters, so nothing is acknowledged unhandled; a class with
+    both a record and `listeners.lazy` stops the start, since a listener has one consumer.

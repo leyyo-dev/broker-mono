@@ -21,6 +21,7 @@ import {
   type CompileOptions,
   type HandlerPlan,
   type LazyEntryLike,
+  type LazyHostData,
   type LazyHost,
   type LazyRecord,
   type MessagingTarget,
@@ -100,19 +101,6 @@ export interface LazyListenerOptions extends ListenerOptions {
    * method of the class that names it, and the class names no other.
    */
   readonly topics: readonly MessagingTarget[];
-}
-
-/**
- * The `data` of a listener's record (kind `listener`), as `leyyo gen` writes it from the class: the
- * options of `@Listener` and, per `@OnEvent`, the method and its topics, sorted by member and
- * then by topics. The area builds the same from a loaded class to compare it with the record.
- */
-interface ListenerRecordData {
-  readonly options: ListenerOptions;
-  readonly methods: readonly {
-    readonly member: string;
-    readonly args: readonly MessagingTarget[];
-  }[];
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
@@ -648,8 +636,8 @@ class ListenerPoolImpl implements ListenerPool {
    */
   private _fromRecord(record: LazyRecord): LazyListener {
     // The record holds what the decorators were given; the area knows its shape.
-    const data = record.data as Partial<ListenerRecordData>;
-    const topics = (data.methods ?? []).flatMap((m) => m.args);
+    const data = record.data as Partial<LazyHostData>;
+    const topics = (data.methods ?? []).flatMap((m) => m.args as readonly MessagingTarget[]);
     if (topics.length === 0) {
       throw new DeveloperError(
         'leyyo.broker.no-topics',
@@ -663,7 +651,7 @@ class ListenerPoolImpl implements ListenerPool {
       );
     }
     return {
-      options: { ...data.options, topics },
+      options: { ...(data.options as ListenerOptions | undefined), topics },
       host: this._lazyHost(record.fqn),
       isRecorded: true,
       compile: {},
@@ -671,17 +659,11 @@ class ListenerPoolImpl implements ListenerPool {
   }
 
   /**
-   * The declaration of a listener class in the shape of its record (`ListenerRecordData`), so
-   * `lazyRecords.verify` compares the two: the same sort as `leyyo gen`.
+   * The declaration of a listener class in the shape of its record, so `lazyRecords.verify`
+   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
    */
-  private _recordDataOf(cls: AnyClass): ListenerRecordData {
-    const keyOf = (m: ListenerRecordData['methods'][number]): string =>
-      `${m.member}\u0000${JSON.stringify(m.args)}`;
-    const methods = registry
-      .decoratorsOf(cls, { def: onEventDef })
-      .map((e) => ({ member: e.member ?? '', args: e.options as readonly MessagingTarget[] }))
-      .sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
-    return { options: this._classOptions(cls) ?? {}, methods };
+  private _recordDataOf(cls: AnyClass): LazyHostData {
+    return lazyRecords.hostDataOf(cls, { host: listenerDef, method: onEventDef });
   }
 
   /** The options `@Listener` gives a class; `undefined` without any. */

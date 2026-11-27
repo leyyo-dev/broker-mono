@@ -564,6 +564,105 @@ listeners.lazy('velo.reports.ReportListener', { topics: ['reports.report-asked']
 
 **broker-u339** broker-t335, broker-t336, broker-t337, broker-t338
 
+## One slow Kafka message holds only its own partition
+
+**Situation.** A consumer reads six partitions of `orders.order-created`. On one partition a
+message calls a payment provider that is slow today, and its retries take minutes. The other five
+partitions have nothing to do with it, yet their lag grows: the Kafka client fetches only while no
+message is in hand, so a handler that runs inside the client's callback holds every partition once
+the few messages already fetched are done.
+
+**In NestJS.** The Kafka transport runs each handler inside the client's `eachMessage`, so how
+the partitions of a consumer wait for one another is the client's behaviour; a team that wants a
+slow partition to hold only itself writes its own consumer loop around the client, with its own
+pauses and commits.
+
+**What Leyyo offers.** The Kafka driver reads with a partition reader of its own. The client's
+`eachMessage` only queues a message on its partition, so the client keeps fetching; the reader
+handles up to `concurrency` partitions at once, each in its order, and a message in hand or its
+retries hold only its own partition. A partition with 100 messages waiting is paused and resumed
+at 50. The next offset of a message is committed only once it is handled; a message given back
+drops those queued behind it and is read again from its offset; a revoke and a stop wait for the
+messages in hand and commit them before the partitions go.
+
+**What it brings.**
+
+- A slow or failing message delays its own partition, never the others of the consumer.
+- A message is never committed before it is handled, so a crash or a rebalance never skips one.
+- A partition that falls behind takes a bounded amount of memory.
+- A rebalance or a shutdown does not hand a message in hand to another member half done.
+
+**broker-u349** broker-t340, broker-t341, broker-t343, broker-t296
+
+## The consumer's span continues the publisher's trace
+
+**Situation.** A request creates an order, the order service publishes an event, and a listener in
+another service fails while handling it. In the tracing backend the request and the listener
+should be one trace, with the listener's work, its retries and the dead letter under it, and the
+listener's log lines should carry the same trace id.
+
+**In NestJS.** Nest has no tracing of its own. The OpenTelemetry instrumentations patch a client
+library (one package per library), each with its own span names and attributes, and the log lines
+of a handler carry the trace only when the logger is wired to OpenTelemetry by hand.
+
+**What Leyyo offers.** With `@leyyo/app-otel` imported, `publish` writes `traceparent` from the
+active span, and every try of a received message runs in a span `process <topic>` that continues
+that trace; the dead-letter step runs in `settle <topic>`. The listener method's span is a child of
+the `process` span, and the lines written after it (the handler's failure, the dead letter) carry
+the trace ids. The spans end with the attributes of the message's context: `messaging.system`,
+`messaging.destination.name`, `messaging.consumer.group.name`, `messaging.message.id` and the
+driver's own (Kafka's partition and offset). It sits in the base, so every driver has it.
+
+**What it brings.**
+
+- One trace from the request to the listener, over any of the six brokers, with no code in
+  handlers.
+- The same span names and attributes on every driver, so one dashboard covers them.
+- The failure line of a handler leads to its trace.
+- Without a tracer nothing is started.
+
+**broker-u350** broker-t342
+
+## A lazy listener declared on its class
+
+**Situation.** The heavy report listener of a service should load on its first message, but its
+team keeps the topics and options of a listener where they read them every day: on `@Listener` and
+`@OnEvent` of the class. Declaring them a second time with `listeners.lazy` in a unit file means two
+places to keep in step.
+
+**In NestJS.** A message handler cannot be declared without its class; `LazyModuleLoader` loads a
+module only from code that calls it.
+
+**What Leyyo offers.** `@Lazy()` on a `@Listener` class. `leyyo gen` reads the class and writes its
+record (the options of `@Listener`, and each `@OnEvent` method with its topics) into
+`src/leyyo.lazy.gen.ts`, which `main.ts` imports first. At start the listener is subscribed from
+the record without importing its file; the class loads on its first message and is compared with
+its record. A stale record (the class changed after `leyyo gen`) is the developer warning
+`leyyo.core.lazy.stale.record`, and a message of a recorded topic the class no longer handles goes
+to the dead letters instead of being acknowledged unhandled. With `LEYYO_LAZY=off`, or a class
+imported early, the listener is mounted eagerly from its class. A class declared by both a record
+and `listeners.lazy`, or a record without a topic, stops the start.
+
+```ts
+@Fqn('velo.reports.ReportListener')
+@Lazy()
+@Listener({ purpose: 'reports' })
+export class ReportListener {
+  @OnEvent('reports.report-asked')
+  async asked(data: ReportAskedDto): Promise<void> { ... }
+}
+```
+
+**What it brings.**
+
+- One declaration, on the class, for an eager and a lazy listener alike.
+- The start still imports nothing of the class; the consumer is subscribed from the start.
+- A forgotten `leyyo gen` shows as a warning and dead letters that can be replayed, never as lost
+  messages.
+- Tests load every lazy class at start with one variable.
+
+**broker-u351** broker-t344, broker-t345, broker-t346
+
 ## At parity with NestJS
 
 - Kafka (and Redpanda) and RabbitMQ publish and subscribe, consumer groups and named connections

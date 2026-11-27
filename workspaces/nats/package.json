@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-nats",
-  "version": "2.0.19",
+  "version": "2.0.20",
   "description": "The NATS JetStream driver of the Leyyo broker, through the official nats.js client",
   "keywords": [
     "leyyo",
@@ -56,11 +56,11 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^2.0.21",
-    "@leyyo/core": "^2.0.115"
+    "@leyyo/core": "^2.0.117"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
-    "@leyyo/core": "^2.0.115",
+    "@leyyo/core": "^2.0.117",
     "@leyyo/test": "^2.0.0"
   },
   "dependencies": {

@@ -42,8 +42,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
   failed load is a failed try (retries, then `<topic>.dlq`). A `@Listener` class stays eager.
   A `@Lazy() @Listener` class (common-1475) keeps its declaration on the class: `prepare` subscribes
   it from its record (`lazyRecords.of('listener')`, `{ options, methods: [{ member, args }] }`)
-  through the same path, and compares the loaded class with it (`lazyRecords.verify`); one loaded
-  at start is mounted eagerly and compared there.
+  through the same path, and compares the loaded class with it (`lazyRecords.verify` of
+  `lazyRecords.hostDataOf`); one loaded at start is mounted eagerly and compared there.
 - The fields of a config class that say where and as whom a broker connects (servers, URLs,
   regions, credentials, FIFO / sessions / ordering) are `@Sealed()` (`dsr.9.1`): they never change
   while running. Only tuning fields (concurrency, waits, retries, timeouts) and per-call defaults
