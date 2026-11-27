@@ -18,13 +18,14 @@ import {
   BrokerHost,
   type BrokerSettings,
   BrokerSetup,
+  BrokerUnavailableError,
   brokers,
   Listener,
   listeners,
   OnEvent,
 } from '@leyyo/broker';
 import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
-import { RefusingBroker } from './fixtures/support.ts';
+import { FlakyBroker, RefusingBroker } from './fixtures/support.ts';
 
 afterEach(async () => {
   await reset();
@@ -243,6 +244,128 @@ describe('brokers opened on their first use', () => {
       assert.equal(listeners.list().length, 1);
     } finally {
       await offHost.close();
+    }
+  });
+
+  test('[broker-t330] a lazy broker opens on its first subscribe, ensureTopics and replay too', async () => {
+    config.load({ sources: [testTool.source()] });
+    const reader = BrokerMemory.create('reader').configure({}).attach();
+    const setup = BrokerMemory.create('setup').configure({}).attach();
+    const replayer = BrokerMemory.create('replayer').configure({}).attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({}).attach();
+    const opens = [reader, setup, replayer].map((b) => vi.spyOn(b, 'connect'));
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      testMatch.same(
+        [reader.isConnected, setup.isConnected, replayer.isConnected],
+        [false, false, false],
+      );
+      const read: unknown[] = [];
+      const subscription = await reader.subscribe({
+        topics: 'orders.order-read',
+        purpose: 'billing',
+        handler: (m) => {
+          read.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      assert.equal(reader.isConnected, true);
+      await reader.publish('orders.order-read', { data: 1 });
+      await reader.drain();
+      testMatch.same(read, [1]);
+      await subscription.stop();
+      await setup.ensureTopics(['orders.order-set']);
+      assert.equal(setup.isConnected, true);
+      assert.ok(setup.native.has('orders.order-set'));
+      testMatch.same(await replayer.replay('orders.order-replayed', { idleMs: 20 }), {
+        topic: 'orders.order-replayed',
+        moved: 0,
+      });
+      assert.equal(replayer.isConnected, true);
+      // Each one opened once, by its first use.
+      testMatch.same(
+        opens.map((o) => o.mock.calls.length),
+        [1, 1, 1],
+      );
+      testMatch.same(
+        ['reader', 'setup', 'replayer'].map((n) => connections.find('broker', n)?.isIdle),
+        [false, false, false],
+      );
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t331] a required broker whose first open fails fails the call as unavailable; its next use opens it again', async () => {
+    config.load({ sources: [testTool.source()] });
+    const main = FlakyBroker.flaky().configure({}).attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({}).attach();
+    const open = vi.spyOn(main, 'connect');
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      assert.equal(main.isConnected, false);
+      main.failOpen = new Error('connection refused');
+      await assert.rejects(
+        main.publish('orders.order-created', { data: 1 }),
+        BrokerUnavailableError,
+      );
+      assert.equal(main.isConnected, false);
+      // A required broker is not failed at once: its next use reaches the server again.
+      await assert.rejects(main.ensureTopics(['orders.order-created']), BrokerUnavailableError);
+      assert.equal(open.mock.calls.length, 2);
+      main.failOpen = undefined;
+      await main.publish('orders.order-created', { data: 2 });
+      assert.equal(main.isConnected, true);
+      assert.equal(open.mock.calls.length, 3);
+      assert.equal(connections.find('broker', 'main')?.isUp, true);
+      // Only the second publish reached the server.
+      assert.equal(main.native.get('orders.order-created')?.length, 1);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t332] an optional broker whose first open fails is marked down, fails at once and is opened again in the background', async () => {
+    config.load({ sources: [testTool.source()] });
+    vi.useFakeTimers();
+    const events = FlakyBroker.flaky('audit').configure({}).optional().attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({}).attach();
+    const open = vi.spyOn(events, 'connect');
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      assert.equal(events.isConnected, false);
+      assert.equal(connections.find('broker', 'audit')?.isIdle, true);
+      events.failOpen = new Error('connection refused');
+      await assert.rejects(
+        events.publish('audits.entry-written', { data: 1 }),
+        BrokerUnavailableError,
+      );
+      const connection = connections.find('broker', 'audit');
+      assert.equal(connection?.isUp, false);
+      // Known to be down: the next use fails at once, without an open.
+      await assert.rejects(
+        events.subscribe({
+          topics: 'audits.entry-written',
+          purpose: 'audit',
+          handler: () => Promise.resolve(),
+        }),
+        BrokerUnavailableError,
+      );
+      assert.equal(open.mock.calls.length, 1);
+      events.failOpen = undefined;
+      await vi.advanceTimersByTimeAsync(1000);
+      assert.equal(connection.isUp, true);
+      assert.equal(events.isConnected, true);
+      await events.publish('audits.entry-written', { data: 2 });
+      assert.equal(events.native.get('audits.entry-written')?.length, 1);
+    } finally {
+      await host.close();
     }
   });
 });

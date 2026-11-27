@@ -476,14 +476,18 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
 - A pod that never publishes never connects nor loads the client; the start is shorter.
 - Readiness is `UP` (`connection: 'idle'`) until the first publish, so a broker nobody used yet
   never takes a pod out of traffic.
-- Concurrent first publishes share one connect.
+- Concurrent first publishes share one connect. A first `subscribe`, `ensureTopics` or `replay`
+  opens the broker the same way.
+- A first open that fails costs one call: a required broker fails it with `BrokerUnavailableError`
+  and tries again on its next use; an optional one is marked down, fails its calls at once and is
+  opened again in the background.
 - The cost moves to the first publish: it pays the connect and the load, and a wrong secret or an
   unreachable server shows there, not at start. `BROKER_EAGER=true` brings the start-time check
   back without a code change.
 - A listener on a driver that only publishes is a developer error at start, not a silent consumer
   that never runs.
 
-**broker-u327** broker-t319, broker-t320, broker-t321, broker-t322, broker-t324, broker-t325
+**broker-u327** broker-t319, broker-t320, broker-t321, broker-t322, broker-t324, broker-t325, broker-t330, broker-t331, broker-t332
 
 ## Web pods and worker pods from one image
 

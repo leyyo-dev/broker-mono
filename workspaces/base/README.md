@@ -209,10 +209,12 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
 - A broker that opens on its first publish loads its driver's library then (the driver imports it
   with `await import(...)`), so a publish-only service that never publishes never loads it. That
   first publish pays the connect and the load, and a wrong secret or an unreachable server shows on
-  it, not at start. Concurrent first publishes share one open.
-- A required broker whose first open fails throws that error to the publish; its next use tries
-  again. An optional one (`.optional()`) is marked down and tried again in the background, as when
-  it fails at bootstrap.
+  it, not at start. Concurrent first publishes share one open. A first `subscribe`,
+  `ensureTopics` or `replay` opens it the same way.
+- A required broker whose first open fails fails that call with `BrokerUnavailableError`; it is
+  not marked down, so its next use tries to open it again. An optional one (`.optional()`) is
+  marked down, as when it fails at bootstrap: its calls fail at once with
+  `BrokerUnavailableError`, without trying to open it, and it is opened again in the background.
 - `BROKER_EAGER` (`BrokerConfig`, `BROKER_CONFIG`) wins over `BROKER_{DRIVER}_EAGER` and `eager` of
   every broker; `true` opens every broker at bootstrap, `false` leaves every broker without
   listeners for its first publish. Turn it on where the cost of the first publish or a late
