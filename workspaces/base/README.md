@@ -199,6 +199,7 @@ that take messages at start; the others stay closed until they are used.
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | with a `@Listener` on it                                                      | at bootstrap, before its listeners subscribe                    |
 | eager: `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER`, `BROKER_EAGER` | at bootstrap                                                    |
+| `BrokerMemory` of `@leyyo/broker/testing`, unless `eager: false`              | at bootstrap                                                    |
 | any other                                                                     | on its first publish (or `subscribe`, `ensureTopics`, a replay) |
 
 ```ts
@@ -231,8 +232,15 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
 - A driver says what it does with its server in `static direction` (`mixed` for a broker); a
   listener on a driver that only publishes (`outbound`) fails the start with the developer error
   `leyyo.core.connections.inbound-on-outbound`, held back or not.
-- `.native` of a broker that has not opened yet throws `leyyo.broker.not-open`: await
+- `BrokerMemory` opens at bootstrap by default: it loads no library and opens nothing real, so a
+  test finds it open right after the start, its `native` (the kept topics) at hand.
+  `.configure({ eager: false })` leaves it for its first use, and `BROKER_EAGER=false` still wins
+  over both.
+- `.native` of a driver's broker that has not opened yet throws `leyyo.broker.not-open`: await
   `broker.connect()` first, read it after a publish, or make the broker eager.
+- A driver says whether its brokers open at bootstrap when nothing else decides in
+  `static defaultEager` (`false` on `BrokerBase`, `true` on `BrokerMemory`); a broker's own
+  `eager` and `BROKER_EAGER` win over it.
 - `broker.$leyyo.isEager()` and `broker.$leyyo.isListening()` tell what the settings decided, once
   the config is loaded.
 
