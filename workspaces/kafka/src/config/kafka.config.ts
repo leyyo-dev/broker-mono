@@ -17,6 +17,13 @@ export interface BrokerKafkaOptions extends BrokerOptions {
   readonly ssl?: boolean | undefined;
   /** Partitions of a topic the broker creates; 3 when missing. */
   readonly partitions?: number | undefined;
+  /**
+   * Partitions a consumer handles at once, one message of each; `partitions` (3) when missing, so
+   * one instance works every partition of a topic the broker created. The messages of one
+   * partition are always handled one after the other, in their order; a retry holds only its own
+   * partition. Fewer partitions assigned run fewer at once.
+   */
+  readonly concurrency?: number | undefined;
 }
 
 /**
@@ -34,6 +41,8 @@ export class BrokerKafkaConfig implements BrokerKafkaOptions {
   @Field('boolean | undefined') @Sealed() ssl: boolean | undefined;
   /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
   @Field('leyyo.core.Integer | undefined') partitions: number | undefined;
+  /** `BROKER_KAFKA_CONCURRENCY`: partitions a consumer handles at once; `partitions` (3) when missing. */
+  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
   /** `BROKER_KAFKA_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
   @Field('leyyo.core.Integer | undefined') retries: number | undefined;
   /** `BROKER_KAFKA_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */

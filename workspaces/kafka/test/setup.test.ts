@@ -419,9 +419,9 @@ describe('deliveries', () => {
     };
     await (
       broker as unknown as {
-        _startReading(c: typeof consumer, o: typeof options): Promise<void>;
+        _startReading(c: typeof consumer, o: typeof options, n: number): Promise<void>;
       }
-    )._startReading(consumer, options);
+    )._startReading(consumer, options, 1);
     const deliver = (offset: string, partition = 0): Promise<void> =>
       eachMessage({
         topic: 'orders.order-created',
@@ -436,5 +436,154 @@ describe('deliveries', () => {
     await deliver('7', 1);
     testMatch.same(counts, [1, 2, 3, 1, 1]);
     assert.equal(failures < 0, true);
+  });
+});
+
+describe('idempotent producer and concurrent partitions', () => {
+  /** A connected client whose consumers keep the settings of their `run`. */
+  const fakeRuns = (broker: BrokerKafka) => {
+    const runs: Record<string, unknown>[] = [];
+    (broker as unknown as { _connected: unknown })._connected = {
+      kafka: {
+        consumer: () => ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.resolve(),
+          run: (given: Record<string, unknown>) => {
+            runs.push(given);
+            return Promise.resolve();
+          },
+          disconnect: () => Promise.resolve(),
+        }),
+      },
+      producer: { disconnect: () => Promise.resolve() },
+      admin: {
+        listTopics: () => Promise.resolve(['orders.order-created', 'orders.order-created.dlq']),
+        disconnect: () => Promise.resolve(),
+      },
+    };
+    return runs;
+  };
+
+  test('[broker-t310] the producer is idempotent, with every replica acknowledging and at most 5 requests in flight', async () => {
+    const given: unknown[] = [];
+    const producer = vi
+      .spyOn(confluent.KafkaJS.Kafka.prototype, 'producer')
+      .mockImplementation((settings) => {
+        given.push(settings);
+        return {
+          connect: () => Promise.resolve(),
+          disconnect: () => Promise.resolve(),
+        } as never;
+      });
+    const admin = vi.spyOn(confluent.KafkaJS.Kafka.prototype, 'admin').mockImplementation(
+      () =>
+        ({
+          connect: () => Promise.reject(new Error('stop here')),
+          disconnect: () => Promise.resolve(),
+        }) as never,
+    );
+    try {
+      const broker = BrokerKafka.create('idempotent')
+        .configure({ brokers: ['localhost:1'] })
+        .native({ retry: { retries: 8 } })
+        .attach();
+      await assert.rejects(broker.connect());
+      testMatch.same(given, [{ kafkaJS: { idempotent: true, acks: -1, maxInFlightRequests: 5 } }]);
+    } finally {
+      producer.mockRestore();
+      admin.mockRestore();
+    }
+  });
+
+  test('[broker-t311] a consumer handles `concurrency` partitions at once, `partitions` (3) when missing, at least one', async () => {
+    const cases: [object, number][] = [
+      [{}, 3],
+      [{ partitions: 6 }, 6],
+      [{ partitions: 6, concurrency: 2 }, 2],
+      [{ concurrency: 0 }, 1],
+    ];
+    for (const [index, [options, expected]] of cases.entries()) {
+      const broker = BrokerKafka.create(`parallel-${String(index)}`)
+        .configure({ brokers: ['localhost:1'], ...options })
+        .attach();
+      const runs = fakeRuns(broker);
+      const sub = await broker.subscribe({
+        topics: 'orders.order-created',
+        purpose: 'billing',
+        handler: () => Promise.resolve(),
+      });
+      assert.equal(runs[0]?.['partitionsConsumedConcurrently'], expected);
+      await sub.stop();
+    }
+  });
+
+  test('[broker-t312] the deliveries of two partitions handled at once are counted apart', async () => {
+    const broker = BrokerKafka.create('apart')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    type EachMessage = (payload: {
+      topic: string;
+      partition: number;
+      message: { key: null; value: Buffer; headers: object; offset: string };
+    }) => Promise<void>;
+    let eachMessage: EachMessage = () => Promise.resolve();
+    const consumer = {
+      run: (config: { eachMessage: EachMessage }) => {
+        eachMessage = config.eachMessage;
+        return Promise.resolve();
+      },
+    };
+    const counts: string[] = [];
+    // Partition 0 fails twice while partition 1 fails once, the tries interleaved.
+    const failures = new Map([
+      [0, 2],
+      [1, 1],
+    ]);
+    const options = {
+      group: 'orders.billing',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      onMessage: async (_topic: string, wire: { deliveryCount?: number; value: string }) => {
+        const partition = Number(wire.value);
+        counts.push(`${String(partition)}:${String(wire.deliveryCount)}`);
+        await testTool.settle(5);
+        const left = failures.get(partition) ?? 0;
+        failures.set(partition, left - 1);
+        if (left > 0) {
+          throw new Error('given back');
+        }
+      },
+    };
+    await (
+      broker as unknown as {
+        _startReading(c: typeof consumer, o: typeof options, n: number): Promise<void>;
+      }
+    )._startReading(consumer, options, 2);
+    const deliver = (partition: number, offset: string): Promise<void> =>
+      eachMessage({
+        topic: 'orders.order-created',
+        partition,
+        message: { key: null, value: Buffer.from(String(partition)), headers: {}, offset },
+      }).catch(() => undefined);
+    await Promise.all([deliver(0, '7'), deliver(1, '7')]);
+    await Promise.all([deliver(0, '7'), deliver(1, '7')]);
+    // Partition 1 is done; partition 0 comes a third time.
+    await deliver(0, '7');
+    testMatch.same(counts.sort(), ['0:1', '0:2', '0:3', '1:1', '1:2']);
+  });
+
+  test('[broker-t313] BROKER_KAFKA_CONCURRENCY is read and stays open, a tuning field', () => {
+    const main = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
+    config.load({
+      sources: [
+        testTool.source({ BROKER_KAFKA_BROKERS: 'a:1', BROKER_KAFKA_CONCURRENCY: '8' }, 'env'),
+      ],
+    });
+    testMatch.like(main.$leyyo.options(), { concurrency: 8 });
+    const sealed = registry
+      .decoratorsOf(BrokerKafkaConfig, { def: registry.get(Sealed) })
+      .map((e) => e.member);
+    assert.equal(sealed.includes('concurrency'), false);
   });
 });

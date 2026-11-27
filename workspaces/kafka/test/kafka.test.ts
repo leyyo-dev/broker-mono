@@ -1,4 +1,5 @@
 import { describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing/suite';
@@ -114,6 +115,169 @@ describe.skipIf(brokers === undefined)(
           brokersPool.$testReset();
         }
       }, 90_000);
+    });
+
+    describe('partitions at once', () => {
+      /** A broker with two partitions per topic, a topic and the cleanup of both. */
+      const open = async (letter: string, options: object) => {
+        const prefix = `${letter}${String(process.pid)}x${String(Date.now())}`;
+        const topic = `${prefix}.order-placed`;
+        const broker = BrokerKafka.create(prefix)
+          .configure({ brokers: (brokers ?? '').split(';'), partitions: 2, ...options })
+          .attach();
+        await broker.connect();
+        const close = async (group: string): Promise<void> => {
+          const admin = broker.native.admin();
+          await admin.connect();
+          await admin.deleteTopics({ topics: [topic, `${topic}.dlq`] });
+          const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+          if (known.has(group)) {
+            await admin.deleteGroups([group]);
+          }
+          await admin.disconnect();
+          await broker.close();
+        };
+        return { prefix, topic, broker, close };
+      };
+      /** 20 keys spread the messages over both partitions; each key's numbers come in order. */
+      const KEYS = Array.from({ length: 20 }, (_, i) => `k${String(i)}`);
+      const waitFor = async (done: () => boolean): Promise<void> => {
+        const end = Date.now() + 60_000;
+        while (!done() && Date.now() < end) {
+          await testTool.settle(50);
+        }
+      };
+      /**
+       * Right after an assignment the library hands the first message to the one worker it ran
+       * before the partitions came, and starts the others once that message is done; a first
+       * message handled at once lets the test begin with every worker running.
+       */
+      const warmUp = async (
+        broker: BrokerKafka,
+        topic: string,
+        isWarm: () => boolean,
+      ): Promise<void> => {
+        await broker.publish(topic, { key: 'warm', data: { key: 'warm', seq: 0 } });
+        await waitFor(isWarm);
+        assert.equal(isWarm(), true);
+      };
+
+      test('[broker-t314] a message in hand on one partition does not hold the other', async () => {
+        const { prefix, topic, broker, close } = await open('p', { concurrency: 2 });
+        let release: () => void = () => undefined;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let first: number | undefined;
+        const seen: { partition: number; key: string; seq: number }[] = [];
+        let passedWhileHeld = false;
+        let warm = false;
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: `${prefix}-parallel`,
+          fromBeginning: true,
+          handler: async (message) => {
+            const partition = kafkaCall.partition ?? -1;
+            const { key, seq } = message.data as { key: string; seq: number };
+            if (key === 'warm') {
+              warm = true;
+              return;
+            }
+            if (first === undefined) {
+              first = partition;
+              // Held until a message of the other partition is handled, or 30 s.
+              await Promise.race([held, testTool.settle(30_000)]);
+            } else if (partition !== first) {
+              passedWhileHeld ||= seen.length === 0;
+              release();
+            }
+            seen.push({ partition, key, seq });
+          },
+        });
+        try {
+          await warmUp(broker, topic, () => warm);
+          for (const seq of [1, 2]) {
+            for (const key of KEYS) {
+              await broker.publish(topic, { key, data: { key, seq } });
+            }
+          }
+          await waitFor(() => seen.length === KEYS.length * 2);
+          assert.equal(passedWhileHeld, true);
+          assert.equal(seen.length, KEYS.length * 2);
+          for (const key of KEYS) {
+            testMatch.same(
+              seen.filter((m) => m.key === key).map((m) => m.seq),
+              [1, 2],
+            );
+          }
+        } finally {
+          release();
+          await sub.stop();
+          await close(sub.group);
+        }
+      }, 120_000);
+
+      test('[broker-t315] a retry holds only its own partition; every key keeps its order', async () => {
+        const { prefix, topic, broker, close } = await open('r', {
+          concurrency: 2,
+          retries: 2,
+          retryDelayMs: 1_000,
+        });
+        let failing: string | undefined;
+        let failures = 0;
+        let failingPartition: number | undefined;
+        const handled: { partition: number; key: string; seq: number }[] = [];
+        let otherWhileFailing = 0;
+        let warm = false;
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: `${prefix}-retry`,
+          fromBeginning: true,
+          handler: (message) => {
+            const partition = kafkaCall.partition ?? -1;
+            const { key, seq } = message.data as { key: string; seq: number };
+            if (key === 'warm') {
+              warm = true;
+              return Promise.resolve();
+            }
+            const id = `${key}:${String(seq)}`;
+            if (failing === undefined) {
+              failing = id;
+              failingPartition = partition;
+            }
+            if (id === failing && failures < 2) {
+              failures++;
+              return Promise.reject(new Error('not yet'));
+            }
+            if (id !== failing && partition !== failingPartition && failures < 2) {
+              otherWhileFailing++;
+            }
+            handled.push({ partition, key, seq });
+            return Promise.resolve();
+          },
+        });
+        try {
+          await warmUp(broker, topic, () => warm);
+          for (const seq of [1, 2, 3]) {
+            for (const key of KEYS) {
+              await broker.publish(topic, { key, data: { key, seq } });
+            }
+          }
+          await waitFor(() => handled.length === KEYS.length * 3);
+          assert.equal(failures, 2);
+          assert.equal(otherWhileFailing > 0, true);
+          assert.equal(handled.length, KEYS.length * 3);
+          for (const key of KEYS) {
+            testMatch.same(
+              handled.filter((m) => m.key === key).map((m) => m.seq),
+              [1, 2, 3],
+            );
+          }
+        } finally {
+          await sub.stop();
+          await close(sub.group);
+        }
+      }, 120_000);
     });
   },
   180_000,

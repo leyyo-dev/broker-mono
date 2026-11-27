@@ -54,6 +54,20 @@ const POLL_INTERVAL_MS = 300_000;
 const MAX_POLL_INTERVAL_MS = 43_200_000;
 /** Time beyond the tries for the dead letter's publish and the commit. */
 const POLL_MARGIN_MS = 30_000;
+/**
+ * The producer is idempotent (librdkafka's `enable.idempotence`): the cluster writes a send the
+ * library tries again once, and keeps the order of a partition across retries, so the records of
+ * an outbox arrive as they were written. librdkafka needs every in-sync replica to acknowledge
+ * (`acks` -1), at most 5 requests in flight and retries above 0 (the library's 5) for it; the
+ * driver sets the first two itself, so `.native(...)` cannot loosen them.
+ */
+const PRODUCER_SETTINGS: KafkaJS.ProducerConfig = {
+  idempotent: true,
+  acks: -1,
+  maxInFlightRequests: 5,
+};
+/** Partitions a consumer handles at once when neither `concurrency` nor `partitions` is given. */
+const DEFAULT_CONCURRENCY = 3;
 
 const log = logger.named('leyyo.broker.BrokerKafka');
 
@@ -86,7 +100,8 @@ const TIMEOUT_NAMES = new Set(['KafkaJSTimeout', 'KafkaJSRequestTimeoutError']);
  * A broker on Kafka through the official Confluent client:
  * `BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach()` reads `BROKER_KAFKA_*`,
  * `.configure({ brokers: ['localhost:9092'] })` takes the options. Topics are created by the broker
- * when missing, so automatic topic creation of the cluster can stay off.
+ * when missing, so automatic topic creation of the cluster can stay off. The producer is
+ * idempotent; a consumer handles up to `concurrency` partitions at once, each in its order.
  */
 export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   private readonly _library: BrokerKafkaNative;
@@ -152,7 +167,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         ...(ssl === undefined ? {} : { ssl }),
       },
     });
-    const producer = kafka.producer();
+    const producer = kafka.producer({ kafkaJS: { ...PRODUCER_SETTINGS } });
     const admin = kafka.admin();
     try {
       await producer.connect();
@@ -292,7 +307,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     try {
       await consumer.connect();
       await consumer.subscribe({ topics: [...options.topics] });
-      await this._startReading(consumer, options);
+      await this._startReading(consumer, options, this._concurrencyOf());
     } catch (e) {
       // A consumer that cannot start is closed, so a failed subscribe (tried again on every probe
       // of an optional broker) leaves no client of librdkafka behind (threads, sockets).
@@ -348,18 +363,28 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   /**
-   * Runs a consumer: hands every message to the base. Kafka counts no deliveries: a message the
-   * base gives back is read again from its offset, so the driver counts them itself, per
-   * partition (`deliveryCount`): only the offset in hand can come again there. The count lives in
-   * the process; a rebalance or a restart begins it again.
+   * Runs a consumer: hands every message to the base, up to `concurrency` partitions at once.
+   * The library gives a partition to one of its workers at a time, so the messages of a partition
+   * are handled one after the other, in their order; a retry holds its own partition only. The
+   * offset of a message is stored once the base answers it, and committed with the others of its
+   * partition every few seconds, on a revoke and on the close; a message given back is sought
+   * again, so nothing after it in its partition is committed first. A revoke and a stop wait for
+   * the messages in hand (the library runs them out before it gives up the partitions).
+   *
+   * Kafka counts no deliveries: a message the base gives back is read again from its offset, so
+   * the driver counts them itself, per partition (`deliveryCount`): only the offset in hand can
+   * come again there. The count lives in the process; a rebalance or a restart begins it again.
    */
   private async _startReading(
     consumer: Pick<KafkaJS.Consumer, 'run'>,
     options: WireConsumerOptions,
+    concurrency: number,
   ): Promise<void> {
-    // The offset given back last on each partition (`topic:partition`), and its deliveries.
+    // The offset given back last on each partition (`topic:partition`), and its deliveries. One
+    // worker holds a partition at a time, so the workers never share an entry.
     const givenBack = new Map<string, { readonly offset: string; readonly count: number }>();
     await consumer.run({
+      partitionsConsumedConcurrently: concurrency,
       eachMessage: async ({ topic, partition, message }) => {
         const slot = `${topic}:${String(partition)}`;
         const last = givenBack.get(slot);
@@ -388,6 +413,15 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         givenBack.delete(slot);
       },
     });
+  }
+
+  /**
+   * Partitions a consumer handles at once: `concurrency`, else `partitions`, else 3; at least 1.
+   * The library runs no more workers than the partitions assigned, which bounds it again.
+   */
+  private _concurrencyOf(): number {
+    const { concurrency, partitions } = this.resolved();
+    return Math.max(1, Math.floor(concurrency ?? partitions ?? DEFAULT_CONCURRENCY));
   }
 
   /**
