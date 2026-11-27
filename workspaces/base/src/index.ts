@@ -58,6 +58,7 @@ export {
   listeners,
   OnEvent,
   type ListenerMountOptions,
+  type LazyListenerOptions,
   type ListenerOptions,
   type ListenerPool,
 } from './listener.ts';

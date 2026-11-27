@@ -7,14 +7,20 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  lazyFqnOf,
+  lazyHost,
   logger,
   messagingPolicyTool,
+  nameOf,
   registry,
+  setupError,
   stereotypes,
   token,
   type AnyClass,
   type CompileOptions,
   type HandlerPlan,
+  type LazyEntryLike,
+  type LazyHost,
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
@@ -26,9 +32,24 @@ const log = logger.named('leyyo.broker.ListenerPool');
 
 /** A listener of an optional broker that is down, subscribed once the broker is back. */
 interface WaitingListener {
-  readonly cls: AnyClass;
+  /** The class name of a decorated listener, the FQN of a lazy one. */
+  readonly name: string;
   readonly broker: string;
   readonly options: SubscribeOptions;
+}
+
+/** The methods of a listener class, compiled: the plan of each topic it handles. */
+interface CompiledListener {
+  readonly plans: ReadonlyMap<string, HandlerPlan>;
+  readonly targets: readonly MessagingTarget[];
+}
+
+/** A listener declared with `listeners.lazy`, its class loaded on its first message. */
+interface LazyListener {
+  readonly options: LazyListenerOptions;
+  readonly host: LazyHost<CompiledListener>;
+  /** The compile options of `prepare`, which the load of the class uses. */
+  compile: CompileOptions;
 }
 
 /** Options of `@Listener`; they hold for every event of the class. */
@@ -57,6 +78,18 @@ export interface ListenerOptions {
   readonly handlerTimeoutMs?: number;
   /** How long a timed-out try may take to end; the broker's `handlerGraceMs` by default. */
   readonly handlerGraceMs?: number;
+}
+
+/**
+ * Options of `listeners.lazy`: those of `@Listener` and the topics its `@OnEvent` methods handle,
+ * read at start without importing the class (its one declaration).
+ */
+export interface LazyListenerOptions extends ListenerOptions {
+  /**
+   * The topics, by name or by their policy, subscribed at start; each is handled by the `@OnEvent`
+   * method of the class that names it, and the class names no other.
+   */
+  readonly topics: readonly MessagingTarget[];
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
@@ -145,9 +178,29 @@ export interface ListenerPool {
    * `info`, until `start`. `BrokerHost` calls it at bootstrap.
    * @throws {DeveloperError} `leyyo.broker.duplicate-topic`, `leyyo.broker.not-found`,
    * `leyyo.core.connections.inbound-on-outbound` for a listener of an outbound driver, and the
-   * checks of `compileHandler`.
+   * checks of `compileHandler`; for a lazy listener `leyyo.broker.lazy-without-unit` when no unit
+   * lists its FQN, and `leyyo.broker.lazy-declared-twice` for its class imported before the start
+   * with options on `@Listener`.
    */
   prepare(options?: ListenerMountOptions): void;
+  /**
+   * Declares a lazy listener: a listener known by the FQN of its class (or its `lazyEntry` handle),
+   * whose consumer connects and subscribes at start like any listener (an inbound user of its
+   * broker), while its file is imported only when its first message comes. The FQN is an entry of
+   * a unit (`defineUnit` of `@leyyo/core`), loaded through the catalog into the application's
+   * container; the class has `@Fqn(fqn)`, `@Listener()` without options and an `@OnEvent` method
+   * for each declared topic. A load that fails fails that message, which goes through the retries
+   * and the dead letters like any failure, and the next message loads again; the consumer never
+   * stops for it. A class mounted with `@Listener` alone stays eager. Called before the
+   * application starts (where the units are defined).
+   * ```ts
+   * listeners.lazy('velo.reports.ReportListener', { topics: ['orders.order-created'], purpose: 'reports' });
+   * ```
+   * @throws {DeveloperError} `leyyo.broker.invalid-listener` for a malformed FQN,
+   * `leyyo.broker.no-topics`, `leyyo.broker.duplicate-listener` for an FQN declared already,
+   * `leyyo.broker.lazy-after-start` once the listeners were prepared.
+   */
+  lazy(entry: LazyEntryLike, options: LazyListenerOptions): void;
   /**
    * Subscribes each prepared class with its topics (`prepare` runs first, with these options, when
    * nothing was prepared); the class becomes a user of its broker. A listener of an optional
@@ -188,6 +241,49 @@ class ListenerPoolImpl implements ListenerPool {
   private _prepared: WaitingListener[] | undefined;
   /** The listeners held back at start, until `start`. */
   private readonly _held: WaitingListener[] = [];
+  /** The lazy listeners declared (`lazy`), by FQN; prepared with the others. */
+  private readonly _lazy = new Map<string, LazyListener>();
+  /** Whether `prepare` ran; a lazy listener declared later would never subscribe. */
+  private _isPrepared = false;
+
+  lazy(entry: LazyEntryLike, options: LazyListenerOptions): void {
+    const host = this._lazyHost(entry);
+    const fqn = host.fqn;
+    if (options.topics.length === 0) {
+      throw new DeveloperError(
+        'leyyo.broker.no-topics',
+        'listeners.lazy takes at least one topic',
+        {
+          listener: fqn,
+          hint: 'A lazy listener is subscribed at start to the topics it declares, before its class is loaded; without one it would never run.',
+          fix: `listeners.lazy('${fqn}', { topics: ['orders.order-created'] }).`,
+        },
+      );
+    }
+    if (this._isPrepared) {
+      throw new DeveloperError(
+        'leyyo.broker.lazy-after-start',
+        `The lazy listener ${fqn} is declared after the listeners were prepared`,
+        {
+          listener: fqn,
+          hint: 'Listeners subscribe once, when the brokers open at bootstrap; a listener declared later would never subscribe.',
+          fix: `Call listeners.lazy('${fqn}', { ... }) where the units are defined, before the application starts.`,
+        },
+      );
+    }
+    if (this._lazy.has(fqn)) {
+      throw new DeveloperError(
+        'leyyo.broker.duplicate-listener',
+        `The lazy listener ${fqn} is declared twice`,
+        {
+          listener: fqn,
+          hint: 'A lazy listener is known by its FQN and has one consumer, so it is declared once.',
+          fix: `Declare ${fqn} once with listeners.lazy('${fqn}', { ... }), with all its topics.`,
+        },
+      );
+    }
+    this._lazy.set(fqn, { options, host, compile: {} });
+  }
 
   prepare(options: ListenerMountOptions = {}): void {
     const {
@@ -195,22 +291,38 @@ class ListenerPoolImpl implements ListenerPool {
       listeners = container.classesBy(listenerDef),
       ...compile
     } = options;
+    this._isPrepared = true;
+    const entries: WaitingListener[] = [];
+    for (const cls of listeners) {
+      const fqn = nameOf(cls);
+      if (this._lazy.has(fqn)) {
+        // A lazy listener's class imported before the start (by other code): its declaration is
+        // still the lazy one, and the class may declare nothing.
+        this._checkLazyClass(cls, fqn);
+        continue;
+      }
+      entries.push(this._prepare(cls, { ...compile, container }));
+    }
+    for (const [fqn, declared] of this._lazy) {
+      declared.host.check();
+      declared.compile = { ...compile, container };
+      entries.push(this._prepareLazy(fqn, declared));
+    }
     const prepared: WaitingListener[] = [];
     const held = new Map<string, string[]>();
-    for (const cls of listeners) {
-      const entry = this._prepare(cls, { ...compile, container });
+    for (const entry of entries) {
       // The class listens on the broker (`usedBy` of /infra/ready); an inbound user opens it at
       // start.
       const connection = connections.find('broker', entry.broker);
       if (brokers.get(entry.broker).$leyyo.isListening()) {
-        connection?.use(cls.name, 'inbound');
+        connection?.use(entry.name, 'inbound');
         prepared.push(entry);
         continue;
       }
-      connection?.assertInbound(cls.name);
-      connection?.use(cls.name);
+      connection?.assertInbound(entry.name);
+      connection?.use(entry.name);
       this._held.push(entry);
-      held.set(entry.broker, [...(held.get(entry.broker) ?? []), cls.name]);
+      held.set(entry.broker, [...(held.get(entry.broker) ?? []), entry.name]);
     }
     for (const [broker, names] of held) {
       log.info('listeners held back until listeners.start(...)', { broker, listeners: names });
@@ -232,15 +344,13 @@ class ListenerPoolImpl implements ListenerPool {
   async start(broker?: string): Promise<void> {
     for (const entry of this._held.filter((h) => broker === undefined || h.broker === broker)) {
       this._held.splice(this._held.indexOf(entry), 1);
-      connections.find('broker', entry.broker)?.use(entry.cls.name, 'inbound');
+      connections.find('broker', entry.broker)?.use(entry.name, 'inbound');
       await this._mountOne(entry);
     }
   }
 
   held(broker?: string): readonly string[] {
-    return this._held
-      .filter((h) => broker === undefined || h.broker === broker)
-      .map((h) => h.cls.name);
+    return this._held.filter((h) => broker === undefined || h.broker === broker).map((h) => h.name);
   }
 
   /** Subscribes one listener, or keeps it waiting while its optional broker is down. */
@@ -272,7 +382,7 @@ class ListenerPoolImpl implements ListenerPool {
           return;
         }
         this._waiting.splice(this._waiting.indexOf(entry), 1);
-        log.error('a listener could not subscribe', e, { broker, listener: entry.cls.name });
+        log.error('a listener could not subscribe', e, { broker, listener: entry.name });
       }
     }
   }
@@ -294,6 +404,8 @@ class ListenerPoolImpl implements ListenerPool {
     this._waiting.length = 0;
     this._held.length = 0;
     this._prepared = undefined;
+    this._lazy.clear();
+    this._isPrepared = false;
   }
 
   /** Whether the error is of an optional broker that is down; its listeners wait for it then. */
@@ -306,8 +418,160 @@ class ListenerPoolImpl implements ListenerPool {
 
   /** Compiles the methods of a listener class into the options of its subscription. */
   private _prepare(cls: AnyClass, compile: CompileOptions): WaitingListener {
+    const options = this._classOptions(cls) ?? {};
+    const { plans, targets } = this._compile(cls, compile);
+    return {
+      name: cls.name,
+      broker: brokers.get(options.broker).name,
+      options: this._subscribeOptions(
+        options,
+        targets,
+        options.purpose ?? this._purposeOf(cls.name),
+        (message) => this._handle(plans, message),
+      ),
+    };
+  }
+
+  /**
+   * The subscription of a lazy listener from its declaration, importing nothing: its handler
+   * loads the class on the first message (once; a failed load fails that message and the next one
+   * loads again).
+   */
+  private _prepareLazy(fqn: string, declared: LazyListener): WaitingListener {
+    const { options, host } = declared;
+    const container = declared.compile.container;
+    return {
+      name: fqn,
+      broker: brokers.get(options.broker).name,
+      options: this._subscribeOptions(
+        options,
+        options.topics,
+        options.purpose ?? this._purposeOf(fqn.slice(fqn.lastIndexOf('.') + 1)),
+        async (message) => {
+          const loaded = await host.load(container === undefined ? {} : { container });
+          await this._handle(loaded.plans, message);
+        },
+      ),
+    };
+  }
+
+  /**
+   * The declaration of a lazy listener through `lazyHost` of `@leyyo/core`, with the broker's
+   * errors.
+   * @throws {DeveloperError} `leyyo.broker.invalid-listener` for a malformed FQN.
+   */
+  private _lazyHost(entry: LazyEntryLike): LazyHost<CompiledListener> {
+    return lazyHost<CompiledListener>(entry, {
+      errors: {
+        invalid: (listener) =>
+          new DeveloperError(
+            'leyyo.broker.invalid-listener',
+            `Invalid FQN of a lazy listener: ${listener}`,
+            {
+              listener,
+              hint: 'A lazy listener is known by the FQN of its class, the entry of a unit that imports its file; the FQN is a dotted name.',
+              fix: "listeners.lazy('velo.reports.ReportListener', { topics: ['orders.order-created'] }), with @Fqn('velo.reports.ReportListener') on the class.",
+            },
+          ),
+        unlisted: (listener) =>
+          setupError(
+            'leyyo.broker.lazy-without-unit',
+            `The lazy listener ${listener} is the entry of no unit`,
+            {
+              listener,
+              hint: 'A lazy listener is imported through the catalog of @leyyo/core, which finds its file by the entry of a unit; no defined unit lists the FQN.',
+              fix: `defineUnit('velo.reports.ReportsUnit', { entries: { '${listener}': () => import('./report.listener.ts') } });\nand check both FQNs for a typo.`,
+            },
+          ),
+        loadFailed: (e, listener) =>
+          DeveloperError.from(e, `The lazy listener ${listener} could not be loaded`, {
+            $code: 'leyyo.broker.lazy-load-failed',
+            listener,
+            hint: 'A lazy listener is imported through the entry of its unit when its first message comes; the import failed (a missing module, an error at its top level, a dependency of the unit). The message is tried again and goes to the dead letters like any failure.',
+            fix: `Check the entry of ${listener} in its unit: entries: { '${listener}': () => import('./report.listener.ts') }, and that the module loads on its own.`,
+          }),
+      },
+      prepare: (target, listener) => this._compileLazy(target, listener),
+      onLoaded: (_loaded, loadMs) => {
+        log.info('lazy listener loaded', { listener: lazyFqnOf(entry), loadMs });
+      },
+    });
+  }
+
+  /**
+   * Checks that the class the catalog gave for a lazy listener is a listener for its declared
+   * topics, and compiles it.
+   * @throws {DeveloperError} `leyyo.broker.lazy-not-a-listener`, `leyyo.broker.lazy-declared-twice`,
+   * `leyyo.broker.lazy-topics-mismatch`, and the checks of `compileHandler`.
+   */
+  private _compileLazy(target: object, fqn: string): CompiledListener {
+    const declared = this._lazy.get(fqn);
+    const cls = target as AnyClass;
+    if (typeof target !== 'function' || !registry.has(cls, listenerDef) || declared === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.lazy-not-a-listener',
+        `The lazy listener ${fqn} is not a class of @Listener`,
+        {
+          listener: fqn,
+          hint: 'The FQN of a lazy listener names its listener class; the catalog gave a target with that FQN which is no listener.',
+          fix: `@Fqn('${fqn}')\n@Listener()\nexport class ReportListener { @OnEvent('orders.order-created') async created(data: OrderCreatedDto) { ... } }`,
+        },
+      );
+    }
+    this._checkLazyClass(cls, fqn);
+    const compiled = this._compile(cls, declared.compile);
+    const topics = declared.options.topics.map((t) => messagingPolicyTool.nameOf(t));
+    const unhandled = topics.filter((t) => !compiled.plans.has(t));
+    const undeclared = [...compiled.plans.keys()].filter((t) => !topics.includes(t));
+    if (unhandled.length > 0 || undeclared.length > 0) {
+      throw new DeveloperError(
+        'leyyo.broker.lazy-topics-mismatch',
+        `The topics of the lazy listener ${fqn} differ from the @OnEvent methods of its class`,
+        {
+          listener: fqn,
+          unhandled,
+          undeclared,
+          hint: 'A lazy listener subscribes at start to the topics of listeners.lazy, before its class is loaded; each of them needs an @OnEvent method, and a method of another topic would never get a message.',
+          fix: `Declare exactly the topics of its @OnEvent methods: listeners.lazy('${fqn}', { topics: [...] }).`,
+        },
+      );
+    }
+    return compiled;
+  }
+
+  /**
+   * A lazy listener's class declares nothing on `@Listener`: the declaration is `listeners.lazy`
+   * (one source).
+   * @throws {DeveloperError} `leyyo.broker.lazy-declared-twice`.
+   */
+  private _checkLazyClass(cls: AnyClass, fqn: string): void {
+    const declared = this._classOptions(cls);
+    if (declared === undefined || Object.keys(declared).length === 0) {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.broker.lazy-declared-twice',
+      `The lazy listener ${fqn} declares ${Object.keys(declared).join(', ')} on its class too`,
+      {
+        listener: fqn,
+        options: Object.keys(declared),
+        hint: 'A lazy listener has one declaration, listeners.lazy(entry, options), read at start without importing the class; options on @Listener would be a second source, unknown until it is loaded.',
+        fix: `Move the options into listeners.lazy('${fqn}', { ... }) and leave @Listener() on the class without them.`,
+      },
+    );
+  }
+
+  /** The options `@Listener` gives a class; `undefined` without any. */
+  private _classOptions(cls: AnyClass): ListenerOptions | undefined {
     const [host] = registry.decoratorsOf(cls, { def: listenerDef });
-    const options = (host?.options as ListenerOptions | undefined) ?? {};
+    return host?.options as ListenerOptions | undefined;
+  }
+
+  /**
+   * Compiles the `@OnEvent` methods of a listener class: the plan of each topic.
+   * @throws {DeveloperError} `leyyo.broker.duplicate-topic`, and the checks of `compileHandler`.
+   */
+  private _compile(cls: AnyClass, compile: CompileOptions): CompiledListener {
     const plans = new Map<string, HandlerPlan>();
     const targets: MessagingTarget[] = [];
     for (const entry of registry.decoratorsOf(cls, { def: onEventDef })) {
@@ -332,30 +596,39 @@ class ListenerPoolImpl implements ListenerPool {
         targets.push(target);
       }
     }
+    return { plans, targets };
+  }
+
+  /** The options of a subscription from those of a listener. */
+  private _subscribeOptions(
+    options: ListenerOptions,
+    topics: readonly MessagingTarget[],
+    purpose: string,
+    handler: (message: BrokerMessage) => Promise<void>,
+  ): SubscribeOptions {
     return {
-      cls,
-      broker: brokers.get(options.broker).name,
-      options: {
-        topics: targets,
-        purpose: options.purpose ?? this._purposeOf(cls),
-        handler: (message) => this._handle(plans, message),
-        ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
-        ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
-        ...(options.retries === undefined ? {} : { retries: options.retries }),
-        ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
-        ...(options.retryMaxDelayMs === undefined
-          ? {}
-          : { retryMaxDelayMs: options.retryMaxDelayMs }),
-        ...(options.handlerTimeoutMs === undefined
-          ? {}
-          : { handlerTimeoutMs: options.handlerTimeoutMs }),
-        ...(options.handlerGraceMs === undefined ? {} : { handlerGraceMs: options.handlerGraceMs }),
-      },
+      topics,
+      purpose,
+      handler,
+      ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
+      ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
+      ...(options.retries === undefined ? {} : { retries: options.retries }),
+      ...(options.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+      ...(options.retryMaxDelayMs === undefined
+        ? {}
+        : { retryMaxDelayMs: options.retryMaxDelayMs }),
+      ...(options.handlerTimeoutMs === undefined
+        ? {}
+        : { handlerTimeoutMs: options.handlerTimeoutMs }),
+      ...(options.handlerGraceMs === undefined ? {} : { handlerGraceMs: options.handlerGraceMs }),
     };
   }
 
   /** Runs the method of the topic; an error result is thrown, so the broker tries again. */
-  private async _handle(plans: Map<string, HandlerPlan>, message: BrokerMessage): Promise<void> {
+  private async _handle(
+    plans: ReadonlyMap<string, HandlerPlan>,
+    message: BrokerMessage,
+  ): Promise<void> {
     const plan = plans.get(message.topic);
     if (plan === undefined) {
       return;
@@ -378,8 +651,9 @@ class ListenerPoolImpl implements ListenerPool {
     }
   }
 
-  private _purposeOf(cls: AnyClass): string {
-    return cls.name
+  /** The default purpose from a class name: kebab-case without `Listener`. */
+  private _purposeOf(name: string): string {
+    return name
       .replace(/Listener$/, '')
       .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
       .toLowerCase();

@@ -36,6 +36,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `static defaultEager` is `false` unless it opens nothing real: `BrokerMemory` sets `true`, so it
   opens at bootstrap when neither `eager` nor `BROKER_EAGER` says otherwise.
 - No package reads environment variables itself; a broker reads its config section at bootstrap.
+- A lazy listener (`listeners.lazy(entry, options)`, broker-309) is declared through `lazyHost` of
+  `@leyyo/core` (`handler/lazy-host.ts`), as `scheduler.lazy` is: the consumer subscribes at
+  bootstrap with the declared topics and options, the class loads on the first message, and a
+  failed load is a failed try (retries, then `<topic>.dlq`). A `@Listener` class stays eager.
 - The fields of a config class that say where and as whom a broker connects (servers, URLs,
   regions, credentials, FIFO / sessions / ordering) are `@Sealed()` (`dsr.9.1`): they never change
   while running. Only tuning fields (concurrency, waits, retries, timeouts) and per-call defaults
