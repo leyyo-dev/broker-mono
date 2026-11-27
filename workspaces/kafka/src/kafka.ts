@@ -14,7 +14,7 @@ import {
 } from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { BrokerKafkaConfig, type BrokerKafkaOptions } from './config/kafka.config.ts';
-import { kafkaCall } from './kafka-call.ctx.ts';
+import { PartitionReader, type ReaderPartition } from './partition-reader.ts';
 
 /** The client of the Confluent library, in its KafkaJS-compatible form. */
 export type KafkaClient = KafkaJS.Kafka;
@@ -65,6 +65,8 @@ const PRODUCER_SETTINGS: KafkaJS.ProducerConfig = {
   acks: -1,
   maxInFlightRequests: 5,
 };
+/** librdkafka's code of a rebalance that revokes partitions (`ERR__REVOKE_PARTITIONS`). */
+const REVOKE_PARTITIONS = -174;
 /** Partitions a consumer handles at once when neither `concurrency` nor `partitions` is given. */
 const DEFAULT_CONCURRENCY = 3;
 
@@ -282,16 +284,24 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const pollIntervalMs = this._pollIntervalOf(options);
+    // Set once the consumer runs; a rebalance before it has no messages in hand.
+    let reader: PartitionReader | undefined;
     const consumer = this._ready().kafka.consumer({
       kafkaJS: {
         groupId: options.group,
         fromBeginning: options.fromBeginning,
+        // The reader commits what it handled; the library would commit a message once queued.
+        autoCommit: false,
         // Without it the library keeps its own 300 s.
         ...(pollIntervalMs === undefined ? {} : { rebalanceTimeout: pollIntervalMs }),
       },
       // After every rebalance the partitions of this instance go to the hooks (endpoint-assigned);
-      // returning nothing keeps the library's own assignment.
-      rebalance_cb: () => {
+      // a revoke waits for the messages in hand of the revoked partitions and commits them first.
+      // Returning nothing keeps the library's own assignment.
+      rebalance_cb: async (
+        err: { readonly code?: unknown } | undefined,
+        assignment: readonly ReaderPartition[] | undefined,
+      ) => {
         setTimeout(() => {
           // An error escaping the timer would end the process; the assignment is only reported.
           try {
@@ -303,12 +313,18 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
             });
           }
         }, 0);
+        if (err?.code === REVOKE_PARTITIONS) {
+          await reader?.revoke(assignment ?? []);
+        }
       },
     });
     try {
       await consumer.connect();
       await consumer.subscribe({ topics: [...options.topics] });
-      await this._startReading(consumer, options, this._concurrencyOf());
+      reader = new PartitionReader(consumer, options, this._concurrencyOf(), (v) =>
+        BrokerKafka.headerTextOf(v),
+      );
+      await this._startReading(consumer, reader);
     } catch (e) {
       // A consumer that cannot start is closed, so a failed subscribe (tried again on every probe
       // of an optional broker) leaves no client of librdkafka behind (threads, sockets).
@@ -320,9 +336,12 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       });
       throw e;
     }
+    const started = reader;
     return {
       lag: () => this._lagOf(options),
       stop: async () => {
+        // The messages in hand end and are committed before the consumer leaves its group.
+        await started.stop();
         await consumer.disconnect();
       },
     };
@@ -364,62 +383,30 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   /**
-   * Runs a consumer: hands every message to the base, up to `concurrency` partitions at once.
-   * The library gives a partition to one of its workers at a time, so the messages of a partition
-   * are handled one after the other, in their order; a retry holds its own partition only. The
-   * library's own commit does the rest: `eachMessage` returns only once the base answered, so the
-   * library stores the offset after the message is handled and commits the stored offsets every
-   * few seconds, on a revoke and on the close; a message given back (a throw) is sought again by
-   * the library, so nothing after it in its partition is committed first. A revoke and a stop wait
-   * for the messages in hand (the library runs them out before it gives up the partitions).
+   * Runs a consumer: the library reads with one worker and hands every message to the reader at
+   * once, which handles up to `concurrency` partitions at once, each in its order, and commits
+   * what it handled (`PartitionReader`). A message given back is read again from its offset.
    *
    * Kafka counts no deliveries: a message the base gives back is read again from its offset, so
-   * the driver counts them itself, per partition (`deliveryCount`): only the offset in hand can
+   * the reader counts them itself, per partition (`deliveryCount`): only the offset in hand can
    * come again there. The count lives in the process; a rebalance or a restart begins it again.
    */
   private async _startReading(
     consumer: Pick<KafkaJS.Consumer, 'run'>,
-    options: WireConsumerOptions,
-    concurrency: number,
+    reader: PartitionReader,
   ): Promise<void> {
-    // The offset given back last on each partition (`topic:partition`), and its deliveries. One
-    // worker holds a partition at a time, so the workers never share an entry.
-    const givenBack = new Map<string, { readonly offset: string; readonly count: number }>();
     await consumer.run({
-      partitionsConsumedConcurrently: concurrency,
-      eachMessage: async ({ topic, partition, message }) => {
-        const slot = `${topic}:${String(partition)}`;
-        const last = givenBack.get(slot);
-        const deliveryCount = last?.offset === message.offset ? last.count + 1 : 1;
-        const headers: Record<string, string> = {};
-        for (const [k, v] of Object.entries(message.headers ?? {})) {
-          const text = BrokerKafka.headerTextOf(v);
-          if (text !== undefined) {
-            headers[k] = text;
-          }
-        }
-        try {
-          await options.onMessage(topic, {
-            ...(message.key === null ? {} : { key: message.key.toString() }),
-            value: message.value?.toString() ?? 'null',
-            headers,
-            deliveryCount,
-            writeCallFields: () => {
-              kafkaCall.setAll({ partition, offset: message.offset });
-            },
-          });
-        } catch (e) {
-          givenBack.set(slot, { offset: message.offset, count: deliveryCount });
-          throw e;
-        }
-        givenBack.delete(slot);
+      partitionsConsumedConcurrently: 1,
+      eachMessage: ({ topic, partition, message }) => {
+        reader.take(topic, partition, message);
+        return Promise.resolve();
       },
     });
   }
 
   /**
    * Partitions a consumer handles at once: `concurrency`, else `partitions`, else 3; at least 1.
-   * The library runs no more workers than the partitions assigned, which bounds it again.
+   * Only the partitions assigned have messages, which bounds it again.
    */
   private _concurrencyOf(): number {
     const { concurrency, partitions } = this.resolved();

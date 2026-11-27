@@ -27,6 +27,7 @@ import {
   type SourceSettings,
   systemInfo,
   timeLimits,
+  tracing,
   ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
@@ -2010,7 +2011,7 @@ export abstract class BrokerBase<
       const current = message;
       const attempt = attempts;
       try {
-        await this._inEvent(topic, group, wire, attempt, () =>
+        await this._inEvent(topic, group, wire, attempt, 'process', () =>
           this._timed(
             (signal) => handler({ ...current, signal }),
             retry,
@@ -2108,6 +2109,7 @@ export abstract class BrokerBase<
       group,
       wire,
       attempts,
+      'settle',
       async (): Promise<ConsumeResult | KeptDeadLetter> => {
         if (isDeadLetter) {
           log.error('a dead letter could not be handled; it stays and comes again', lastError, {
@@ -2157,13 +2159,16 @@ export abstract class BrokerBase<
   /**
    * Runs `work` in the event context of a message: its messaging fields (system, destination,
    * group, attempt, message id), its source, the baggage of its headers when trusted and its
-   * correlation id.
+   * correlation id; with a tracer, in a span `{operation} {topic}` that continues the trace the
+   * message carries (`traceparent`), so the handler's span is its child and every line written
+   * in it (the handler's failure, the dead letter) carries the trace (broker-329).
    */
   private _inEvent<T>(
     topic: string,
     group: string,
     wire: WireMessage,
     attempt: number,
+    operation: 'process' | 'settle',
     work: () => Promise<T>,
   ): Promise<T> {
     const correlationId = correlation.fromEvent(wire.headers);
@@ -2182,10 +2187,29 @@ export abstract class BrokerBase<
         callHandler.set('source', topic);
         propagation.fromInbound(wire.headers, { trusted });
         wire.writeCallFields?.();
-        return work();
+        return this._traced(`${operation} ${topic}`, work);
       },
       correlationId === undefined ? {} : { correlationId },
     );
+  }
+
+  /**
+   * Runs `work` in a span of the running context, the child of the trace read from the message's
+   * headers; ended with the error `work` failed with. Without a tracer it only runs `work`.
+   */
+  private async _traced<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const span = tracing.start(name);
+    if (span === undefined) {
+      return work();
+    }
+    try {
+      const result = await span.within(work);
+      tracing.end(span);
+      return result;
+    } catch (e) {
+      tracing.end(span, BaseError.cast(e));
+      throw e;
+    }
   }
 
   private _checkOptions(options: O): void {

@@ -262,7 +262,12 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     }
     const subscriptions = names.map((name) =>
       client.subscription(name, {
-        flowControl: { maxMessages: this.resolved().concurrency ?? 1, allowExcessMessages: false },
+        // Every message the stream brings is handed over at once and waits in the chain, never in
+        // the library: a message the library holds back for its flow control is never handed over
+        // once the subscription closes, yet stays leased, so a close that waits for the messages
+        // in hand (`WAIT`) waited for it until `maxExtensionTime` (broker-326). `maxMessages`
+        // still asks the server for no more than this many at a time.
+        flowControl: { maxMessages: this.resolved().concurrency ?? 1, allowExcessMessages: true },
         // The deadline is extended past every try of a message (`maxHandlingMs`), so Pub/Sub never
         // gives it to another consumer while the tries in the process go on.
         maxExtensionTime: Duration.from({

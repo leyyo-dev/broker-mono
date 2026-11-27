@@ -26,6 +26,7 @@ import {
   kafkaCall,
 } from '@leyyo/broker-kafka';
 import confluent from '@confluentinc/kafka-javascript';
+import { PartitionReader } from '../src/partition-reader.ts';
 
 afterEach(() => {
   brokers.$testReset();
@@ -388,54 +389,89 @@ describe('what cannot crash or leak', () => {
   });
 });
 
+/** A consumer of the library as the reader drives it: what it was asked, in order. */
+const fakeConsumer = () => {
+  const calls: string[] = [];
+  const commits: { topic: string; partition: number; offset: string }[][] = [];
+  const at = (topics: { topic: string; partitions?: number[] }[]): string =>
+    topics.map((t) => `${t.topic}:${(t.partitions ?? []).join(',')}`).join(' ');
+  const consumer = {
+    pause: (topics: { topic: string; partitions?: number[] }[]) => {
+      calls.push(`pause ${at(topics)}`);
+    },
+    resume: (topics: { topic: string; partitions?: number[] }[]) => {
+      calls.push(`resume ${at(topics)}`);
+    },
+    seek: (to: { topic: string; partition: number; offset: string }) => {
+      calls.push(`seek ${to.topic}:${String(to.partition)}@${to.offset}`);
+    },
+    commitOffsets: (offsets: { topic: string; partition: number; offset: string }[] = []) => {
+      commits.push(offsets);
+      return Promise.resolve();
+    },
+  };
+  return { consumer, calls, commits };
+};
+
+/** A wire message of the library on a partition at an offset. */
+const messageAt = (offset: string, value = '1') => ({
+  key: null,
+  value: Buffer.from(value),
+  headers: {},
+  offset,
+  timestamp: '0',
+  attributes: 0,
+  size: 1,
+});
+
+/** The options of a consumer with `onMessage`. */
+const optionsWith = (
+  onMessage: (topic: string, wire: { deliveryCount?: number; value: string }) => Promise<void>,
+) => ({
+  group: 'orders.billing',
+  topics: ['orders.order-created'],
+  fromBeginning: false,
+  isBroadcast: false,
+  onMessage,
+});
+
+const TOPIC = 'orders.order-created';
+const textOf = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
 describe('deliveries', () => {
   test('[broker-t296] the driver counts the deliveries of an offset given back, per partition', async () => {
-    const broker = BrokerKafka.create('deliveries')
-      .configure({ brokers: ['localhost:1'] })
-      .attach();
-    type EachMessage = (payload: {
-      topic: string;
-      partition: number;
-      message: { key: null; value: Buffer; headers: object; offset: string };
-    }) => Promise<void>;
-    let eachMessage: EachMessage = () => Promise.resolve();
-    const consumer = {
-      run: (config: { eachMessage: EachMessage }) => {
-        eachMessage = config.eachMessage;
-        return Promise.resolve();
-      },
-    };
+    const { consumer, calls } = fakeConsumer();
     const counts: (number | undefined)[] = [];
     let failures = 2;
-    const options = {
-      group: 'orders.billing',
-      topics: ['orders.order-created'],
-      fromBeginning: false,
-      isBroadcast: false,
-      onMessage: (_topic: string, wire: { deliveryCount?: number }) => {
+    const reader = new PartitionReader(
+      consumer,
+      optionsWith((_topic, wire) => {
         counts.push(wire.deliveryCount);
         return failures-- > 0 ? Promise.reject(new Error('given back')) : Promise.resolve();
-      },
-    };
-    await (
-      broker as unknown as {
-        _startReading(c: typeof consumer, o: typeof options, n: number): Promise<void>;
-      }
-    )._startReading(consumer, options, 1);
-    const deliver = (offset: string, partition = 0): Promise<void> =>
-      eachMessage({
-        topic: 'orders.order-created',
-        partition,
-        message: { key: null, value: Buffer.from('1'), headers: {}, offset },
-      }).catch(() => undefined);
-    await deliver('7');
-    await deliver('7');
-    await deliver('7');
+      }),
+      1,
+      textOf,
+    );
+    // The library reads a message given back again from its offset (the seek).
+    for (const [offset, partition] of [
+      ['7', 0],
+      ['7', 0],
+      ['7', 0],
+      ['8', 0],
+      ['7', 1],
+    ] as const) {
+      const before = counts.length;
+      reader.take(TOPIC, partition, messageAt(offset) as never);
+      await testTool.until(() => counts.length > before, { timeoutMs: 1000, intervalMs: 1 });
+      await testTool.settle(5);
+    }
+    await reader.stop();
     // Handled: the next offset starts again at one, as does another partition.
-    await deliver('8');
-    await deliver('7', 1);
     testMatch.same(counts, [1, 2, 3, 1, 1]);
-    assert.equal(failures < 0, true);
+    testMatch.same(
+      calls.filter((c) => c.startsWith('seek')),
+      [`seek ${TOPIC}:0@7`, `seek ${TOPIC}:0@7`],
+    );
   });
 });
 
@@ -453,6 +489,10 @@ describe('idempotent producer and concurrent partitions', () => {
             return Promise.resolve();
           },
           disconnect: () => Promise.resolve(),
+          commitOffsets: () => Promise.resolve(),
+          pause: () => undefined,
+          resume: () => undefined,
+          seek: () => undefined,
         }),
       },
       producer: { disconnect: () => Promise.resolve() },
@@ -507,44 +547,51 @@ describe('idempotent producer and concurrent partitions', () => {
         .configure({ brokers: ['localhost:1'], ...options })
         .attach();
       const runs = fakeRuns(broker);
+      let running = 0;
+      let most = 0;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       const sub = await broker.subscribe({
         topics: 'orders.order-created',
         purpose: 'billing',
-        handler: () => Promise.resolve(),
+        handler: async () => {
+          running++;
+          most = Math.max(most, running);
+          await held;
+          running--;
+        },
       });
-      assert.equal(runs[0]?.['partitionsConsumedConcurrently'], expected);
+      // The library reads with one worker and hands every message over at once.
+      testMatch.like(runs[0], { partitionsConsumedConcurrently: 1 });
+      const eachMessage = runs[0]?.['eachMessage'] as (payload: object) => Promise<void>;
+      for (let partition = 0; partition < 8; partition++) {
+        await eachMessage({
+          topic: 'orders.order-created',
+          partition,
+          message: messageAt('0', '{}'),
+        });
+      }
+      await testTool.until(() => most === expected, { timeoutMs: 1000, intervalMs: 1 });
+      await testTool.settle(20);
+      assert.equal(most, expected);
+      release();
       await sub.stop();
     }
   });
 
   test('[broker-t312] the deliveries of two partitions handled at once are counted apart', async () => {
-    const broker = BrokerKafka.create('apart')
-      .configure({ brokers: ['localhost:1'] })
-      .attach();
-    type EachMessage = (payload: {
-      topic: string;
-      partition: number;
-      message: { key: null; value: Buffer; headers: object; offset: string };
-    }) => Promise<void>;
-    let eachMessage: EachMessage = () => Promise.resolve();
-    const consumer = {
-      run: (config: { eachMessage: EachMessage }) => {
-        eachMessage = config.eachMessage;
-        return Promise.resolve();
-      },
-    };
+    const { consumer } = fakeConsumer();
     const counts: string[] = [];
     // Partition 0 fails twice while partition 1 fails once, the tries interleaved.
     const failures = new Map([
       [0, 2],
       [1, 1],
     ]);
-    const options = {
-      group: 'orders.billing',
-      topics: ['orders.order-created'],
-      fromBeginning: false,
-      isBroadcast: false,
-      onMessage: async (_topic: string, wire: { deliveryCount?: number; value: string }) => {
+    const reader = new PartitionReader(
+      consumer,
+      optionsWith(async (_topic, wire) => {
         const partition = Number(wire.value);
         counts.push(`${String(partition)}:${String(wire.deliveryCount)}`);
         await testTool.settle(5);
@@ -553,24 +600,120 @@ describe('idempotent producer and concurrent partitions', () => {
         if (left > 0) {
           throw new Error('given back');
         }
-      },
-    };
-    await (
-      broker as unknown as {
-        _startReading(c: typeof consumer, o: typeof options, n: number): Promise<void>;
+      }),
+      2,
+      textOf,
+    );
+    const deliver = async (...partitions: number[]): Promise<void> => {
+      const before = counts.length;
+      for (const partition of partitions) {
+        reader.take(TOPIC, partition, messageAt('7', String(partition)) as never);
       }
-    )._startReading(consumer, options, 2);
-    const deliver = (partition: number, offset: string): Promise<void> =>
-      eachMessage({
-        topic: 'orders.order-created',
-        partition,
-        message: { key: null, value: Buffer.from(String(partition)), headers: {}, offset },
-      }).catch(() => undefined);
-    await Promise.all([deliver(0, '7'), deliver(1, '7')]);
-    await Promise.all([deliver(0, '7'), deliver(1, '7')]);
+      await testTool.until(() => counts.length === before + partitions.length, {
+        timeoutMs: 1000,
+        intervalMs: 1,
+      });
+      await testTool.settle(10);
+    };
+    await deliver(0, 1);
+    await deliver(0, 1);
     // Partition 1 is done; partition 0 comes a third time.
-    await deliver(0, '7');
+    await deliver(0);
+    await reader.stop();
     testMatch.same(counts.sort(), ['0:1', '0:2', '0:3', '1:1', '1:2']);
+  });
+
+  test('[broker-t340] a partition that falls behind is paused, and resumed once half of it is done', async () => {
+    const { consumer, calls } = fakeConsumer();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handled: string[] = [];
+    const reader = new PartitionReader(
+      consumer,
+      optionsWith(async (_topic, wire) => {
+        await held;
+        handled.push(wire.value);
+      }),
+      1,
+      textOf,
+    );
+    for (let offset = 0; offset < 120; offset++) {
+      reader.take(TOPIC, 0, messageAt(String(offset), String(offset)) as never);
+    }
+    // Paused once, at the 100th message waiting; the library reads the rest again after the resume.
+    testMatch.same(calls, [`pause ${TOPIC}:0`]);
+    release();
+    await testTool.until(() => handled.length === 120, { timeoutMs: 2000, intervalMs: 1 });
+    testMatch.same(calls, [`pause ${TOPIC}:0`, `resume ${TOPIC}:0`]);
+    testMatch.same(
+      handled,
+      Array.from({ length: 120 }, (_, i) => String(i)),
+    );
+    await reader.stop();
+  });
+
+  test('[broker-t341] the next offset of each handled message is committed; a message given back drops those behind it and is read again', async () => {
+    const { consumer, calls, commits } = fakeConsumer();
+    const reader = new PartitionReader(
+      consumer,
+      optionsWith((_topic, wire) =>
+        wire.value === 'bad' ? Promise.reject(new Error('given back')) : Promise.resolve(),
+      ),
+      2,
+      textOf,
+    );
+    reader.take(TOPIC, 0, messageAt('3') as never);
+    reader.take(TOPIC, 0, messageAt('4') as never);
+    reader.take(TOPIC, 1, messageAt('10', 'bad') as never);
+    reader.take(TOPIC, 1, messageAt('11') as never);
+    await testTool.until(() => calls.length === 1 && commits.flat().some((c) => c.offset === '5'), {
+      timeoutMs: 1000,
+      intervalMs: 1,
+    });
+    await reader.stop();
+    // Partition 1 commits nothing: its first message was given back, the one behind it dropped.
+    const last = new Map<string, string>();
+    for (const c of commits.flat()) {
+      last.set(`${c.topic}:${String(c.partition)}`, c.offset);
+    }
+    testMatch.same([...last.entries()], [[`${TOPIC}:0`, '5']]);
+    testMatch.same(calls, [`seek ${TOPIC}:1@10`]);
+  });
+
+  test('[broker-t343] a revoke waits for the message in hand of its partitions, commits it and drops the rest', async () => {
+    const { consumer, commits } = fakeConsumer();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handled: string[] = [];
+    const reader = new PartitionReader(
+      consumer,
+      optionsWith(async (_topic, wire) => {
+        await held;
+        handled.push(wire.value);
+      }),
+      1,
+      textOf,
+    );
+    reader.take(TOPIC, 0, messageAt('3', 'a') as never);
+    reader.take(TOPIC, 0, messageAt('4', 'b') as never);
+    // `a` is in hand.
+    await testTool.settle(10);
+    let isRevoked = false;
+    const revoking = reader.revoke([{ topic: TOPIC, partition: 0 }]).then(() => {
+      isRevoked = true;
+    });
+    await testTool.settle(10);
+    assert.equal(isRevoked, false);
+    release();
+    await revoking;
+    // The one in hand ended and is committed; the next owner reads `b` from offset 4.
+    testMatch.same(handled, ['a']);
+    testMatch.same(commits.flat(), [{ topic: TOPIC, partition: 0, offset: '4' }]);
+    await reader.stop();
   });
 
   test('[broker-t313] BROKER_KAFKA_CONCURRENCY is read and stays open, a tuning field', () => {
