@@ -48,9 +48,10 @@ this file gathers the reasons.
 - The config of every broker is read and checked at bootstrap, together with every other section
   of the application, also for a broker that opens later: one `ConfigLoadError` names every missing
   or wrong key.
-- **Lazy open.** A broker with a `@Listener` on it opens at bootstrap, before its listeners
-  subscribe. Any other opens on its first publish (or `subscribe`, `ensureTopics`, a replay);
-  `_run` of `BrokerBase` opens it, and concurrent first calls share one open. That first call pays
+- **Lazy open.** A broker with a listener on it (`@Listener` or `listeners.lazy`) opens at
+  bootstrap, before its listeners subscribe. Any other opens on its first publish (or `subscribe`,
+  `ensureTopics`, a replay); `_run` of `BrokerBase` opens it, and concurrent first calls share one
+  open. That first call pays
   the connect and the load of the library, and a wrong secret or an unreachable server shows there.
 - **Eager.** `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER` or `BROKER_EAGER` opens a
   broker at bootstrap without listeners. `BROKER_EAGER` (`BrokerConfig`) wins over the driver's
@@ -66,6 +67,14 @@ this file gathers the reasons.
   logged once at `info` and listed as `held` in the health check. `listeners.start(broker?)`
   subscribes them later and opens the broker when it is not open; `listeners.held(broker?)` names
   them.
+- **Lazy listeners.** `listeners.lazy(entry, { topics, ...options })` declares a listener by the
+  FQN of its class, an entry of a unit; the declaration is the only source of its options (the
+  class has `@Listener()` without options, `leyyo.broker.lazy-declared-twice` otherwise). At
+  bootstrap the FQN is checked against the units (`leyyo.broker.lazy-without-unit`) and the
+  consumer subscribes with the declared topics; the class is loaded through `lazyHost` of
+  `@leyyo/core` on the first message, once, and compiled against those topics
+  (`leyyo.broker.lazy-topics-mismatch`). A failed load is a failed try of that message (retries,
+  then `<topic>.dlq`) and is forgotten, so the next try loads again; the consumer keeps running.
 - In a task of `leyyo run` no listener is mounted, so every broker that is not eager opens on the
   task's first publish.
 - `static direction` is `mixed` for a broker; a listener on a driver that only publishes
@@ -295,7 +304,12 @@ Each driver's README has its options, its mapping and its errors. The choices:
     swap the connection under the running consumers; tuning fields stay open.
 17. **The grace is 5 % of the timeout, at least 1 s** (2026-11-16, every messaging area): 10 %
     would push the defaults (4 tries of 60 s) past Kafka's poll interval of 300 s.
-18. **Not here** (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet),
+18. **A lazy listener subscribes at start** (2026-11-27): only its class is deferred, not its
+    consumer, so the group exists, the partitions are assigned and no message is missed while the
+    class is not loaded; the topics and options are therefore declared in `listeners.lazy`, read
+    without importing the class, and a load that fails is a failed try like any other, never a
+    stopped consumer.
+19. **Not here** (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet),
     Redis Streams (Redis is a cache without a disk, `cas.1.3`). Job queues are leyyo/queue-mono,
     MQTT leyyo/mqtt-mono; leyyo/pubsub-mono handed the clouds over on 2026-11-07, since they keep
     and acknowledge messages.

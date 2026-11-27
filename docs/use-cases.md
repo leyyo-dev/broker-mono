@@ -458,7 +458,7 @@ CLI task of the same image pays the same to send one message.
 code calls `connect()`, else on its first `emit`; the transport package is imported with the
 module either way. Whether it connects early or late is decided per client in code.
 
-**What Leyyo offers.** A broker with a `@Listener` opens at bootstrap; any other opens on its first
+**What Leyyo offers.** A broker with a listener opens at bootstrap; any other opens on its first
 publish. Its config is still checked by the start, with every other section and before any
 broker opens, so a missing or wrong value stops the start. The
 driver loads its library only when the broker opens, and the cloud drivers keep their SDKs out of
@@ -523,6 +523,46 @@ BROKER_LISTENERS=off
 - A wrong listener is still caught at start on every pod, held back or not.
 
 **broker-u328** broker-t323
+
+## A rarely used listener loaded on its first message
+
+**Situation.** A service listens to a dozen topics. One of them, a monthly report request, is
+handled by a heavy class that pulls in a PDF library and a large template set. Every pod imports
+that class at start and keeps it in memory, although the event comes a few times a month, and a
+cold start pays its import every time.
+
+**In NestJS.** A consumer is a method of a controller or provider found by the module graph at
+start (`@EventPattern`, `@MessagePattern`), so its class and its imports load with the module.
+`LazyModuleLoader` loads a module on demand, but only from code that calls it; a message handler
+cannot be declared without its class, so the team either keeps the class eager or writes a thin
+handler that loads the heavy module by hand, with its own retry when that load fails.
+
+**What Leyyo offers.** `listeners.lazy('velo.reports.ReportListener', { topics:
+['reports.report-asked'] })` declares the listener by the FQN of its class, an entry of a unit. The
+consumer subscribes at bootstrap with the declared topics and options, so the group and its
+partitions are there from the start; the class is imported only when the first message comes,
+once, shared by the messages that arrive together. An FQN that no unit lists stops the start. A
+load that fails is a failed try of that message: it is tried again and goes to `<topic>.dlq` like
+any failure, and the consumer keeps running. The class declares nothing but `@Listener()` and its
+`@OnEvent` methods, and a class whose topics differ from the declared ones fails its messages with
+the topics named.
+
+```ts
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportListener': () => import('./report.listener.ts') },
+});
+
+listeners.lazy('velo.reports.ReportListener', { topics: ['reports.report-asked'], retries: 3 });
+```
+
+**What it brings.**
+
+- A pod that never gets the event never loads the class; the cold start skips its import.
+- No message is missed while the class is not loaded: the consumer is subscribed from the start.
+- A typo in the FQN fails the start, not the first message weeks later.
+- A broken module costs retries and a dead letter, never a stopped consumer.
+
+**broker-u339** broker-t335, broker-t336, broker-t337, broker-t338
 
 ## At parity with NestJS
 

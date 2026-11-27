@@ -197,7 +197,7 @@ that take messages at start; the others stay closed until they are used.
 
 | Broker                                                                        | Opens                                                           |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| with a `@Listener` on it                                                      | at bootstrap, before its listeners subscribe                    |
+| with a listener on it (`@Listener` or `listeners.lazy`)                       | at bootstrap, before its listeners subscribe                    |
 | eager: `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER`, `BROKER_EAGER` | at bootstrap                                                    |
 | `BrokerMemory` of `@leyyo/broker/testing`, unless `eager: false`              | at bootstrap                                                    |
 | any other                                                                     | on its first publish (or `subscribe`, `ensureTopics`, a replay) |
@@ -302,6 +302,74 @@ export class OrderProducer {
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
 
+### Lazy listeners
+
+A class of `@Listener` is imported at start, since its decorators must run for it to be known. A
+listener that handles a rare event with a heavy class (a report, an export, a large library) need
+not be in memory on every pod until that event comes. A lazy listener is declared by the FQN of
+its class with `listeners.lazy(entry, options)` and found through a unit of `@leyyo/core`
+(`defineUnit`, the catalog): its consumer subscribes at start like any listener, and its file is
+imported only when its first message comes.
+
+```ts
+// report.listener.ts: the class declares nothing on @Listener, only its FQN and its methods
+@Fqn('velo.reports.ReportListener')
+@Listener()
+export class ReportListener {
+  @OnEvent('orders.order-created')
+  @Input(OrderCreatedDto)
+  async created(data: OrderCreatedDto): Promise<void> { ... }
+}
+
+// reports.unit.ts: imported at start; it names the file without importing it
+import { defineUnit } from '@leyyo/core';
+import { listeners } from '@leyyo/broker';
+
+export const reportsUnit = defineUnit('velo.reports.ReportsUnit', {
+  entries: { 'velo.reports.ReportListener': () => import('./report.listener.ts') },
+});
+
+listeners.lazy('velo.reports.ReportListener', {
+  topics: ['orders.order-created'],
+  retries: 3, // optional, as on @Listener; group <service>.report without a purpose
+});
+```
+
+- **One source.** `listeners.lazy` takes the options of `@Listener` (`broker`, `purpose`,
+  `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`,
+  `handlerGraceMs`; `LazyListenerOptions`) and `topics`, by name or by their policy, and is the
+  listener's only declaration: the class has `@Listener()` without options and an `@OnEvent`
+  method for each declared topic. `entry` is the FQN or its `lazyEntry` handle. Without a
+  `purpose` the group is named after the class name of the FQN, as for `@Listener`
+  (`velo.reports.ReportListener` → `report`).
+- **Declaring.** `listeners.lazy` is called where the units are defined, before the application
+  starts. It refuses at once a malformed FQN (`leyyo.broker.invalid-listener`), an empty `topics`
+  (`leyyo.broker.no-topics`), an FQN declared already (`leyyo.broker.duplicate-listener`) and a
+  call after the listeners were prepared at bootstrap (`leyyo.broker.lazy-after-start`).
+- **At start** nothing is imported. An FQN that no unit lists stops the start
+  (`leyyo.broker.lazy-without-unit`). The consumer subscribes with the declared topics and options:
+  the listener is an inbound user of its broker, so the broker opens at bootstrap, and it is held
+  back like any listener while the broker's listeners are off (`listeners.held()` names its FQN).
+- **The first message** loads the unit through the catalog into the application's container and
+  compiles the class, once: concurrent messages share the load, later ones find it loaded, and the
+  load is logged at `info` (`lazy listener loaded`, with `loadMs`).
+- **A failed load** fails that try of the message, never the consumer: the message is tried again
+  (`retries`, `retryDelayMs`, `retryMaxDelayMs`), each try loading again, and then goes to
+  `<topic>.dlq` like any failure; the next message loads again. A module that does not load gives
+  `leyyo.broker.lazy-load-failed` (with its cause), a target that is no class of `@Listener`
+  `leyyo.broker.lazy-not-a-listener`, a class whose `@OnEvent` topics differ from the declared ones
+  `leyyo.broker.lazy-topics-mismatch` (with the `unhandled` and `undeclared` topics), and a class
+  with options on `@Listener` `leyyo.broker.lazy-declared-twice`.
+- **Imported early.** A class that other code imports before the start is still the lazy listener:
+  it is subscribed once, by its declaration, never mounted as an eager one too; options on its
+  `@Listener` then stop the start (`leyyo.broker.lazy-declared-twice`). A class of `@Listener` that
+  `listeners.lazy` does not name stays eager.
+- **A unit loads as a whole.** The catalog imports every entry of the listener's unit; a listener
+  that should load alone has a unit of its own. Loaded code stays until the process ends:
+  JavaScript cannot unload a module.
+- The declaration rests on `lazyHost` of `@leyyo/core`, as `scheduler.lazy` of `@leyyo/scheduler`
+  does: the same check at start, one shared load and a failed load tried again.
+
 ## Optional connections
 
 Every broker is required: one that opens at bootstrap and cannot stops the start, and one left for
@@ -321,7 +389,8 @@ for the broker (`BrokerMessageTooLargeError`, 413) and refused credentials or a 
 (`BrokerAuthenticationError`, 500: a problem of the setup) fail that call only. Each driver maps its
 library's errors to them (`errorClassOf`). Its
 listeners do not stop the start: they subscribe once the broker is back. Its health check shows
-`required: false`, and `usedBy` lists its `@Listener` and `@Producer` classes.
+`required: false`, and `usedBy` lists its `@Listener` and `@Producer` classes (a lazy listener by
+its FQN).
 
 ## Health and metrics
 
@@ -561,26 +630,34 @@ The error classes the package defines.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                   | Message                                                                           |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                           |
-| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                         |
-| `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member} |
-| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                              |
-| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                     |
-| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                    |
-| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                       |
-| `leyyo.broker.invalid-options`         | ${option} is an integer from ${String(least)} to ${String(most)}                  |
-| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                           |
-| `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq |
-| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                             |
-| `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                     |
-| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                 |
-| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                  |
-| `leyyo.broker.not-found`               | No broker of this name                                                            |
-| `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                 |
-| `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                |
-| `leyyo.broker.reserved-header`         | The broker writes this header                                                     |
+| Code                                   | Message                                                                                |
+| -------------------------------------- | -------------------------------------------------------------------------------------- |
+| `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                                |
+| `leyyo.broker.duplicate-listener`      | The lazy listener ${fqn} is declared twice                                             |
+| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                              |
+| `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}      |
+| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                   |
+| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                          |
+| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                         |
+| `leyyo.broker.invalid-listener`        | Invalid FQN of a lazy listener: ${listener}                                            |
+| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                            |
+| `leyyo.broker.invalid-options`         | ${option} is an integer from ${String(least)} to ${String(most)}                       |
+| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                                |
+| `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq      |
+| `leyyo.broker.lazy-after-start`        | The lazy listener ${fqn} is declared after the listeners were prepared                 |
+| `leyyo.broker.lazy-declared-twice`     | The lazy listener ${fqn} declares ${Object.keys(declared).join(', ')} on its class too |
+| `leyyo.broker.lazy-load-failed`        | The lazy listener ${listener} could not be loaded                                      |
+| `leyyo.broker.lazy-not-a-listener`     | The lazy listener ${fqn} is not a class of @Listener                                   |
+| `leyyo.broker.lazy-topics-mismatch`    | The topics of the lazy listener ${fqn} differ from the @OnEvent methods of its class   |
+| `leyyo.broker.lazy-without-unit`       | The lazy listener ${listener} is the entry of no unit                                  |
+| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                                  |
+| `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                          |
+| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                      |
+| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                       |
+| `leyyo.broker.not-found`               | No broker of this name                                                                 |
+| `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                      |
+| `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                     |
+| `leyyo.broker.reserved-header`         | The broker writes this header                                                          |
 
 ## Literals
 
