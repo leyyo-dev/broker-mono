@@ -236,8 +236,11 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
   test finds it open right after the start, its `native` (the kept topics) at hand.
   `.configure({ eager: false })` leaves it for its first use, and `BROKER_EAGER=false` still wins
   over both.
-- `.native` of a driver's broker that has not opened yet throws `leyyo.broker.not-open`: await
-  `broker.connect()` first, read it after a publish, or make the broker eager.
+- `.native` of a broker that is not open throws `leyyo.broker.not-open`, `BrokerMemory` included:
+  before its first open (for the memory broker only with `eager: false` or `BROKER_EAGER=false`)
+  and again after `close()` (at shutdown). Await `broker.connect()` first, read it after a publish,
+  or make the broker eager. A test that inspects the kept topics after shutdown keeps a reference
+  taken while the broker is open (`const topics = broker.native;`).
 - A driver says whether its brokers open at bootstrap when nothing else decides in
   `static defaultEager` (`false` on `BrokerBase`, `true` on `BrokerMemory`); a broker's own
   `eager` and `BROKER_EAGER` win over it.

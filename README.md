@@ -44,6 +44,8 @@ fails, and goes to `<topic>.dlq` at the end. Each workspace versions on its own.
 | gcp       | `workspaces/gcp`      | `@leyyo/broker-gcp`      | the Google Cloud driver: Pub/Sub topics and subscriptions             |
 | azure     | `workspaces/azure`    | `@leyyo/broker-azure`    | the Azure driver: Service Bus topics and subscriptions                |
 
+The reasons behind the design of the base and of each driver are in `docs/design.md`.
+
 ## Commands
 
 | Command                    | What it does                                                           |

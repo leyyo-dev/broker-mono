@@ -1,0 +1,301 @@
+# Design
+
+Message brokers of the Leyyo platform: Kafka, RabbitMQ, NATS JetStream and the brokers of the
+clouds (SNS + SQS, Pub/Sub, Service Bus), in the same shape as the other leyyo data-source repos
+(`dsr`): a named connection set up with `.configure(...)`, opened at bootstrap when a listener
+needs it (or it is eager), else on its first use, closed by the lifecycle, in a pool and in DI,
+with a health check, metrics and mapped errors. The READMEs keep the reference of each package;
+this file gathers the reasons.
+
+## 1. Goals
+
+- One API over every broker: code written against `brokers.get(...)` does not change when the
+  driver does; moving a service from RabbitMQ to Kafka changes one setup line, not every handler.
+- The same retries, dead letters and replay on every broker, also where the broker or its usual
+  client has none (Kafka has no dead letter topic).
+- Every received message runs in a context of its own (correlation id, data version, the
+  `messaging` fields of `@leyyo/core`), through the handler pipeline of `@leyyo/core`.
+- A broker is a messaging system that keeps messages and acknowledges them. Signals that may be
+  lost go through leyyo/pubsub-mono, jobs taken by one worker through leyyo/queue-mono, MQTT through
+  leyyo/mqtt-mono.
+
+## 2. Packages
+
+| Folder                | Package                  | Class            | Library                                         |
+| --------------------- | ------------------------ | ---------------- | ----------------------------------------------- |
+| `workspaces/base`     | `@leyyo/broker`          | `BrokerBase`     | none                                            |
+| `workspaces/kafka`    | `@leyyo/broker-kafka`    | `BrokerKafka`    | `@confluentinc/kafka-javascript` (KafkaJS API)  |
+| `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | `BrokerRabbitmq` | `rabbitmq-client`                               |
+| `workspaces/nats`     | `@leyyo/broker-nats`     | `BrokerNats`     | `@nats-io/transport-node`, `@nats-io/jetstream` |
+| `workspaces/aws`      | `@leyyo/broker-aws`      | `BrokerAws`      | `@aws-sdk/client-sns`, `@aws-sdk/client-sqs`    |
+| `workspaces/gcp`      | `@leyyo/broker-gcp`      | `BrokerGcp`      | `@google-cloud/pubsub`                          |
+| `workspaces/azure`    | `@leyyo/broker-azure`    | `BrokerAzure`    | `@azure/service-bus`                            |
+
+- `@leyyo/core` is a peer dependency of every package; `@leyyo/broker` is a peer dependency of
+  every driver. The library of a driver is installed by that driver only.
+- A driver loads its library with `await import(...)` in `open()` (types with `import type`), so
+  importing the driver loads none. A cloud driver re-exports its SDK from its `/sdk` entry
+  (`@leyyo/broker-aws/sdk`), never from its main entry; importing `/sdk` loads it.
+- There is no `broker-contracts` and no `broker-types`.
+- `@leyyo/broker/testing` holds `BrokerMemory`, `@leyyo/broker/testing/suite` the shared
+  `brokerSuite`, so `/testing` loads without Vitest.
+
+## 3. Lifecycle
+
+- `.attach()` adds the broker to the pool (`brokers.get(name)`, `main` by default); `BrokerHost`
+  opens and closes the brokers with the lifecycle through `connections` of `@leyyo/core`
+  (`register`, `start`, `ensureOpen`).
+- The config of every broker is read and checked at bootstrap, together with every other section
+  of the application, also for a broker that opens later: one `ConfigLoadError` names every missing
+  or wrong key.
+- **Lazy open.** A broker with a `@Listener` on it opens at bootstrap, before its listeners
+  subscribe. Any other opens on its first publish (or `subscribe`, `ensureTopics`, a replay);
+  `_run` of `BrokerBase` opens it, and concurrent first calls share one open. That first call pays
+  the connect and the load of the library, and a wrong secret or an unreachable server shows there.
+- **Eager.** `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER` or `BROKER_EAGER` opens a
+  broker at bootstrap without listeners. `BROKER_EAGER` (`BrokerConfig`) wins over the driver's
+  key and over `eager` of every broker.
+- **The memory default.** A driver says whether its brokers open at bootstrap when nothing else
+  decides in `static defaultEager`: `false` on `BrokerBase`, `true` on `BrokerMemory`, which loads
+  no library and opens nothing real, so a test finds it open right after the start with its
+  `native` at hand. `eager: false` or `BROKER_EAGER=false` leaves it for its first use.
+- `.native` of a broker that is not open throws `leyyo.broker.not-open`, `BrokerMemory` included:
+  before its first open and again after `close()`.
+- **Listeners held.** `listeners: false` (`BROKER_{DRIVER}_LISTENERS=off`, or `BROKER_LISTENERS=off`,
+  which wins) compiles and checks the listeners at bootstrap but does not subscribe them; they are
+  logged once at `info` and listed as `held` in the health check. `listeners.start(broker?)`
+  subscribes them later and opens the broker when it is not open; `listeners.held(broker?)` names
+  them.
+- In a task of `leyyo run` no listener is mounted, so every broker that is not eager opens on the
+  task's first publish.
+- `static direction` is `mixed` for a broker; a listener on a driver that only publishes
+  (`outbound`) stops the start with `leyyo.core.connections.inbound-on-outbound`, held back or not.
+- A required broker whose first open fails fails that call with `BrokerUnavailableError` and is not
+  marked down, so its next use tries again. An optional one (`.optional()`) is marked down, fails
+  its calls at once and is opened again in the background; its listeners subscribe once it is back.
+- `BrokerBase.connect()` runs the driver's `open()`; drivers implement `open()` and `disconnect()`,
+  never `connect()`. The close of the driver is bounded by `callTimeoutMs`, so a half-open socket
+  never holds the shutdown until SIGKILL.
+- The fields of a config that say where and as whom a broker connects (servers, URLs, regions,
+  credentials, FIFO, sessions, ordering) are `@Sealed()` (`dsr.9.1`); the tuning fields (retries,
+  waits, timeouts, concurrency) stay open and apply to the next call.
+
+## 4. Topics and groups
+
+- A topic is `<domain>.<event-name>` in kebab-case (`nam.9.1`), never with a version: the version
+  of the payload travels in the `data-version` header (`nam.9.2`). A topic with a version segment
+  (`v2`) is warned about once, not refused.
+- A consumer group is `<service>.<purpose>` (`nam.9.6`): the developer gives only the purpose
+  (`purpose`, `@Listener({ purpose })`), the service is the service's own name. Every group gets
+  every message; the instances of a group share them. So two purposes of one service (an invoice
+  generator, a mailer) each get every message, and the pods of one purpose take each message once.
+- A broadcast consumer (`isBroadcast: true`), where every instance must receive every message (e.g.
+  clearing a local cache), has one group per instance, `<service>.<purpose>.<instance>`
+  (`nam.9.7`). The library builds the instance from the pod's `HOSTNAME` (lower case, every other
+  character as `-`); the developer never writes it. Shared and broadcast consumers are one flag
+  apart, with group names that follow one rule.
+- The `group` label of the lag metric is `<service>.<purpose>`, without the instance of a
+  broadcast, so the label stays bounded.
+- A service, a purpose and an instance are kebab-case (`leyyo.broker.invalid-group`,
+  `invalid-purpose`, `invalid-instance`).
+- `<topic>.dlq` is created and written only by the broker (`nam.9.4`); `publish` refuses it.
+- `leyyo.` topics are Leyyo's own (the hook transport); `publish`, `subscribe` and `ensureTopics`
+  refuse them, and only `$leyyo.publish` / `$leyyo.subscribe` take them.
+- The broker writes `correlation-id`, `data-version`, `content-type` and the W3C `baggage` header.
+  A listener takes the baggage fields only when the broker trusts it (`isBaggageTrusted`, else
+  `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core`, none by default), since whoever can publish to a
+  topic could set them otherwise.
+- A driver whose broker has no message key writes the key into `message-key`
+  (`BROKER_KEY_HEADER`).
+
+## 5. Delivery
+
+- A failed message is tried again in the process (`retries`, 3 by default) with a doubling wait
+  (`retryDelayMs` 1000 up to `retryMaxDelayMs` 30000), then moved to `<topic>.dlq` with
+  `dlq-error` (the FQN of the error class, so `findByFqn` of `@leyyo/core` revives it; never the
+  message), `dlq-attempts` and `dlq-topic`. Data that does not pass `@Input` is not tried again.
+  `retries` is at most 100 and the waits at most 300000 ms, so a message never waits for hours
+  between its tries or is tried without end.
+- A dead letter drops the headers the logger masks (`logger.piiKeys()`), since dead letters are
+  kept for days (forever on some brokers) and go back to the topic on a replay.
+- `broker.replay(topic)` sends each dead letter to the topic before it leaves `<topic>.dlq`, so a
+  stop between the two sends it twice and never loses it. It reads what the driver keeps for the
+  `.dlq` topic, or the log with the group `<service>.dlq-replay` (Kafka, NATS), so a second replay
+  moves only what came since. It runs as a task once the cause is fixed, never by a service while
+  it serves.
+- One try takes at most `handlerTimeoutMs` (60000). Past it the try's signal is aborted with
+  `HandlerTimeoutError` and the base waits `handlerGraceMs` (5 % of the timeout, at least 1 s). A
+  handler that does not end then fails back to the driver, not to the dead letters, so two tries of
+  one message never run side by side in a process. A promise cannot be cancelled, so a handler must
+  honour its signal and stay idempotent.
+- Redeliveries of the broker count as tries (2026-11-26): a message the broker gives back again and
+  again (a handler past its grace, a pod that dies on it) reaches `<topic>.dlq` untried as
+  `BrokerDeliveryLimitError` once its deliveries used up `retries + 1`. The count is the server's,
+  or on Kafka the driver's own per partition, since Kafka counts no deliveries.
+- A dead letter whose handler fails is given back to the driver, never acknowledged (2026-11-26):
+  there is no `.dlq.dlq` to move it to, and dropping it would lose it.
+- A stop (of a subscription, a pause, a close) aborts the signal of the running tries with
+  `BrokerUnavailableError` (`op: 'stop'`), so a drain is as short as the handlers allow. Such a try
+  is not tried again here and never goes to the dead letters: the message comes again. A handler
+  that stops its own subscription or closes its own broker keeps its signal; the base knows it from
+  an `AsyncLocalStorage`, since waiting for that consumer would wait for the handler itself.
+- Fencing: a driver whose server lends a message for a while and cannot keep the lease aborts the
+  handler's signal and fails the try back without retrying it, so it never runs next to the
+  consumer that has it now (SQS, NATS `working()`, RabbitMQ when the channel of the message
+  closed). GCP, Service Bus and Kafka keep their leases inside the library.
+- A message without `data-version` is version 1; one whose `data-version` is not a positive integer
+  goes to the dead letters untried (`BrokerDataVersionInvalidError`, 422).
+- `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
+  share (at most 30 s), so a test or a startup step does not miss the first messages.
+
+## 6. Errors
+
+- One class per kind: `BrokerUnavailableError` (503, the only one that marks the broker down),
+  `BrokerQuotaError` (429), `BrokerTimeoutError` (504), `BrokerMessageTooLargeError` (413),
+  `BrokerAuthenticationError` (500, refused credentials or a grant: a problem of the setup),
+  `BrokerDeliveryLimitError`, `BrokerDataVersionInvalidError`, `BrokerReplayEndedError`, and the
+  hook transport's `HookReplyInvalidError` and `HookRequestTimeoutError`. Each driver maps its
+  library's errors in `errorClassOf`.
+- `callTimeoutMs` (120000, `0` off) bounds every call of the broker (`dsr.10.3`): a ceiling that
+  only ends a call that would wait forever. A call past it fails with `BrokerTimeoutError` and
+  leaves the connection up; a consumer that starts after its call timed out is stopped.
+- An error is logged once (`log.5.3`): the base logs why `onMessage` rejects, so a driver logs the
+  redelivery without the error and only its own failures.
+- Per-topic caches are bounded (`maxTopics`, 1000, `prd.6.1`); past it the least recently used is
+  dropped (its client closed) and made again on its next use.
+
+## 7. Health and metrics
+
+- `BrokerHost` gives every broker a non-critical check, `broker-<name>`, through `healthChecks` of
+  `@leyyo/core`; `brokerMetrics` measures through `metricFactory`. `@leyyo/app-infra` plugs into
+  these contracts; the package never imports it.
+- A broker not opened yet is `UP` with `connection: 'idle'`, without asking the server, so a broker
+  nobody used yet never takes a pod out of traffic.
+- Once open, `ping` asks the server one cheap question that reads and writes no data
+  (`pingServer`); a host probes a broker known to be down with `isConnected ? ping() : connect()`.
+- Past the ping the check lists the consumers of the pod (2026-11-26). A `down` consumer makes the
+  check `DOWN`, so the service turns `DEGRADED`; a paused or held one is not down. The lag is read
+  only where the driver reads it in one cheap call (Kafka: the admin client, 2 calls), and is never
+  a failure of the check.
+- Metrics: `broker_messages_published_total`, `broker_messages_consumed_total{result}`,
+  `broker_message_duration_seconds`, `broker_consumer_lag_messages{group}`.
+
+## 8. Hooks
+
+- `brokers.hook(...)` adds to `brokerHooks` (`BrokerHook = SourceHook`); `connect()` tells them
+  after `open()`, `close()` after `disconnect()`. A hook never delays or fails the broker, and
+  nothing is built while none is attached. A `@Secret()` field goes out as an HMAC-SHA256 digest
+  with `digestKey`, or is left out.
+- A broker's own hooks (`.hook(...)` of `BrokerSetup`, the one setup method that may repeat) go
+  into a `HookSet` handed to the broker after the factory, so drivers need no code for it.
+- `brokerHookTransport` is the broker transport of every Leyyo hook, on `leyyo.{channel}` topics.
+  `shared` reads in `<service>.hook-<channel>` (one instance takes each message), `broadcast` in
+  `<service>.hook-<channel>.<instance>` (every instance). A request waits for its reply
+  subscription's assignment and sends probes to the reply topic until one comes back, since a new
+  Kafka group fixes its offset only some time after it joined; it reads only answers that come
+  after it started, so a new pod never reads the answers of the past.
+- `brokerHookReplier` never retries a reply that cannot be published: a retry would run the
+  handler again, and the requester times out anyway. A reply never goes to the request's
+  `reply-to`, so a request cannot redirect it.
+- The endpoints (`broker.endpoint-declared`, `-observed`, `-assigned`), the pauses of the hub and
+  `brokerHubTopics` follow `docs/hooks.md` of leyyo/common-mono; Leyyo's own `leyyo.*` consumers
+  are never reported or paused.
+
+## 9. Testing
+
+- Every driver runs `brokerSuite` against a real server when its own key is set (`dsr.7.1`), with
+  topics and groups of its own that it deletes, since the local Kafka is shared with other
+  projects; it is skipped otherwise. `BrokerMemory` runs it always.
+- The contract of every data-source area runs from `dataSourceContractSuite` of `@leyyo/test/vitest`
+  through the memory broker.
+- `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
+  runs on a driver against a local server, as it will in production.
+
+## 10. Drivers
+
+Each driver's README has its options, its mapping and its errors. The choices:
+
+- **Kafka**: the official Confluent client in its KafkaJS-compatible form, a native module over
+  librdkafka. Missing topics are created with `partitions` (3), so the cluster's automatic topic
+  creation can stay off. The producer is idempotent (`acks` -1, at most 5 in flight), set by the
+  driver so `.native(...)` cannot loosen it: the order of a partition survives the library's
+  retries. A consumer handles up to `concurrency` partitions at once, each in its order; the
+  library's own commit stores an offset only after the base answered (no reader of its own,
+  2026-11-27). The retries hold the partition, so the driver raises the poll interval when the
+  tries of a message may outlast it, up to the 12 h librdkafka allows. Redpanda needs no package of
+  its own: it speaks the Kafka protocol.
+- **RabbitMQ**: `rabbitmq-client`, which reconnects and declares its queues again on its own. A
+  topic is a durable fanout exchange, a group a quorum queue. The queues have no dead-letter
+  exchange (a group reads several topics, and a new queue argument would fail every queue declared
+  before it with `PRECONDITION_FAILED`), so the driver counts `x-delivery-count` itself and moves a
+  message to `<topic>.dlq` on its `deliveryLimit`-th delivery, before the quorum queue drops it. A
+  broadcast group gets an exclusive queue that goes with its connection.
+- **NATS JetStream**: a topic is the subject of a stream of its own, a group a durable pull
+  consumer. A message is pulled only when the consumer takes it, so none waits unseen in the
+  client's buffer. Streams are bounded (7 days, dead letters 14, Leyyo's own a day, replies an
+  hour), and a stream made with other limits gets these on its next use, so an upgrade bounds the
+  streams of a running system. Plain NATS, without JetStream, is pub/sub (leyyo/pubsub-mono).
+- **AWS**: SNS topics and SQS queues, FIFO by default so messages of one key keep their order as
+  with Kafka. Names use `_` for dots (SNS names cannot have them). A broadcast queue is tagged and
+  renewed by a heartbeat, and a reaper removes those of gone pods: SQS has no idle deletion and
+  every pod has a new `HOSTNAME`, so the queue of a killed pod would get every broadcast message for
+  ever. The queues have no `RedrivePolicy`: the retries run in the process.
+- **GCP**: Pub/Sub topics and a subscription per topic and group, ordered by default. A stop
+  settles the message in hand as it ended (`WAIT`, not the library's `NACK` of everything), so a
+  message handled to its end is never given back because of a stop.
+- **Azure**: Service Bus topics and a subscription per topic named after the group, with sessions
+  by default for the order of a key. Locks are renewed while the tries in the process go on, so
+  Service Bus never hands a message to another consumer meanwhile.
+- AWS, GCP and Azure take their credentials from `@leyyo/cloud-aws`, `@leyyo/cloud-gcp` and
+  `@leyyo/cloud-azure`: one set of fields and one resolver per cloud.
+
+## 11. Decisions
+
+1. **Brokers are a data-source area** (`dsr`, `prv.6.1`): named brokers (`main`, `events`,
+   `audit`), several side by side, not one provider of the application.
+2. **One base, the same behaviour on every driver** (2026-11-01): retries, dead letters, replay,
+   timeouts and contexts live in `BrokerBase`; a driver only sends, consumes and maps its errors,
+   and every driver passes the same `brokerSuite`, so what one promises is tested on each.
+3. **Groups are `<service>.<purpose>`, broadcasts one group per instance** (`nam.9.6`, `nam.9.7`):
+   the developer gives the purpose, the library adds the service and, for a broadcast, the pod's
+   `HOSTNAME`, so shared and broadcast consumers are one flag apart and no one builds group names
+   by hand or forgets the instance.
+4. **No version in a topic** (`nam.9.2`): `dataVersion` travels in a header, so a breaking change
+   of the payload keeps its topic; a `v2` segment is warned about, not refused, so topics in use
+   keep working.
+5. **Retries in the process, dead letters on a topic**: the broker's own redrive is not used. A
+   RabbitMQ group reads several topics, and a dead-letter exchange added later as a queue argument
+   would fail every queue declared before it with `PRECONDITION_FAILED`; SQS queues have no
+   `RedrivePolicy`, since the retries run in the process. Every driver moves a dead letter to
+   `<topic>.dlq`, which `replay` reads.
+6. **Two tries never overlap in a process**: a handler past its grace fails back to the driver
+   instead of being retried here, since a promise cannot be cancelled.
+7. **Redeliveries count as tries** (2026-11-26): a message that keeps coming back without being
+   handled reaches the dead letters instead of looping for ever.
+8. **A failed dead letter is kept** (2026-11-26): there is no further place to move it, and
+   dropping it would lose it.
+9. **A stop never dead-letters nor loses a message** (2026-11-24, the rule of every messaging
+   area): the running try is aborted and the message comes again.
+10. **Dead letters keep no credentials**: they live for days and go back to the topic on a replay.
+11. **Baggage only from a trusted broker**: whoever can publish to a topic could set the context
+    fields otherwise.
+12. **Lazy open** (2026-11-27, broker-308, `dsr.3.8`): a broker without listeners opens on its
+    first use and its driver loads its library then, so a publish-only pod that never publishes
+    never connects nor loads the client; its config is still checked at start. `eager` and
+    `BROKER_EAGER` bring the start-time open back where a late credential error matters more.
+13. **The cloud SDKs only from `/sdk`** (2026-11-27): importing a driver loads no SDK. This was
+    breaking: a project that imported `sns`, `sqs`, `pubsub` or `serviceBus` from the main entry
+    imports it from `/sdk`.
+14. **The memory broker is eager by default** (2026-11-27, `defaultEager`): it loads nothing, so a
+    test finds it open right after the start.
+15. **Listeners can be held back** (2026-11-27): one image runs web pods without consumers
+    (`BROKER_LISTENERS=off`), which never join a group and take no partitions, and worker pods with
+    them.
+16. **Connection fields are sealed** (2026-11-14, `dsr.9.1`): a value pushed while running cannot
+    swap the connection under the running consumers; tuning fields stay open.
+17. **The grace is 5 % of the timeout, at least 1 s** (2026-11-16, every messaging area): 10 %
+    would push the defaults (4 tries of 60 s) past Kafka's poll interval of 300 s.
+18. **Not here** (2026-11-07): ActiveMQ (JMS-era, no use yet), Pulsar (heavy to run, no use yet),
+    Redis Streams (Redis is a cache without a disk, `cas.1.3`). Job queues are leyyo/queue-mono,
+    MQTT leyyo/mqtt-mono; leyyo/pubsub-mono handed the clouds over on 2026-11-07, since they keep
+    and acknowledge messages.
