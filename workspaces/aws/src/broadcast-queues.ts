@@ -1,13 +1,6 @@
 import { logger } from '@leyyo/core';
-import { ListSubscriptionsByTopicCommand, UnsubscribeCommand } from '@aws-sdk/client-sns';
-import {
-  DeleteQueueCommand,
-  GetQueueAttributesCommand,
-  ListQueuesCommand,
-  ListQueueTagsCommand,
-  TagQueueCommand,
-} from '@aws-sdk/client-sqs';
 import type { AwsSnsClient } from './aws.ts';
+import { awsSdk } from './aws-sdk.ts';
 
 /** How the broadcast queues are kept alive and the ones of gone instances removed. */
 export interface BroadcastSettings {
@@ -152,6 +145,7 @@ export class BroadcastQueues {
   /** Writes the tags of a queue of this instance, `leyyo:seen` with the current time. */
   private async _tag(url: string, queue: OwnQueue): Promise<void> {
     try {
+      const { TagQueueCommand } = await awsSdk.sqs();
       await this._clients().sqs.send(
         new TagQueueCommand({
           QueueUrl: url,
@@ -192,6 +186,7 @@ export class BroadcastQueues {
     // A token that fails is dropped, so the next run starts from the beginning.
     this._cursors.delete(prefix);
     try {
+      const { ListQueuesCommand } = await awsSdk.sqs();
       while (left > 0 && !signal.aborted) {
         const page = await this._clients().sqs.send(
           new ListQueuesCommand({
@@ -232,6 +227,8 @@ export class BroadcastQueues {
     if (this._own.has(url)) {
       return;
     }
+    const { DeleteQueueCommand, GetQueueAttributesCommand, ListQueueTagsCommand } =
+      await awsSdk.sqs();
     const name = this._nameOf(url);
     // `<service>_<purpose>_<instance>`: a shared group has one `_` less (a long name ends with
     // `_<hash>`, so some still pass); the tags decide.
@@ -288,6 +285,7 @@ export class BroadcastQueues {
     signal: AbortSignal,
   ): Promise<void> {
     const { sns } = this._clients();
+    const { ListSubscriptionsByTopicCommand, UnsubscribeCommand } = await awsSdk.sns();
     try {
       let token: string | undefined;
       for (let page = 0; page < MAX_SUBSCRIPTION_PAGES && !signal.aborted; page++) {

@@ -12,5 +12,3 @@ export {
   type AzureServiceBusClient,
   type BrokerAzureNative,
 } from './azure.ts';
-// The Service Bus library of the broker; applications import it from here.
-export * as serviceBus from '@azure/service-bus';

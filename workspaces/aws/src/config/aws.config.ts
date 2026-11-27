@@ -95,4 +95,14 @@ export class BrokerAwsConfig extends awsCredentials.fieldsOf(Object) implements 
    * default).
    */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  /**
+   * `BROKER_AWS_EAGER`: the broker opens at start also without listeners; off when missing (it
+   * opens on its first publish). `BROKER_EAGER` wins over it.
+   */
+  @Field('boolean | undefined') eager: boolean | undefined;
+  /**
+   * `BROKER_AWS_LISTENERS`: `off` holds its listeners back at start until `listeners.start(...)`;
+   * on when missing. `BROKER_LISTENERS` wins over it.
+   */
+  @Field('boolean | undefined') listeners: boolean | undefined;
 }

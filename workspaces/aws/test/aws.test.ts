@@ -1,7 +1,8 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker/testing/suite';
-import { BrokerAws, sns, sqs } from '@leyyo/broker-aws';
+import { BrokerAws } from '@leyyo/broker-aws';
+import { sns, sqs } from '@leyyo/broker-aws/sdk';
 
 // Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.
 // `http://localhost:4566`; skipped otherwise. Every run uses topics and queues of its own and

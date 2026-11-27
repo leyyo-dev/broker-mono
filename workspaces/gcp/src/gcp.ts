@@ -16,14 +16,13 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import {
-  Duration,
+import type {
+  ClientConfig,
+  CreateSubscriptionOptions,
+  Message,
   PubSub,
-  type ClientConfig,
-  type CreateSubscriptionOptions,
-  type Message,
-  type Subscription,
-  type Topic,
+  Subscription,
+  Topic,
 } from '@google-cloud/pubsub';
 import { gcpCredentials } from '@leyyo/cloud-gcp';
 import { BrokerGcpConfig, type BrokerGcpOptions } from './config/gcp.config.ts';
@@ -159,6 +158,8 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
             await gcpCredentials.authOf(options)
           ).getClient()) as unknown as BrokerGcpNative['authClient'])
         : undefined;
+    // Loaded on the first open: an application whose broker never opens never loads it.
+    const { PubSub } = await import('@google-cloud/pubsub');
     const client = new PubSub({
       ...this._library,
       ...(authClient === undefined ? {} : { authClient }),
@@ -250,6 +251,8 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const client = this._ready();
+    // Loaded already: the broker opened before it consumes.
+    const { Duration } = await import('@google-cloud/pubsub');
     // A replay reads the subscription that keeps the dead letters of the .dlq topic.
     const names = options.topics.map((t) =>
       options.isKept === true ? t : BrokerGcp.subscriptionOf(options.group, t),

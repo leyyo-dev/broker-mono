@@ -22,6 +22,7 @@ export {
   type WireConsumerOptions,
   type WireMessage,
 } from './base.ts';
+export { BROKER_CONFIG, BrokerConfig } from './config/broker.config.ts';
 export { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 export { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
 export { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';

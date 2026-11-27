@@ -16,14 +16,15 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import {
+import type {
+  AsyncMessage,
   Connection,
+  ConnectionOptions,
   ConsumerStatus,
-  type AsyncMessage,
-  type ConnectionOptions,
-  type Publisher,
+  Publisher,
 } from 'rabbitmq-client';
 import { BrokerRabbitmqConfig, type BrokerRabbitmqOptions } from './config/rabbitmq.config.ts';
+import { rabbitmqLibrary } from './rabbitmq-library.ts';
 
 /** The connection of the rabbitmq-client library. */
 export type RabbitMqClient = Connection;
@@ -129,6 +130,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     }
     const { url } = this.resolved();
     this.warnOverridden({ url }, this._library);
+    // Loaded on the first open: an application whose broker never opens never loads it.
+    const { Connection } = await rabbitmqLibrary.load();
     const client = new Connection({
       connectionName: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
       ...this._library,
@@ -424,7 +427,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       }
       await this._beforeDrop(queue, topic, message, wire, e, delivery, options.group);
     }
-    return ConsumerStatus.ACK;
+    // Loaded already: the broker opened before it took the message.
+    return (await rabbitmqLibrary.load()).ConsumerStatus.ACK;
   }
 
   /**

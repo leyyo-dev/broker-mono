@@ -16,28 +16,18 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import {
-  connect as connectNats,
-  headers as natsHeaders,
-  nanos,
-  type NatsConnection,
-  type NodeConnectionOptions,
-} from '@nats-io/transport-node';
-import {
-  AckPolicy,
-  DeliverPolicy,
-  jetstream,
-  jetstreamManager,
-  type ConsumerConfig,
-  type ConsumerMessages,
-  type JetStreamClient,
-  type JetStreamManager,
-  type JsMsg,
-  StorageType,
-  type StreamConfig,
+import type { NatsConnection, NodeConnectionOptions } from '@nats-io/transport-node';
+import type {
+  ConsumerConfig,
+  ConsumerMessages,
+  JetStreamClient,
+  JetStreamManager,
+  JsMsg,
+  StreamConfig,
 } from '@nats-io/jetstream';
 import { BrokerNatsConfig, type BrokerNatsOptions } from './config/nats.config.ts';
 import { natsCall } from './nats-call.ctx.ts';
+import { natsLibrary } from './nats-library.ts';
 
 /** The connection of the nats.js client. */
 export type NatsClient = NatsConnection;
@@ -214,7 +204,10 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     }
     const own = { servers, user, pass: password, token };
     this.warnOverridden(own, this._library);
-    const client = await connectNats(this._connectOptions());
+    // Loaded on the first open: an application whose broker never opens never loads them.
+    const { connect } = await natsLibrary.transport();
+    const { jetstream, jetstreamManager } = await natsLibrary.jetstream();
+    const client = await connect(this._connectOptions());
     try {
       this._connected = { client, js: jetstream(client), jsm: await jetstreamManager(client) };
     } catch (e) {
@@ -329,6 +322,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { js } = this._ready();
+    const { headers: natsHeaders } = await natsLibrary.transport();
     for (const m of messages) {
       const headers = natsHeaders();
       for (const [name, value] of Object.entries(m.headers)) {
@@ -343,6 +337,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { jsm } = this._ready();
+    const { nanos } = await natsLibrary.transport();
+    const { StorageType } = await natsLibrary.jetstream();
     const own = this._streamLimits();
     for (const topic of topics) {
       const name = BrokerNats.streamOf(topic);
@@ -527,6 +523,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   /** Creates (or finds) the consumer of a group on the stream of a topic and starts reading it. */
   private async _startStream(topic: string, options: WireConsumerOptions): Promise<StreamRun> {
     const { js } = this._ready();
+    const { AckPolicy, DeliverPolicy } = await natsLibrary.jetstream();
+    const { nanos } = await natsLibrary.transport();
     const stream = BrokerNats.streamOf(topic);
     const ackWaitMs = this.resolved().ackWaitMs ?? 60_000;
     const settings: Partial<ConsumerConfig> = {

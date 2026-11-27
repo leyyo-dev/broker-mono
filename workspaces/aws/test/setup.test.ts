@@ -24,9 +24,8 @@ import {
   BrokerAws,
   BrokerAwsConfig,
   BrokerEnvelopeInvalidError,
-  sns,
-  sqs,
 } from '@leyyo/broker-aws';
+import { sns, sqs } from '@leyyo/broker-aws/sdk';
 import en from '../src/assets/i18n/en.json' with { type: 'json' };
 
 afterEach(() => {

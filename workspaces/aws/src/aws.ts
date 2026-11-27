@@ -17,29 +17,10 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import {
-  CreateTopicCommand,
-  ListTopicsCommand,
-  PublishCommand,
-  SNSClient,
-  SubscribeCommand,
-  UnsubscribeCommand,
-  type SNSClientConfig,
-} from '@aws-sdk/client-sns';
-import {
-  ChangeMessageVisibilityCommand,
-  CreateQueueCommand,
-  DeleteMessageCommand,
-  DeleteQueueCommand,
-  GetQueueAttributesCommand,
-  GetQueueUrlCommand,
-  ReceiveMessageCommand,
-  SetQueueAttributesCommand,
-  SQSClient,
-  type Message,
-  type SQSClientConfig,
-} from '@aws-sdk/client-sqs';
+import type { SNSClient, SNSClientConfig } from '@aws-sdk/client-sns';
+import type { Message, SQSClient, SQSClientConfig } from '@aws-sdk/client-sqs';
 import { awsCredentials } from '@leyyo/cloud-aws';
+import { awsSdk } from './aws-sdk.ts';
 import { BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
 import { BroadcastQueues, type BroadcastSettings } from './broadcast-queues.ts';
 import { BrokerEnvelopeInvalidError } from './errors/broker-envelope-invalid.error.ts';
@@ -253,6 +234,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     };
     this.warnOverridden(own, this._library.sns, 'sns.');
     this.warnOverridden(own, this._library.sqs, 'sqs.');
+    // Loaded on the first open: an application whose broker never opens never loads the SDK.
+    const { ListTopicsCommand, SNSClient } = await awsSdk.sns();
+    const { SQSClient } = await awsSdk.sqs();
     const client: AwsSnsClient = {
       sns: new SNSClient({ ...this._library.sns, ...own }),
       sqs: new SQSClient({ ...this._library.sqs, ...own }),
@@ -321,11 +305,13 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   /** The health check's question: one page of the SNS topics, as `open` asks. */
   protected override async pingServer(signal: AbortSignal): Promise<void> {
+    const { ListTopicsCommand } = await awsSdk.sns();
     await this._ready().sns.send(new ListTopicsCommand({}), { abortSignal: signal });
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { sns } = this._ready();
+    const { PublishCommand } = await awsSdk.sns();
     const arn = await this._arnOf(topic);
     for (const m of messages) {
       const headers = {
@@ -359,6 +345,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
     const { sns, sqs } = this._ready();
+    const { UnsubscribeCommand } = await awsSdk.sns();
+    const { DeleteQueueCommand } = await awsSdk.sqs();
     // A replay reads the queue that keeps the dead letters of the .dlq topic.
     const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
     const name = BrokerAws.queueNameOf(queue, this._isFifo());
@@ -421,6 +409,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       return known;
     }
     const { sns } = this._ready();
+    const { CreateTopicCommand } = await awsSdk.sns();
     const created = await sns.send(
       new CreateTopicCommand({
         Name: BrokerAws.topicNameOf(topic, this._isFifo()),
@@ -446,6 +435,13 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     isBroadcast = false,
   ): Promise<BoundQueue> {
     const { sns, sqs } = this._ready();
+    const { SubscribeCommand } = await awsSdk.sns();
+    const {
+      CreateQueueCommand,
+      GetQueueAttributesCommand,
+      GetQueueUrlCommand,
+      SetQueueAttributesCommand,
+    } = await awsSdk.sqs();
     const arns = await Promise.all(topics.map((t) => this._arnOf(t)));
     const retention = isBroadcast
       ? (this.resolved().broadcastRetentionSeconds ?? 3600)
@@ -522,6 +518,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
   ): Promise<void> {
     let url = firstUrl;
     const { sqs } = this._ready();
+    const { ReceiveMessageCommand } = await awsSdk.sqs();
     const max = Math.min(10, Math.max(1, this.resolved().concurrency ?? 1));
     const isStopped = (): boolean => signal.aborted;
     // Failures in a row: the wait before the next try grows with them.
@@ -665,13 +662,16 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       kept.isKeeping = true;
       let sent: Promise<unknown>;
       try {
-        sent = sqs.send(
-          new ChangeMessageVisibilityCommand({
-            QueueUrl: url,
-            ReceiptHandle: receipt,
-            VisibilityTimeout: visibility,
-          }),
-          { abortSignal: AbortSignal.timeout(hangMs) },
+        // Loaded already: the broker opened before it took the message.
+        sent = awsSdk.sqs().then(({ ChangeMessageVisibilityCommand }) =>
+          sqs.send(
+            new ChangeMessageVisibilityCommand({
+              QueueUrl: url,
+              ReceiptHandle: receipt,
+              VisibilityTimeout: visibility,
+            }),
+            { abortSignal: AbortSignal.timeout(hangMs) },
+          ),
         );
       } catch (e) {
         kept.isKeeping = false;
@@ -717,6 +717,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     kept: Kept | undefined,
   ): Promise<boolean> {
     const { sqs } = this._ready();
+    const { DeleteMessageCommand } = await awsSdk.sqs();
     const receipt = message.ReceiptHandle ?? '';
     try {
       const unwrapped = this._unwrap(message, options);
@@ -753,6 +754,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   /** Shows a message again at once, for this or another instance; a failure is ignored. */
   private async _release(url: string, receipt: string): Promise<void> {
+    const { ChangeMessageVisibilityCommand } = await awsSdk.sqs();
     await this._ready()
       .sqs.send(
         new ChangeMessageVisibilityCommand({
@@ -848,6 +850,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     options: WireConsumerOptions,
   ): Promise<void> {
     const { sqs } = this._ready();
+    const { DeleteMessageCommand } = await awsSdk.sqs();
     const receipt = message.ReceiptHandle ?? '';
     const context = { topic, group: options.group, messageId: message.MessageId };
     if (topic.endsWith(BROKER_DLQ_SUFFIX)) {

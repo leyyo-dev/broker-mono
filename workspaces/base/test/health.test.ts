@@ -72,7 +72,8 @@ describe('health checks', () => {
     const check = infra.checks.get('broker-events');
     assert.equal(check?.critical, false);
     assert.equal(check.connection?.isRequired, false);
-    testMatch.same(check.connection.users, [AuditProducer.name, AuditListener.name]);
+    // The listeners are prepared before the producers are declared: they decide the opens.
+    testMatch.same(check.connection.users, [AuditListener.name, AuditProducer.name]);
     await assert.rejects(check.check(new AbortController().signal));
     await assert.rejects(
       events.publish('audits.entry-written', { data: 1 }),
@@ -91,7 +92,7 @@ describe('health checks', () => {
 
 describe('tasks of leyyo run', () => {
   // After broker-t130: its listener and producer stay in the registry, bound to the broker `events`.
-  test('[broker-t131] a task run opens the broker and declares the producers but subscribes no listener', async () => {
+  test('[broker-t131] a task run declares the producers but subscribes no listener; the broker opens on its first publish', async () => {
     config.load({ sources: [testTool.source()] });
     const got: unknown[] = [];
     @Listener({ broker: 'events', purpose: 'report' })
@@ -111,10 +112,12 @@ describe('tasks of leyyo run', () => {
     try {
       const host = new BrokerHost();
       await host.connect();
-      assert.equal(events.isConnected, true);
+      // No listener is mounted in a task, so nothing opens the broker at start.
+      assert.equal(events.isConnected, false);
       testMatch.same(declare.mock.calls, testMatch.someOf([['audits.entry-written']]));
       assert.equal(listeners.list().length, 0);
       await events.publish('reports.report-made', { data: 1 });
+      assert.equal(events.isConnected, true);
       await events.drain();
       testMatch.same(got, []);
       await host.close();

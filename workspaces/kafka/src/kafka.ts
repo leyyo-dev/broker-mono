@@ -12,7 +12,6 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import confluent from '@confluentinc/kafka-javascript';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { BrokerKafkaConfig, type BrokerKafkaOptions } from './config/kafka.config.ts';
 import { kafkaCall } from './kafka-call.ctx.ts';
@@ -158,6 +157,8 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     }
     const own = { brokers, clientId, ssl };
     this.warnOverridden(own, this._library);
+    // Loaded on the first open: an application whose broker never opens never loads librdkafka.
+    const { default: confluent } = await import('@confluentinc/kafka-javascript');
     const kafka = new confluent.KafkaJS.Kafka({
       kafkaJS: {
         logLevel: confluent.KafkaJS.logLevel.NOTHING,

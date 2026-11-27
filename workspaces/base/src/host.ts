@@ -2,6 +2,7 @@ import {
   closing,
   type Connection,
   connections,
+  type ConnectionSpec,
   containerOf,
   healthChecks,
   Injectable,
@@ -18,7 +19,8 @@ import { producers } from './producer.ts';
 // The pool with the methods the package uses itself.
 
 /**
- * Puts the brokers into the lifecycle: they open at bootstrap and close at shutdown.
+ * Puts the brokers into the lifecycle: a broker with a listener (or an eager one) opens at
+ * bootstrap, any other on its first publish; all close at shutdown.
  * Every broker gets a non-critical health check, `broker-<name>`, through `healthChecks` of
  * `@leyyo/core`: the server answers its ping and every consumer of the pod is alive (a dead one
  * makes the check `DOWN`, so the service `DEGRADED`), with the consumers and their lag in its
@@ -29,30 +31,33 @@ import { producers } from './producer.ts';
 @Injectable()
 export class BrokerHost {
   /**
-   * Opens every attached broker, declares the producers, then subscribes the listeners. A
-   * required broker that fails stops the start; an optional one (`.optional()`) is tried again in
-   * the background, and its listeners subscribe once it is back. In a task of `leyyo run` the
-   * listeners are not mounted (`tasks.isTask`): the brokers open and the producers are declared,
-   * so the task may publish, but nothing takes messages.
-   * @throws {DeveloperError} the checks of `listeners.mount`.
+   * Reads the config of every attached broker (a wrong config stops the start, opened or not),
+   * prepares the listeners, opens the brokers a listener uses and the eager ones
+   * (`.configure({ eager: true })`, `BROKER_<DRIVER>_EAGER`, `BROKER_EAGER`), declares the
+   * producers, then subscribes the listeners. Any other broker opens on its first publish (its
+   * driver loads its library then), and its health check is `UP` until then. A required broker
+   * that fails stops the start; an optional one (`.optional()`) is tried again in the background,
+   * and its listeners subscribe once it is back. In a task of `leyyo run` the listeners are not
+   * mounted (`tasks.isTask`): the producers are declared and the task may publish, but nothing
+   * takes messages.
+   * @throws {DeveloperError} the checks of `listeners.prepare` and `listeners.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
     brokers.$leyyo.verify();
-    await Promise.all(
-      brokers.list().map((b) =>
-        connections.open({
-          area: 'broker',
-          name: b.name,
-          open: () => b.connect(),
-          probe: () => this._probe(b),
-          unavailable: () => new BrokerUnavailableError({ broker: b.name, op: 'down' }),
-        }),
-      ),
-    );
-    this._registerChecks();
+    const list = brokers.list();
+    // Read and checked at start, also for a broker that opens later.
+    list.forEach((b) => b.$leyyo.options());
+    const specs = list.map((b) => this._specOf(b));
+    specs.forEach((s) => connections.register(s));
     // The handlers of the application this host runs in, not every class of the process.
     const container = containerOf(this);
+    // The listeners first: they decide which brokers open at start.
+    if (!tasks.isTask) {
+      listeners.prepare({ container });
+    }
+    await Promise.all(specs.map((s) => connections.start(s)));
+    this._registerChecks();
     producers.declare(container);
     if (!tasks.isTask) {
       await listeners.mount({ container });
@@ -72,6 +77,19 @@ export class BrokerHost {
     );
   }
 
+  /** How `connections` opens a broker, and when (its direction, whether it is eager). */
+  private _specOf(broker: BrokerBase): ConnectionSpec {
+    return {
+      area: 'broker',
+      name: broker.name,
+      open: () => broker.connect(),
+      probe: () => this._probe(broker),
+      unavailable: () => new BrokerUnavailableError({ broker: broker.name, op: 'down' }),
+      direction: broker.direction,
+      isEager: broker.$leyyo.isEager(),
+    };
+  }
+
   /** A non-critical health check per broker, once per process. */
   private _registerChecks(): void {
     for (const connection of brokers.list()) {
@@ -81,6 +99,8 @@ export class BrokerHost {
           name,
           critical: false,
           ...this._connectionOf(connection.name),
+          // A broker left for its first publish is UP, with the listeners held back on it.
+          idleDetails: () => this._heldOf(connection.name),
           check: async (signal) => {
             await connection.ping();
             return this._consumersOf(connection, signal);
@@ -91,21 +111,29 @@ export class BrokerHost {
   }
 
   /**
-   * The consumers of a broker for its check: `DOWN` when one is down, with every consumer in the
-   * details; nothing (`UP`) when the pod has none.
+   * The consumers of a broker for its check: `DOWN` when one is down, with every consumer and the
+   * listeners held back (waiting for `listeners.start`, never down) in the details; nothing
+   * (`UP`) when the pod has neither.
    */
   private async _consumersOf(
     broker: BrokerBase,
     signal: AbortSignal,
-  ): Promise<{ status: 'UP' | 'DOWN'; details: { consumers: unknown } } | undefined> {
+  ): Promise<{ status: 'UP' | 'DOWN'; details: Record<string, unknown> } | undefined> {
     const consumers = await broker.consumers(signal);
-    if (consumers.length === 0) {
+    const held = this._heldOf(broker.name);
+    if (consumers.length === 0 && held === undefined) {
       return undefined;
     }
     return {
       status: consumers.some((c) => c.status === 'down') ? 'DOWN' : 'UP',
-      details: { consumers },
+      details: { ...(consumers.length === 0 ? {} : { consumers }), ...held },
     };
+  }
+
+  /** The listeners held back on a broker, for its check; `undefined` without any. */
+  private _heldOf(broker: string): { held: readonly string[] } | undefined {
+    const held = listeners.held(broker);
+    return held.length === 0 ? undefined : { held };
   }
 
   /**

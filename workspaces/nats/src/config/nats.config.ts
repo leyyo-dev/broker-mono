@@ -90,4 +90,14 @@ export class BrokerNatsConfig implements BrokerNatsOptions {
    * default).
    */
   @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  /**
+   * `BROKER_NATS_EAGER`: the broker opens at start also without listeners; off when missing (it
+   * opens on its first publish). `BROKER_EAGER` wins over it.
+   */
+  @Field('boolean | undefined') eager: boolean | undefined;
+  /**
+   * `BROKER_NATS_LISTENERS`: `off` holds its listeners back at start until `listeners.start(...)`;
+   * on when missing. `BROKER_LISTENERS` wins over it.
+   */
+  @Field('boolean | undefined') listeners: boolean | undefined;
 }

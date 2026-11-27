@@ -3,6 +3,8 @@ import {
   asl,
   callHandler,
   BaseError,
+  config,
+  type ConnectionDirection,
   connections,
   contractNames,
   correlation,
@@ -38,6 +40,7 @@ import { BrokerDataVersionInvalidError } from './errors/broker-data-version-inva
 import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+import { BrokerConfig } from './config/broker.config.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
@@ -108,6 +111,19 @@ export interface BrokerOptions {
    * service of it. The broker writes the header when it publishes either way.
    */
   readonly isBaggageTrusted?: boolean | undefined;
+  /**
+   * Whether the broker opens at start also without listeners. Off by default: a broker with a
+   * listener opens at start, one without opens on its first publish (or other call), so its
+   * library is loaded and its connection made only then, and a wrong secret shows there. Its
+   * config is still read and checked at start. `BROKER_EAGER` wins over it.
+   */
+  readonly eager?: boolean | undefined;
+  /**
+   * Whether its listeners subscribe at start; on by default. Off, they are held back (logged once,
+   * waiting in the health check) until `listeners.start(...)`: one image runs web pods without
+   * consumers and worker pods with them. `BROKER_LISTENERS` wins over it.
+   */
+  readonly listeners?: boolean | undefined;
 }
 
 /** The name of a broker created without one. */
@@ -129,6 +145,16 @@ export interface BrokerBaseLeyyo<O> {
   options(): O;
   /** What `.native(...)` gave the driver; `undefined` without it. */
   readonly library: unknown;
+  /**
+   * Whether the broker opens at start also without listeners: `BROKER_EAGER`, else its own
+   * `eager`. Reads its options (after the config load).
+   */
+  isEager(): boolean;
+  /**
+   * Whether its listeners subscribe at start: `BROKER_LISTENERS`, else its own `listeners`. Reads
+   * its options (after the config load).
+   */
+  isListening(): boolean;
   /**
    * Gives the broker the hooks of its own (`.hook(...)` of its setup); its setup calls it before
    * it opens.
@@ -506,6 +532,14 @@ export abstract class BrokerBase<
     return { configure: (value) => setup.configure(value) };
   }
 
+  /**
+   * What the driver does with its server: `mixed` for a broker (it publishes and consumes). A
+   * driver that only publishes says `outbound`; a listener mounted on it is a developer error at
+   * start. Read by `BrokerHost` to decide when the connection opens (`connections.start` of
+   * `@leyyo/core`).
+   */
+  static direction: ConnectionDirection = 'mixed';
+
   /** The name of the broker, unique among the brokers of the process. */
   readonly name: string;
   /** The driver, e.g. `kafka`. */
@@ -572,6 +606,8 @@ export abstract class BrokerBase<
   get $leyyo(): BrokerBaseLeyyo<O> {
     this._leyyo ??= {
       options: () => this.resolved(),
+      isEager: () => this._areaSettings()?.eager ?? this.resolved().eager === true,
+      isListening: () => this._areaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._libraryGiven,
       setHooks: (own) => {
         this._brokerOwnHooks = own;
@@ -622,8 +658,8 @@ export abstract class BrokerBase<
         `No ${subject} before the broker is connected`,
         {
           broker: this.name,
-          hint: 'The client of the library is made when the broker connects; BrokerHost connects every broker at bootstrap.',
-          fix: 'Read .native after bootstrap, e.g. in a handler or a method called later, or await broker.connect() before it.',
+          hint: 'The client of the library is made when the broker connects: at bootstrap for a broker with listeners or eager, else on its first publish.',
+          fix: 'Await broker.connect() before reading .native, read it after a publish, or open the broker at start with .configure({ eager: true }) (BROKER_EAGER=true).',
         },
       );
     }
@@ -788,6 +824,11 @@ export abstract class BrokerBase<
     return Array.isArray(value) ? BrokerBase.headerTextOf(value[0]) : undefined;
   }
 
+  /** What the driver does with its server: the `static direction` of its class. */
+  get direction(): ConnectionDirection {
+    return (this.constructor as { direction?: ConnectionDirection }).direction ?? 'mixed';
+  }
+
   /**
    * The client of the driver's library, for what Leyyo does not offer.
    * @throws {DeveloperError} `leyyo.broker.not-open` before the connection is open.
@@ -798,8 +839,9 @@ export abstract class BrokerBase<
   abstract get isConnected(): boolean;
 
   /**
-   * Opens the connection; the lifecycle calls it at bootstrap, after the config is loaded. An open
-   * broker stays as it is. Once it is open, the hooks are told (`opened`): the broker's own
+   * Opens the connection: `BrokerHost` calls it at bootstrap for a broker with listeners or an
+   * eager one, else its first call (a publish) does, after the config is loaded. An open broker
+   * stays as it is; concurrent calls share one open. Once it is open, the hooks are told (`opened`): the broker's own
    * (`.hook(...)` of its setup) when it has any, else those of `brokers.hook(...)` and of every
    * data source.
    * @throws {BaseError} what the driver's `open` throws (`ConfigLoadError`, `DeveloperError`, ...).
@@ -1188,7 +1230,11 @@ export abstract class BrokerBase<
    */
   protected pingServer?(signal: AbortSignal): Promise<void>;
 
-  /** Opens the connection of the driver; `connect` calls it when the broker is not open. */
+  /**
+   * Opens the connection of the driver; `connect` calls it when the broker is not open. A driver
+   * loads its library here (`await import(...)`, types with `import type`), so an application
+   * whose broker never opens never loads it.
+   */
   protected abstract open(): Promise<void>;
   /** Sends messages to a topic that exists. */
   protected abstract send(topic: string, messages: readonly WireMessage[]): Promise<void>;
@@ -1205,6 +1251,11 @@ export abstract class BrokerBase<
    * warning; the driver forgot its client already, so a later `connect` opens a new one. A broker
    * whose options were never read (never opened) closes without a limit.
    */
+  /** `BROKER_EAGER` and `BROKER_LISTENERS`, once the config is loaded. */
+  private _areaSettings(): BrokerConfig | undefined {
+    return config.isLoaded ? config.get(BrokerConfig) : undefined;
+  }
+
   private async _disconnectWithin(): Promise<void> {
     if (this._resolved === undefined) {
       await this.disconnect();
@@ -2336,6 +2387,10 @@ export abstract class BrokerBase<
     const connection = connections.find('broker', this.name);
     connection?.assertUp();
     try {
+      // A broker left for its first use opens here; concurrent first calls share one open.
+      if (connection !== undefined && !this.isConnected) {
+        await connection.ensureOpen();
+      }
       if (!this.isConnected) {
         throw new BrokerUnavailableError({ broker: this.name, op });
       }

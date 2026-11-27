@@ -11,7 +11,10 @@ banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a
 - `@leyyo/core` comes from the registry (leyyo/common-mono publishes it). It is a peer dependency
   of every package, and a dev dependency for its own tests.
 - `@leyyo/broker` is a peer dependency of every driver, linked with `"*"` as a dev dependency.
-- The library of a driver is installed by that driver only and re-exported from it.
+- The library of a driver is installed by that driver only. A driver loads it with `await import(...)`
+  when the broker opens (types with `import type`), so importing the driver loads no library. A
+  cloud driver (aws, gcp, azure) re-exports its SDK from its `/sdk` entry
+  (`@leyyo/broker-aws/sdk`), never from its main entry.
 - There is no `broker-contracts` and no `broker-types`.
 - Inside this repository packages resolve to their source through the `@leyyo/broker-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.

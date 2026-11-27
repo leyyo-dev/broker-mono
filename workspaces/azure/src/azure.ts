@@ -16,15 +16,15 @@ import {
   type WireConsumerOptions,
   type WireMessage,
 } from '@leyyo/broker';
-import {
-  isServiceBusError,
+import type {
+  CreateSubscriptionOptions,
   ServiceBusAdministrationClient,
   ServiceBusClient,
-  type CreateSubscriptionOptions,
-  type ServiceBusReceivedMessage,
-  type ServiceBusReceiver,
-  type ServiceBusClientOptions,
-  type ServiceBusSender,
+  ServiceBusError,
+  ServiceBusReceivedMessage,
+  ServiceBusReceiver,
+  ServiceBusClientOptions,
+  ServiceBusSender,
 } from '@azure/service-bus';
 import { azureCredentials } from '@leyyo/cloud-azure';
 import {
@@ -88,8 +88,16 @@ const AUTH_CODE = 'UnauthorizedAccess';
 const AUTH_STATUSES = new Set([401, 403]);
 
 /** Errors of `acceptNextSession` that only say no session is waiting now. */
-const isNoSession = (e: unknown): boolean =>
-  isServiceBusError(e) && (e.code === 'SessionCannotBeLocked' || e.code === 'ServiceTimeout');
+const isNoSession = (e: unknown): boolean => {
+  // `isServiceBusError` of the library tells it by its name; the library is loaded only when the
+  // broker opens, so the same test is written here.
+  const error = e as Partial<ServiceBusError> | null;
+  return (
+    typeof e === 'object' &&
+    error?.name === 'ServiceBusError' &&
+    (error.code === 'SessionCannotBeLocked' || error.code === 'ServiceTimeout')
+  );
+};
 
 /**
  * A broker on Azure Service Bus: a topic is a Service Bus topic of the same name, a consumer group a
@@ -189,6 +197,8 @@ export class BrokerAzure extends BrokerBase<
         },
       );
     }
+    // Loaded on the first open: an application whose broker never opens never loads it.
+    const { ServiceBusAdministrationClient, ServiceBusClient } = await import('@azure/service-bus');
     let client: AzureServiceBusClient;
     if (hasString) {
       client = {
