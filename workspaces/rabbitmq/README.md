@@ -51,6 +51,10 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
 
 - `BROKER_RABBITMQ_*` (`BrokerRabbitmqConfig`) is read at bootstrap when the broker is configured
   with it; TLS and the timeouts of the connection go to `.native(...)`.
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_RABBITMQ_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the client is
+  loaded and the connection made then. `listeners: false` (`BROKER_RABBITMQ_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - Opening waits at most `connectionTimeout` of `.native(...)` (10 s by default; 0 counts as the
   default) and fails with `BrokerUnavailableError` when the server does not answer; closing waits
   as long at most.
@@ -95,6 +99,8 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
 | `BROKER_RABBITMQ_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_EAGER`              | boolean \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_LISTENERS`          | boolean \| undefined | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

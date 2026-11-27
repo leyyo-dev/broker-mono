@@ -25,7 +25,7 @@ when the driver does.
 import { brokers } from '@leyyo/broker';
 import { BROKER_KAFKA_CONFIG, BrokerKafka } from '@leyyo/broker-kafka';
 
-BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*, read at bootstrap
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*, checked when the start loads the config
 
 await brokers.get('main').publish('orders.order-created', { key: order.id, data: order });
 ```
@@ -446,6 +446,76 @@ the one in hand (`nack`).
 **broker-u28** broker-t284, broker-t286, broker-t288, broker-t289, broker-t290
 
 **broker-e282** broker-t101, broker-t285
+
+## A publish-only service opens its broker on its first publish
+
+**Situation.** A service only publishes: an API that sends `orders.order-created` and listens to
+nothing. Its pods start often (autoscaling, deploys), and every start connects to Kafka and loads
+the Confluent client, a native module, though many pods never publish before they are replaced. A
+CLI task of the same image pays the same to send one message.
+
+**In NestJS.** A `ClientKafka` (or `ClientProxy`) connects in `onApplicationBootstrap` when the
+code calls `connect()`, else on its first `emit`; the transport package is imported with the
+module either way. Whether it connects early or late is decided per client in code.
+
+**What Leyyo offers.** A broker with a `@Listener` opens at bootstrap; any other opens on its first
+publish. Its config is still checked by the start, with every other section and before any
+broker opens, so a missing or wrong value stops the start. The
+driver loads its library only when the broker opens, and the cloud drivers keep their SDKs out of
+the main entry (`@leyyo/broker-aws/sdk`). `.configure({ eager: true })`, `BROKER_KAFKA_EAGER` or
+`BROKER_EAGER` opens it at bootstrap again where that matters more.
+
+```ts
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // checked at start, opened by the first publish
+
+await brokers.get('main').publish('orders.order-created', { key: order.id, data: order });
+```
+
+**What it brings.**
+
+- A pod that never publishes never connects nor loads the client; the start is shorter.
+- Readiness is `UP` (`connection: 'idle'`) until the first publish, so a broker nobody used yet
+  never takes a pod out of traffic.
+- Concurrent first publishes share one connect.
+- The cost moves to the first publish: it pays the connect and the load, and a wrong secret or an
+  unreachable server shows there, not at start. `BROKER_EAGER=true` brings the start-time check
+  back without a code change.
+- A listener on a driver that only publishes is a developer error at start, not a silent consumer
+  that never runs.
+
+**broker-u327** broker-t319, broker-t320, broker-t321, broker-t322, broker-t324, broker-t325
+
+## Web pods and worker pods from one image
+
+**Situation.** One service image holds the HTTP API and the event listeners. The team wants web
+pods that only serve requests (and publish) and worker pods that take the messages, scaled apart,
+without building two images or two entry points.
+
+**In NestJS.** The microservice transports are started by `connectMicroservice` and
+`startAllMicroservices` in `main.ts`; a second role means a second bootstrap file, or an
+environment check around those calls written by hand. A Kafka consumer of the web pods would join
+the group and take its share of the partitions.
+
+**What Leyyo offers.** `BROKER_LISTENERS=off` on the web pods (or `BROKER_KAFKA_LISTENERS=off`,
+`.configure({ listeners: false })` for one broker). The listeners are compiled and checked at
+bootstrap but not subscribed, logged once at `info`, and listed as `held` in the broker's health
+check. The broker then opens only for a publish. `listeners.start(broker?)` subscribes them later,
+from a command or a hub message, when a pod should take messages after all.
+
+```bash
+# web pods
+BROKER_LISTENERS=off
+# worker pods: nothing to set, the listeners subscribe at bootstrap
+```
+
+**What it brings.**
+
+- One image, one `main.ts`; the role of a pod is one environment variable of its deployment.
+- Web pods never join a consumer group, so the workers keep every partition.
+- An operator sees on `/infra/ready` which listeners a pod holds back.
+- A wrong listener is still caught at start on every pod, held back or not.
+
+**broker-u328** broker-t323
 
 ## At parity with NestJS
 

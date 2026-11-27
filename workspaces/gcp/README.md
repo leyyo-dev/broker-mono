@@ -34,11 +34,21 @@
 
 The Google Cloud driver of the Leyyo broker: Pub/Sub topics and subscriptions, through
 `@google-cloud/pubsub`. It is the only package that installs the library and re-exports it as
-`pubsub`.
+`pubsub` from its `/sdk` entry.
 
 ```bash
 npm install @leyyo/core @leyyo/broker @leyyo/broker-gcp
 ```
+
+The library comes from the `/sdk` entry, never from the main entry: importing the driver loads no
+library, and the driver loads it when the broker opens.
+
+```ts
+import { pubsub } from '@leyyo/broker-gcp/sdk';
+```
+
+A project that imported `pubsub` from `@leyyo/broker-gcp` imports it from
+`@leyyo/broker-gcp/sdk` instead; the main entry no longer exports it.
 
 ```ts
 BrokerGcp.configure(BROKER_GCP_CONFIG); // BROKER_GCP_*, or GOOGLE_CLOUD_PROJECT
@@ -51,6 +61,10 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
   Federation configuration) and `_IMPERSONATE_SERVICE_ACCOUNT`, given to the client as its
   `authClient`; without them Application Default Credentials. Credentials of `.native(...)`
   (`authClient`, `credentials`, `keyFilename`) win, and the emulator takes none.
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_GCP_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the library is
+  loaded and the connection made then. `listeners: false` (`BROKER_GCP_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 
 - A topic is a Pub/Sub topic of the same name; a consumer group is a subscription per topic,
   `<group>--<topic>` (`BrokerGcp.subscriptionOf`). Every group gets every message; the
@@ -98,6 +112,8 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
 | `BROKER_GCP_RETRIES`                     | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_EAGER`                       | boolean \| undefined | (optional) |        |                        |
+| `BROKER_GCP_LISTENERS`                   | boolean \| undefined | (optional) |        |                        |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

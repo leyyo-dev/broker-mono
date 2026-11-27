@@ -33,11 +33,21 @@
 
 The AWS driver of the Leyyo broker: SNS topics and SQS queues, through the AWS SDK v3. It is the
 package that installs `@aws-sdk/client-sns` and `@aws-sdk/client-sqs` for the broker and re-exports
-them as `sns` and `sqs`. Job queues on SQS alone live in leyyo/queue-mono (`@leyyo/queue-aws`).
+them as `sns` and `sqs` from its `/sdk` entry. Job queues on SQS alone live in leyyo/queue-mono (`@leyyo/queue-aws`).
 
 ```bash
 npm install @leyyo/core @leyyo/broker @leyyo/broker-aws
 ```
+
+The SDK comes from the `/sdk` entry, never from the main entry: importing the driver loads no
+SDK, and the driver loads it when the broker opens.
+
+```ts
+import { sns, sqs } from '@leyyo/broker-aws/sdk';
+```
+
+A project that imported `sns` and `sqs` from `@leyyo/broker-aws` imports them from
+`@leyyo/broker-aws/sdk` instead; the main entry no longer exports them.
 
 ```ts
 BrokerAws.configure(BROKER_AWS_CONFIG); // BROKER_AWS_*, or AWS_REGION
@@ -53,6 +63,10 @@ BrokerAws.create('local')
   `_ROLE_ARN` (with `_ROLE_SESSION_NAME`, `_EXTERNAL_ID`) or a `_WEB_IDENTITY_TOKEN_FILE`, one
   provider for both clients; without them the SDK's own chain, or a provider of
   `.native({ sns: { credentials }, sqs: { credentials } })`.
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_AWS_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the SDK is
+  loaded and the connection made then. `listeners: false` (`BROKER_AWS_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 
 - A topic is an SNS topic; a consumer group is an SQS queue subscribed to the topics of the
   group. Every group gets every message; the instances of a group share them.
@@ -170,6 +184,8 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
 | `BROKER_AWS_RETRIES`                 | integer \| undefined | (optional) |        |                    |
 | `BROKER_AWS_RETRY_DELAY_MS`          | integer \| undefined | (optional) |        |                    |
 | `BROKER_AWS_RETRY_MAX_DELAY_MS`      | integer \| undefined | (optional) |        |                    |
+| `BROKER_AWS_EAGER`                   | boolean \| undefined | (optional) |        |                    |
+| `BROKER_AWS_LISTENERS`               | boolean \| undefined | (optional) |        |                    |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

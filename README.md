@@ -28,7 +28,8 @@
 # @leyyo/broker-mono
 
 Message brokers of the Leyyo platform for Node.js: the broker base and its drivers. A broker is
-named, opens at bootstrap and closes at shutdown. Publishing writes the correlation id and the data
+named and closes at shutdown; one with listeners opens at bootstrap, one without opens on its
+first publish, so a publish-only service loads its driver's library only then. Publishing writes the correlation id and the data
 version as headers; every received message runs in a context of its own, is tried again when it
 fails, and goes to `<topic>.dlq` at the end. Each workspace versions on its own.
 

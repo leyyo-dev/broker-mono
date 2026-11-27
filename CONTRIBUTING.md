@@ -29,7 +29,10 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `Broker{Driver}` extends `BrokerBase` and its setup `BrokerSetup` (`.configure(...)`,
   `.native(...)`, `.attach()`); its config `Broker{Driver}Config` (`BROKER_{DRIVER}_*`) is
   on demand. `.attach()` adds the broker to the pool (`brokers.get(name)`, `main` by default), and
-  `BrokerHost` opens and closes them with the lifecycle.
+  `BrokerHost` opens and closes them with the lifecycle: it reads every broker's config at
+  bootstrap, opens a broker with a listener (or an eager one) then, and leaves any other for its
+  first publish (`connections.register` / `start` / `ensureOpen` of `@leyyo/core`; `_run` of
+  `BrokerBase` opens it). A driver's `static direction` is `mixed` unless it only publishes.
 - No package reads environment variables itself; a broker reads its config section at bootstrap.
 - The fields of a config class that say where and as whom a broker connects (servers, URLs,
   regions, credentials, FIFO / sessions / ordering) are `@Sealed()` (`dsr.9.1`): they never change

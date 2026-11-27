@@ -30,7 +30,7 @@ creates a named broker; this package gives every broker the same API.
 import { brokers } from '@leyyo/broker';
 import { BROKER_KAFKA_CONFIG, BrokerKafka } from '@leyyo/broker-kafka';
 
-BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*, read at bootstrap
+BrokerKafka.configure(BROKER_KAFKA_CONFIG); // BROKER_KAFKA_*, checked when the start loads the config
 
 const main = brokers.get('main');
 await main.publish('orders.order-created', { key: order.id, data: order, dataVersion: 2 });
@@ -161,12 +161,17 @@ BrokerKafka.create()
 ```
 
 - The name is `main` without one; another name reads its own keys, `BROKER_{DRIVER}_{NAME}_*`.
-- A config is read at bootstrap, after the config is loaded, and only when a broker uses it.
+- A config given with `.configure(X_CONFIG)` is checked when the start loads the config, before
+  any broker opens, together with every other section of the application: one `ConfigLoadError`
+  names every missing or wrong key of all of them, also of a broker that opens later (see "When a
+  broker opens"). It is read at bootstrap. A driver that is imported but not configured makes no
+  key required.
 - `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`, `handlerGraceMs`,
-  `callTimeoutMs`, `maxTopics` and `isBaggageTrusted` are options of every driver
-  (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
+  `callTimeoutMs`, `maxTopics`, `isBaggageTrusted`, `eager` and `listeners` are options of every
+  driver (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
   `BROKER_{DRIVER}_HANDLER_GRACE_MS`, `BROKER_{DRIVER}_CALL_TIMEOUT_MS`,
-  `BROKER_{DRIVER}_MAX_TOPICS`, `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`).
+  `BROKER_{DRIVER}_MAX_TOPICS`, `BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`, `BROKER_{DRIVER}_EAGER`,
+  `BROKER_{DRIVER}_LISTENERS`).
 - `callTimeoutMs` (120000 by default, `0` turns it off) is the longest one call of the broker may
   take: connecting, a publish with the creation of its topic, starting a consumer, a dead letter's
   publish, a replay's move, the health check. It only ends a call that would wait forever; the
@@ -184,6 +189,50 @@ BrokerKafka.create()
   `retryDelayOf` (1 s doubled up to 30 s, spread by ±20 %, through `@leyyo/util-retry`),
   `bounded` (a call within `callTimeoutMs`), `topicCache` (a per-topic cache within
   `maxTopics`), `pingServer` (the health check's question), `hashedNameOf` and `headerTextOf`.
+
+## When a broker opens
+
+`BrokerHost` reads the config of every attached broker at bootstrap, then opens only the brokers
+that take messages at start; the others stay closed until they are used.
+
+| Broker                                                                        | Opens                                                           |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| with a `@Listener` on it                                                      | at bootstrap, before its listeners subscribe                    |
+| eager: `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER`, `BROKER_EAGER` | at bootstrap                                                    |
+| any other                                                                     | on its first publish (or `subscribe`, `ensureTopics`, a replay) |
+
+```ts
+BrokerKafka.configure({ brokers, eager: true }); // opens at bootstrap without listeners
+BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its listeners held back
+```
+
+- A broker that opens on its first publish loads its driver's library then (the driver imports it
+  with `await import(...)`), so a publish-only service that never publishes never loads it. That
+  first publish pays the connect and the load, and a wrong secret or an unreachable server shows on
+  it, not at start. Concurrent first publishes share one open.
+- A required broker whose first open fails throws that error to the publish; its next use tries
+  again. An optional one (`.optional()`) is marked down and tried again in the background, as when
+  it fails at bootstrap.
+- `BROKER_EAGER` (`BrokerConfig`, `BROKER_CONFIG`) wins over `BROKER_{DRIVER}_EAGER` and `eager` of
+  every broker; `true` opens every broker at bootstrap, `false` leaves every broker without
+  listeners for its first publish. Turn it on where the cost of the first publish or a late
+  credential error matters more than a faster start.
+- `listeners: false` (`BROKER_{DRIVER}_LISTENERS=off`, or `BROKER_LISTENERS=off` for every broker,
+  which wins) holds the broker's listeners back: they are compiled and checked at bootstrap but not
+  subscribed, logged once at `info` (`listeners held back until listeners.start(...)`, with the
+  broker and the classes), and the broker opens only when something else needs it.
+  `listeners.start(broker?)` subscribes them later, of one broker or of all, and opens the broker
+  when it is not open yet; `listeners.held(broker?)` names the classes still held. One image can
+  so run web pods without consumers (`BROKER_LISTENERS=off`) and worker pods with them.
+- In a task of `leyyo run` no listener is mounted, so every broker that is not eager opens on the
+  task's first publish.
+- A driver says what it does with its server in `static direction` (`mixed` for a broker); a
+  listener on a driver that only publishes (`outbound`) fails the start with the developer error
+  `leyyo.core.connections.inbound-on-outbound`, held back or not.
+- `.native` of a broker that has not opened yet throws `leyyo.broker.not-open`: await
+  `broker.connect()` first, read it after a publish, or make the broker eager.
+- `broker.$leyyo.isEager()` and `broker.$leyyo.isListening()` tell what the settings decided, once
+  the config is loaded.
 
 ## Listeners and producers
 
@@ -223,9 +272,11 @@ export class OrderProducer {
 - Both are injectable; their stereotypes are `listener` and `producer`.
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
   `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs`, `retryMaxDelayMs` and
-  `handlerTimeoutMs`. They are subscribed at bootstrap,
-  after the brokers open, and stopped at shutdown. In a task of `leyyo run` (`tasks.isTask` of
-  `@leyyo/core`) the brokers open and the producers are declared, but no listener is subscribed.
+  `handlerTimeoutMs`. They are compiled at bootstrap before any broker opens (a listener makes
+  its broker open at start), subscribed after the brokers open, and stopped at shutdown; a broker
+  whose listeners are off holds them back until `listeners.start(...)` (see "When a broker
+  opens"). In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the producers are declared
+  but no listener is subscribed, and a broker opens on the task's first publish.
 - A listener method runs through the handler pipeline of `@leyyo/core` in the event context of its
   message: middleware, `@Input`, duration limits. The message itself is only in the handler
   context (`ctx.get(EVENT_MESSAGE)`), never in the async local storage. Data that does not pass `@Input` goes to the dead letters
@@ -240,8 +291,9 @@ export class OrderProducer {
 
 ## Optional connections
 
-Every broker is required: one that cannot open at bootstrap stops the start. A broker the
-application can run without says so where it is defined:
+Every broker is required: one that opens at bootstrap and cannot stops the start, and one left for
+its first publish throws the error of its open to that publish. A broker the application can run
+without says so where it is defined:
 
 ```ts
 BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
@@ -263,7 +315,9 @@ listeners do not stop the start: they subscribe once the broker is back. Its hea
 `BrokerHost` gives every broker a non-critical health check, `broker-<name>`, through
 `healthChecks` of `@leyyo/core`, and `brokerMetrics` measures the messages through `metricFactory`
 of the core. `@leyyo/app-infra` plugs into these contracts when the application imports it, so the
-checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package never imports it. The check (`Broker.ping`) fails when the connection is not open, and otherwise
+checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package never imports it. A broker left for its first publish is not asked anything: its
+check is `UP` with `connection: 'idle'` in its details (and `held` with the listeners held back on
+it). Once it opened, the check (`Broker.ping`) fails when the connection is not open, and otherwise
 asks the server one cheap question within `callTimeoutMs`, which reads and writes no data:
 
 | Driver   | Question                                                         |
@@ -287,7 +341,8 @@ runs. `status` is `running`, `starting`, `paused` (held by a pause of the hub, n
 `down`: its loop ended by itself (AWS, Azure; the others start theirs again), or a resume failed
 and is tried again in the background. A `down` consumer makes the check `DOWN`; the check is not
 critical, so the service turns `DEGRADED` and keeps its traffic (with `INFRA_CRITICAL_REQUIRED` a
-required broker is critical). A pod without consumers reports the ping alone.
+required broker is critical). Listeners held back (`listeners: false`) are listed as `held` and are
+never down. A pod without consumers and held listeners reports the ping alone.
 
 | Driver | Lag                                                                         |
 | ------ | --------------------------------------------------------------------------- |
@@ -465,7 +520,13 @@ The hub subscribes again with the whole list of a mode when its needs change.
 
 ## Environment variables
 
-None: the package reads no environment variable.
+| Key                | Type                 | Default    | Secret | Aliases |
+| ------------------ | -------------------- | ---------- | ------ | ------- |
+| `BROKER_EAGER`     | boolean \| undefined | (optional) |        |         |
+| `BROKER_LISTENERS` | boolean \| undefined | (optional) |        |         |
+
+`BrokerConfig` (`BROKER_CONFIG`), for every broker of the process; each wins over the same key of
+a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and over `.configure(...)`.
 
 ## Errors
 

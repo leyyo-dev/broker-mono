@@ -50,6 +50,10 @@ BrokerNats.create('events')
 - `BROKER_NATS_*` (`BrokerNatsConfig`) is read at bootstrap when the broker is configured with it;
   TLS and credentials files go to `.native(...)`. The server runs with JetStream
   (`nats-server -js`).
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_NATS_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the client is
+  loaded and the connection made then. `listeners: false` (`BROKER_NATS_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - A topic is the subject of a stream of its own, kept on disk; the stream is named after the topic
   with `_` for its dots (`orders.order-created` → `orders_order-created`, `BrokerNats.streamOf`).
 - A consumer group is a durable pull consumer of each stream (`orders-service.billing` →
@@ -103,6 +107,8 @@ BrokerNats.create('events')
 | `BROKER_NATS_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_NATS_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
 | `BROKER_NATS_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
+| `BROKER_NATS_EAGER`              | boolean \| undefined | (optional) |        |         |
+| `BROKER_NATS_LISTENERS`          | boolean \| undefined | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

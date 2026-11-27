@@ -56,6 +56,10 @@ BrokerKafka.create('events')
 
 - `BROKER_KAFKA_*` (`BrokerKafkaConfig`) is read at bootstrap when the broker is configured with
   it; SASL, TLS objects and the client's timeouts go to `.native(...)`.
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_KAFKA_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the client is
+  loaded and the connection made then. `listeners: false` (`BROKER_KAFKA_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - Missing topics are created with `partitions` partitions (3 by default), so the cluster's automatic
   topic creation can stay off.
 - The retries run in the process and hold the partition, so a consumer's poll interval (the
@@ -92,6 +96,8 @@ BrokerKafka.create('events')
 | `BROKER_KAFKA_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_KAFKA_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
 | `BROKER_KAFKA_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_EAGER`              | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_LISTENERS`          | boolean \| undefined | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 

@@ -32,11 +32,21 @@
 
 The Azure driver of the Leyyo broker: Service Bus topics and subscriptions, through
 `@azure/service-bus`. It is the only package that installs the library and re-exports it as
-`serviceBus`.
+`serviceBus` from its `/sdk` entry.
 
 ```bash
 npm install @leyyo/core @leyyo/broker @leyyo/broker-azure
 ```
+
+The library comes from the `/sdk` entry, never from the main entry: importing the driver loads no
+library, and the driver loads it when the broker opens.
+
+```ts
+import { serviceBus } from '@leyyo/broker-azure/sdk';
+```
+
+A project that imported `serviceBus` from `@leyyo/broker-azure` imports it from
+`@leyyo/broker-azure/sdk` instead; the main entry no longer exports it.
 
 ```ts
 BrokerAzure.configure(BROKER_AZURE_CONFIG); // BROKER_AZURE_CONNECTION_STRING=...
@@ -58,6 +68,10 @@ BrokerAzure.create('audit')
   A connection string with a credential or an Entra ID source is
   `leyyo.broker.azure.repeated-credential`. `adminConnectionString` may still go with a
   credential (the emulator answers the administration on another port).
+- The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
+  `BROKER_AZURE_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the library is
+  loaded and the connection made then. `listeners: false` (`BROKER_AZURE_LISTENERS=off`, or
+  `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - A topic is a Service Bus topic of the same name; a consumer group is a subscription of each of its
   topics, named after the group (`BrokerAzure.subscriptionOf`; within 50 characters, a
   longer one ends with a hash). Every group gets every message; the instances of a group share them.
@@ -109,6 +123,8 @@ BrokerAzure.create('audit')
 | `BROKER_AZURE_RETRIES`                     | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_EAGER`                       | boolean \| undefined | (optional) |        |         |
+| `BROKER_AZURE_LISTENERS`                   | boolean \| undefined | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
