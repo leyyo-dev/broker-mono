@@ -1,4 +1,8 @@
 {
+  "leyyo.broker.BrokerConnectionScope": {
+    "process": "One client for the process",
+    "request": "One client per request"
+  },
   "leyyo.broker.ConsumeResult": {
     "ok": "Handled",
     "retried": "Handled after retries",

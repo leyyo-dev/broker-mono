@@ -42,6 +42,7 @@ import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.t
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { BrokerConfig } from './config/broker.config.ts';
+import type { BrokerConnectionScope } from './broker-connection-scope.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
@@ -128,6 +129,13 @@ export interface BrokerOptions {
    * consumers and worker pods with them. `BROKER_LISTENERS` wins over it.
    */
   readonly listeners?: boolean | undefined;
+  /**
+   * How long the client of the connection lives: `process` (default), one client for the process;
+   * `request`, one client per request, only on a driver that runs per request
+   * (`connectionScopes`), else a developer error (`leyyo.broker.unsupported-scope`). Given in code
+   * only: no driver config reads it, as it follows the runtime, not the deployment.
+   */
+  readonly connectionScope?: BrokerConnectionScope | undefined;
 }
 
 /** The name of a broker created without one. */
@@ -540,6 +548,9 @@ const CALL_TIMEOUT_MS = 120_000;
 /** The most topics a broker keeps something for without `maxTopics`. */
 const MAX_TOPICS = 1000;
 
+/** The scopes of a driver that opens one client for the process. */
+const PROCESS_SCOPE: readonly BrokerConnectionScope[] = Object.freeze(['process']);
+
 /** Headers the broker writes itself. */
 export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   correlation.eventHeader,
@@ -700,7 +711,8 @@ export abstract class BrokerBase<
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
    * given in code are checked here; a config when it is read.
-   * @throws {DeveloperError} `leyyo.broker.invalid-name`, `leyyo.broker.invalid-options`.
+   * @throws {DeveloperError} `leyyo.broker.invalid-name`, `leyyo.broker.invalid-options`,
+   * `leyyo.broker.unsupported-scope`.
    */
   protected constructor(
     tech: string,
@@ -724,6 +736,7 @@ export abstract class BrokerBase<
     this._libraryGiven = library;
     if ('options' in settings) {
       this._checkOptions(settings.options);
+      this._checkScope(settings.options);
     }
   }
 
@@ -763,13 +776,17 @@ export abstract class BrokerBase<
    * The options, resolved once: those given in code, or the values of the config, read after the
    * config is loaded. Drivers read them when they connect.
    * @throws {ConfigLoadError}, {DeveloperError} `leyyo.broker.wrong-config`,
-   * `leyyo.broker.invalid-options`.
+   * `leyyo.broker.invalid-options`, `leyyo.broker.unsupported-scope`.
    */
   protected resolved(): O {
     if (this._resolved === undefined) {
       const read = sourceSettings.read(this._sourceSettings, { area: 'broker', name: this.name });
       const options = 'options' in read ? read.options : this.toOptions(read.config);
       this._checkOptions(options);
+      if (!('options' in read)) {
+        // Options in code were checked at attach; a driver may turn the config's values.
+        this._checkScope(options);
+      }
       this._resolved = options;
     }
     return this._resolved;
@@ -781,6 +798,35 @@ export abstract class BrokerBase<
    */
   protected toOptions(values: C): O {
     return values as unknown as O;
+  }
+
+  /**
+   * Refuses a `connectionScope` the driver does not run.
+   * @throws {DeveloperError} `leyyo.broker.unsupported-scope`.
+   */
+  private _checkScope(options: O): void {
+    const scope = this._scopeOf(options);
+    if (this.connectionScopes.includes(scope)) {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.broker.unsupported-scope',
+      `${driver} (${this.name}) does not run with the connection scope ${scope}`,
+      {
+        broker: this.name,
+        driver,
+        scope,
+        scopes: [...this.connectionScopes],
+        hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
+        fix: `Leave connectionScope out of the options of ${driver} (process), or use a driver that runs per request.`,
+      },
+    );
+  }
+
+  /** The `connectionScope` of the options; `process` without it. */
+  private _scopeOf(options: O): BrokerConnectionScope {
+    return options.connectionScope ?? 'process';
   }
 
   /**
@@ -968,10 +1014,32 @@ export abstract class BrokerBase<
   }
 
   /**
-   * The client of the driver's library, for what Leyyo does not offer.
+   * The client of the driver's library, for what Leyyo does not offer. With `connectionScope`
+   * `process` it is one object for the process; with `request` it may be the client of the
+   * current request only: read it where it is used, never keep it in a field or across requests
+   * (Workers refuse a socket of another request).
    * @throws {DeveloperError} `leyyo.broker.not-open` before the connection is open.
    */
   abstract get native(): N;
+
+  /**
+   * How long the client of the connection lives: `process` (default), one client opened once and
+   * shared by every call until shutdown, so `native` is the same object for every call; `request`,
+   * one client per request (an edge driver), so `native` belongs to the request that reads it and
+   * is never kept beyond it. Read from the options, so after the config is loaded for a config
+   * source.
+   */
+  get connectionScope(): BrokerConnectionScope {
+    return this._scopeOf(this.resolved());
+  }
+
+  /**
+   * The connection scopes the driver runs: `process` only; a driver that opens a client per
+   * request adds `request`. Asked while the connection is built, so a getter, never a field.
+   */
+  protected get connectionScopes(): readonly BrokerConnectionScope[] {
+    return PROCESS_SCOPE;
+  }
 
   /** Whether the connection is open. */
   abstract get isConnected(): boolean;

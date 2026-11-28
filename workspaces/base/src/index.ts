@@ -25,6 +25,10 @@ export {
   type WireMessage,
 } from './base.ts';
 export { BROKER_CONFIG, BrokerConfig } from './config/broker.config.ts';
+export {
+  BrokerConnectionScopeItems,
+  type BrokerConnectionScope,
+} from './broker-connection-scope.ts';
 export { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 export { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
 export { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
