@@ -125,7 +125,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[broker-t362] a driver that runs per request takes the request scope, never eager nor under a listener; every scope has a text', async () => {
+  test('[broker-t362] a driver that runs per request takes the request scope, never eager (not even by default) nor under a listener or a pulling subscribe; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -165,6 +165,32 @@ describe('connection scope', () => {
       await testTool.rejectionCodeOf(new BrokerHost().connect()),
       'leyyo.broker.eager-request',
     );
+
+    // The driver's default eagerness (on for the memory driver) is ignored under request: the
+    // connection never opens at start.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    const lazy = EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    const lazyHost = new BrokerHost();
+    await lazyHost.connect();
+    assert.equal(lazy.isConnected, false);
+    // Subscribing on it directly in pull mode is refused like the listener pool; push mode never
+    // pulls, so it stays.
+    const handler = (): Promise<void> => Promise.resolve();
+    assert.equal(
+      await testTool.rejectionCodeOf(
+        lazy.subscribe({ topics: 'orders.order-created', purpose: 'billing', handler }),
+      ),
+      'leyyo.broker.request-inbound',
+    );
+    const pushed = await lazy.subscribe({
+      topics: 'orders.order-created',
+      purpose: 'billing',
+      mode: 'push',
+      handler,
+    });
+    await pushed.stop();
+    await lazyHost.close();
 
     // A listener on a broker of the request scope: refused at start. Last: the class stays
     // registered.

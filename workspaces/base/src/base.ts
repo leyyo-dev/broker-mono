@@ -849,6 +849,29 @@ export abstract class BrokerBase<
     );
   }
 
+  /**
+   * Refuses a consumer in `pull` mode on a broker of the request scope, as the listener pool does:
+   * it is held open for longer than the one request its client lives for.
+   * @throws {DeveloperError} `leyyo.broker.request-inbound`.
+   */
+  private _checkInboundScope(): void {
+    if (this.connectionScope !== 'request') {
+      return;
+    }
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.broker.request-inbound',
+      `${driver} (${this.name}) opens a client per request, so subscribe cannot pull on it`,
+      {
+        broker: this.name,
+        driver,
+        call: 'subscribe',
+        hint: 'A consumer that pulls holds its client open until it stops; a broker of the request scope closes its client with each request, so the consumer would close with it.',
+        fix: `Subscribe on a broker of the process scope (leave connectionScope out of ${this.name}), or give the consumer mode: 'push' and hand its messages in from the platform.`,
+      },
+    );
+  }
+
   /** The `connectionScope` of the options; `process` without it. */
   private _scopeOf(options: O): BrokerConnectionScope {
     return options.connectionScope ?? 'process';
@@ -1269,9 +1292,13 @@ export abstract class BrokerBase<
   /**
    * Starts a consumer of the group `<service>.<purpose>` (with the instance for a broadcast). Its
    * topics and their dead-letter topics are created when missing.
-   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-purpose`, and
+   * `leyyo.broker.request-inbound` for one in `pull` mode on a broker of the request scope.
    */
-  subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
+  async subscribe<D>(options: SubscribeOptions<D>): Promise<Subscription> {
+    if ((options.mode ?? 'pull') === 'pull') {
+      this._checkInboundScope();
+    }
     return this._brokerSubscribe(options, false, undefined, undefined);
   }
 
@@ -1485,15 +1512,19 @@ export abstract class BrokerBase<
    */
   /**
    * Whether the broker opens at start: `BROKER_EAGER`, else its own `eager`, else the driver's
-   * default.
+   * default; never with the request scope, whose client opens per request.
    * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a connection
    * of the request scope.
    */
   private _isEager(): boolean {
     const area = this._areaSettings()?.eager;
     const options = this.resolved();
-    if (area === true && this._scopeOf(options) === 'request') {
-      this._refuseEagerRequest('BROKER_EAGER');
+    if (this._scopeOf(options) === 'request') {
+      // A client per request never opens at start, whatever the driver's default says.
+      if (area === true) {
+        this._refuseEagerRequest('BROKER_EAGER');
+      }
+      return false;
     }
     return (
       area ??
