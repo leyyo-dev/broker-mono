@@ -690,6 +690,54 @@ subscribes in the worker.
 
 **broker-u355** broker-t353
 
+## Messages pushed by an edge queue or a push subscription
+
+**Situation.** A service runs where no process can hold a consumer open: a queue consumer of an
+edge runtime, a function triggered by a topic, a push subscription of a hosted broker that calls an
+endpoint. The platform hands over a batch and wants to know, for each message, whether to
+acknowledge it or to deliver it again, and after how long.
+
+**In NestJS.** A microservice transport pulls from its broker; a pushed batch has no entry point, so
+a team writes its own handler around the platform's API, without the input checks, the context, the
+timeouts, the dead letters and the metrics of its `@EventPattern` handlers.
+
+**What Leyyo offers.** `listeners.useMode('push')` mounts the listeners without a consumer of the
+driver, so the broker opens nothing at start. The host passes the platform's messages, as
+`WireMessage`s, to `listeners.deliver({ topic, messages })`, which runs each through the same
+`@OnEvent` method as a pulled message and answers a `DeliveryOutcome` per message, in order:
+`isAcked`, or given back with `retryDelayMs`. With `single-try`, the default, the platform keeps the
+retries and its `deliveryCount` counts the tries, so a message reaches `<topic>.dlq` after the same
+`retries + 1` tries as a pulled one. `WireMessage` and `DeliveryOutcome` are stable public
+contracts.
+
+```ts
+listeners.useMode('push');
+export default {
+  async queue(batch) {
+    const outcomes = await listeners.deliver({
+      topic: 'orders.order-created',
+      messages: batch.messages.map(toWire),
+    });
+    batch.messages.forEach((m, i) => {
+      const outcome = outcomes[i];
+      if (outcome?.isAcked) m.ack();
+      else m.retry({ delaySeconds: Math.ceil((outcome?.retryDelayMs ?? 0) / 1000) });
+    });
+  },
+};
+```
+
+**What it brings.**
+
+- The same listeners run pulled and pushed messages; moving a service to an edge runtime changes its
+  entry point, not its listeners.
+- No consumer, no group and no open connection at start; the broker opens on the first publish or
+  dead letter.
+- A shutdown, a pause or a stop gives every message back, so the platform delivers it again.
+- Lazy listeners load on their first pushed message as on a pulled one.
+
+**broker-u360** broker-t357, broker-t358, broker-t359
+
 ## At parity with NestJS
 
 - Kafka (and Redpanda) and RabbitMQ publish and subscribe, consumer groups and named connections

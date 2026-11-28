@@ -49,7 +49,8 @@ this file gathers the reasons.
   of the application, also for a broker that opens later: one `ConfigLoadError` names every missing
   or wrong key.
 - **Lazy open.** A broker with a listener on it (`@Listener` or `listeners.lazy`) opens at
-  bootstrap, before its listeners subscribe. Any other opens on its first publish (or `subscribe`,
+  bootstrap, before its listeners subscribe, unless its listeners are pushed (`mode: 'push'`),
+  which open nothing. Any other opens on its first publish (or `subscribe`,
   `ensureTopics`, a replay); `_run` of `BrokerBase` opens it, and concurrent first calls share one
   open. That first call pays
   the connect and the load of the library, and a wrong secret or an unreachable server shows there.
@@ -354,3 +355,17 @@ Each driver's README has its options, its mapping and its errors. The choices:
     manage the server (`ensureTopics`, `replay`) stay on the main thread, and a publish the main
     thread began is not stopped by an abort of the worker's call, since it may already be on the
     wire.
+22. **Messages pushed by a platform** (2026-11-28, broker-30): where a platform hands the
+    messages over (an edge queue consumer, a function triggered by a topic, a push subscription),
+    a listener of `mode: 'push'` starts no consumer of the driver and opens nothing at start; the
+    host passes the platform's messages to `listeners.deliver(...)`, which runs them through the
+    same `@OnEvent` methods as pulled ones and answers a `DeliveryOutcome` per message. Retries
+    default to `single-try`: the platform already keeps the message and redelivers it, so waiting
+    here would hold the platform's lease (and an edge invocation's time) for nothing; a failed try
+    is given back with the wait the process would have made, and the platform's `deliveryCount`
+    counts the tries, so the dead letters come after the same `retries + 1` tries as for a pulled
+    message. `in-process` stays for a platform that delivers once. `WireMessage` and
+    `DeliveryOutcome` are stable public contracts, since hosts outside this repository build and
+    read them. A batch runs in order, as a consumer of the driver keeps the order of a key. A
+    broadcast is never pushed (a platform hands a message to one place), and Leyyo's own topics
+    stay pulled. Queue's `workers.deliver` (leyyo/queue-mono) is the same shape for jobs.

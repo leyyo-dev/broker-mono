@@ -32,7 +32,9 @@ named and closes at shutdown; one with listeners opens at bootstrap, one without
 first publish, so a publish-only service loads its driver's library only then (the memory broker
 of the tests opens at bootstrap). Publishing writes the correlation id and the data
 version as headers; every received message runs in a context of its own, is tried again when it
-fails, and goes to `<topic>.dlq` at the end. Each workspace versions on its own.
+fails, and goes to `<topic>.dlq` at the end. Where a platform pushes the messages (an edge
+queue consumer, a push subscription), the listeners run in push mode and take them through
+`listeners.deliver(...)`. Each workspace versions on its own.
 
 | Workspace | Folder                | Package                  | What it is                                                            |
 | --------- | --------------------- | ------------------------ | --------------------------------------------------------------------- |

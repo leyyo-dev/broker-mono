@@ -30,7 +30,7 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `.native(...)`, `.attach()`); its config `Broker{Driver}Config` (`BROKER_{DRIVER}_*`) is
   on demand. `.attach()` adds the broker to the pool (`brokers.get(name)`, `main` by default), and
   `BrokerHost` opens and closes them with the lifecycle: it reads every broker's config at
-  bootstrap, opens a broker with a listener (or an eager one) then, and leaves any other for its
+  bootstrap, opens a broker with a pulled listener (or an eager one) then, and leaves any other for its
   first publish (`connections.register` / `start` / `ensureOpen` of `@leyyo/core`; `_run` of
   `BrokerBase` opens it). A driver's `static direction` is `mixed` unless it only publishes. Its
   `static defaultEager` is `false` unless it opens nothing real: `BrokerMemory` sets `true`, so it
@@ -44,6 +44,14 @@ standard TC39 decorators, `@leyyo/core` imported first.
   it from its record (`lazyRecords.of('listener')`, `{ options, methods: [{ member, args }] }`)
   through the same path, and compares the loaded class with it (`lazyRecords.verify` of
   `lazyRecords.hostDataOf`); one loaded at start is mounted eagerly and compared there.
+- Push delivery (broker-30): a consumer of `mode: 'push'` starts no consumer of the driver;
+  `subscribe` gives it a `BrokerPush` of the base (`_push`) that runs the messages of one
+  `deliver` in order through the same `_handle` / `_consume` as a pulled message, with a
+  `ConsumeMode` (`isPushed`: the dead letter opens the broker and creates `<topic>.dlq`;
+  `isSingleTry`: a failed try with tries left returns `RetryLater` instead of waiting). The
+  listener pool keeps each subscription with its broker and mode, so `listeners.deliver` finds it
+  by topic and group; `prepare` marks a pushed listener `use(name)` without `inbound` and never
+  holds it back. Drivers need no code for it.
 - The fields of a config class that say where and as whom a broker connects (servers, URLs,
   regions, credentials, FIFO / sessions / ordering) are `@Sealed()` (`dsr.9.1`): they never change
   while running. Only tuning fields (concurrency, waits, retries, timeouts) and per-call defaults

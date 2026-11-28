@@ -195,12 +195,13 @@ BrokerKafka.create()
 `BrokerHost` reads the config of every attached broker at bootstrap, then opens only the brokers
 that take messages at start; the others stay closed until they are used.
 
-| Broker                                                                        | Opens                                                           |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| with a listener on it (`@Listener` or `listeners.lazy`)                       | at bootstrap, before its listeners subscribe                    |
-| eager: `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER`, `BROKER_EAGER` | at bootstrap                                                    |
-| `BrokerMemory` of `@leyyo/broker/testing`, unless `eager: false`              | at bootstrap                                                    |
-| any other                                                                     | on its first publish (or `subscribe`, `ensureTopics`, a replay) |
+| Broker                                                                        | Opens                                                             |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| with a listener on it (`@Listener` or `listeners.lazy`)                       | at bootstrap, before its listeners subscribe                      |
+| with only pushed listeners (`listeners.useMode('push')`)                      | on its first publish or the first dead letter of a pushed message |
+| eager: `.configure({ eager: true })`, `BROKER_{DRIVER}_EAGER`, `BROKER_EAGER` | at bootstrap                                                      |
+| `BrokerMemory` of `@leyyo/broker/testing`, unless `eager: false`              | at bootstrap                                                      |
+| any other                                                                     | on its first publish (or `subscribe`, `ensureTopics`, a replay)   |
 
 ```ts
 BrokerKafka.configure({ brokers, eager: true }); // opens at bootstrap without listeners
@@ -286,7 +287,8 @@ export class OrderProducer {
 - The methods of a listener share one subscription; `@Listener` takes the broker, the purpose,
   `isBroadcast`, `fromBeginning`, `retries`, `retryDelayMs`, `retryMaxDelayMs` and
   `handlerTimeoutMs`. They are compiled at bootstrap before any broker opens (a listener makes
-  its broker open at start), subscribed after the brokers open, and stopped at shutdown; a broker
+  its broker open at start, unless it is pushed: see "Messages pushed by a platform"), subscribed
+  after the brokers open, and stopped at shutdown; a broker
   whose listeners are off holds them back until `listeners.start(...)` (see "When a broker
   opens"). In a task of `leyyo run` (`tasks.isTask` of `@leyyo/core`) the producers are declared
   but no listener is subscribed, and a broker opens on the task's first publish.
@@ -388,7 +390,8 @@ listeners.lazy('velo.reports.ReportListener', {
 - **At start** nothing is imported. An FQN that no unit lists stops the start
   (`leyyo.broker.lazy-without-unit`). The consumer subscribes with the declared topics and options:
   the listener is an inbound user of its broker, so the broker opens at bootstrap, and it is held
-  back like any listener while the broker's listeners are off (`listeners.held()` names its FQN).
+  back like any listener while the broker's listeners are off (`listeners.held()` names its FQN);
+  a pushed one opens nothing and is never held (see "Messages pushed by a platform").
 - **The first message** loads the unit through the catalog into the application's container and
   compiles the class, once: concurrent messages share the load, later ones find it loaded, and the
   load is logged at `info` (`lazy listener loaded`, with `loadMs`).
@@ -451,6 +454,124 @@ export class ReportListener {
 - **One declaration.** A class with a record that `listeners.lazy` declares too stops the start
   (`leyyo.broker.duplicate-listener`): keep one of the two. A record without a topic stops it too
   (`leyyo.broker.no-topics`).
+
+### Messages pushed by a platform
+
+Where a platform hands the messages over instead of a consumer taking them from the broker (a queue
+consumer of an edge runtime, a function triggered by a topic, a push subscription of a hosted
+broker), the listeners run in `push` mode: no consumer of the driver starts, and the platform's
+messages go to `listeners.deliver(...)`, which runs each in the `@OnEvent` method of its topic and
+answers a `DeliveryOutcome` per message, in their order.
+
+```ts
+import { listeners } from '@leyyo/broker';
+
+listeners.useMode('push'); // before the start: BrokerHost mounts the listeners this way
+
+export default {
+  async queue(batch) {
+    const outcomes = await listeners.deliver({
+      topic: 'orders.order-created', // by name or by its policy; broker: 'main' when left out
+      messages: batch.messages.map((m) => ({
+        value: JSON.stringify(m.body),
+        headers: {},
+        messageId: m.id,
+        deliveryCount: m.attempts, // the platform's count of deliveries, from 1
+      })),
+    });
+    batch.messages.forEach((m, i) => {
+      const outcome = outcomes[i];
+      if (outcome?.isAcked) m.ack();
+      else m.retry({ delaySeconds: Math.ceil((outcome?.retryDelayMs ?? 0) / 1000) });
+    });
+  },
+};
+```
+
+- **The mode.** `listeners.useMode('push')` sets the mode of the next `mount` when its options say
+  nothing (`listeners.mode` reads it, `pull` by default); call it before the start, as listeners
+  mounted already keep their mode. `mount({ mode })` sets it for one mount, and
+  `subscribe({ ..., mode: 'push' })` (`SubscribeOptions.mode`) for one consumer without
+  `BrokerHost`. A mode other than `pull` or `push` is `leyyo.broker.invalid-options`.
+- **`listeners.deliver({ broker?, group?, topic, messages, retryMode? })`** finds the listener
+  mounted with `mode: 'push'` that reads the topic on the broker and hands it the messages
+  (`Subscription.deliver`). `group` (`<service>.<purpose>`, `Subscription.group`) is needed only
+  when several listeners read the topic: each has its own group and gets every message, and the
+  platform pushes the messages of one of them.
+- **`Subscription.deliver(topic, messages, { retryMode? })`** does the same on a consumer of
+  `subscribe({ mode: 'push' })`. `Subscription.topics` names the topics a consumer reads.
+- **The messages** are `WireMessage`s built by the host from the platform's: `value` the JSON body
+  as text, `headers` a record of strings (a `correlation-id` header gives the message's context its
+  correlation id, otherwise a new one is made), `key` and `messageId` text, `deliveryCount` an
+  integer from 1. Every field is checked, not trusted. `WireMessage` is a stable public contract.
+- **Each message is handled as a pulled one**: its context, `@Input` (data that is not JSON or does
+  not pass goes to `<topic>.dlq` at once), `handlerTimeoutMs` and its grace, its dead letter, the
+  metrics. The driver's own limit on handling time (Kafka's poll interval) is not checked for a
+  pushed consumer, since the platform holds its messages. `deliver` never rejects for a message:
+  an error is in its outcome.
+
+#### `DeliveryOutcome`
+
+How a pushed message ended. A stable public contract: a host maps it to the platform's own answer
+(an ack, a retry with a delay), so a change to it is a breaking change.
+
+| Field          | Meaning                                                                                                                                                                                                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `isAcked`      | the platform acknowledges the message: it was handled, or moved to `<topic>.dlq`; otherwise it is given back, to be delivered again                                                                                                                                                       |
+| `result`       | how it was settled, as the `result` of `broker_messages_consumed_total`: `ok`, `retried`, `dead-letter`, or `kept` (a dead letter whose handler failed, given back); missing for a message given back unsettled (a failed try of `single-try`, a stop, a pause, a lost lease, an overrun) |
+| `error`        | why it is given back; missing for an acknowledged message                                                                                                                                                                                                                                 |
+| `retryDelayMs` | for a failed try of `single-try` with tries left: the wait before the next try, for the host to pass to the platform's retry                                                                                                                                                              |
+
+#### Retry modes
+
+`retryMode` of `deliver` says who tries a failed message again (`RetryMode`):
+
+- **`single-try`** (the default): one try per delivery. A failed try with tries left is given back
+  at once (`isAcked: false`) with `retryDelayMs`, the wait `in-process` would have made
+  (`retryDelayMs` of the listener, doubled per try, at most `retryMaxDelayMs`), and logged as a
+  warning (`a pushed message failed its try; the platform delivers it again`). The platform's
+  `deliveryCount` counts the tries: every earlier delivery is one try spent, so once `retries + 1`
+  tries are spent the message goes to `<topic>.dlq` and is acknowledged (`result: 'dead-letter'`).
+  A delivery past that count goes there untried (`BrokerDeliveryLimitError`). Without
+  `deliveryCount` every delivery is a first try, and only the platform's own limit ends the
+  deliveries. A failed try is not counted in the metrics, as a message that comes again is not.
+- **`in-process`**: the tries run here, waiting between them, as for a pulled message; for a
+  platform that delivers a message once.
+- A retry mode other than these is `leyyo.broker.invalid-options`.
+
+#### What a pushed listener opens
+
+- Nothing at start: a pushed listener takes nothing from its broker, so it is not an inbound user
+  of it (the broker's connection lists it in `usedBy`, `hasInbound` stays `false`) and the broker
+  stays closed unless something else opens it (see "When a broker opens").
+- The broker opens on its first publish, or on the first dead letter of a pushed message, which
+  also creates `<topic>.dlq`.
+- A pushed listener is never held back (`listeners: false`) and never waits for an optional broker
+  that is down: subscribing it calls nothing of its broker.
+- Lazy listeners, declared with `listeners.lazy` or marked `@Lazy()`, load on their first pushed
+  message, as on their first pulled one; a class that does not handle the topic fails that try.
+
+#### Batches and concurrency
+
+- The messages of one `deliver` call run one after another, in their order, as a consumer of the
+  driver keeps the order of a key; the outcomes come back in the same order.
+- Separate `deliver` calls run concurrently.
+- A consumer that is stopped, paused (the hub pauses and resumes a pushed consumer as any reader)
+  or closed gives every message back untried, with `BrokerUnavailableError` (`op: 'stop'`); a stop
+  waits for the messages running and gives back the ones not begun. After `listeners.stop()` (a
+  shutdown) `listeners.deliver` gives every message back the same way, so the platform delivers it
+  again, to the next pod.
+
+#### Refusals
+
+| Code                              | When                                                                                                                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `leyyo.broker.not-found`          | `listeners.deliver` names an unknown broker                                                                                                                                                                                             |
+| `leyyo.broker.no-push-listener`   | no listener of the topic (and group) is mounted on the broker                                                                                                                                                                           |
+| `leyyo.broker.ambiguous-listener` | several pushed listeners read the topic and no `group` says which                                                                                                                                                                       |
+| `leyyo.broker.not-push`           | the listener or consumer is of `mode: 'pull'`: a message pushed to it as well could be handled twice                                                                                                                                    |
+| `leyyo.broker.unknown-topic`      | `Subscription.deliver` gets a topic the consumer does not read                                                                                                                                                                          |
+| `leyyo.broker.invalid-options`    | messages that are not `WireMessage`s, a retry mode or a mode that is not one of the literals, a pushed broadcast (`isBroadcast`: a platform hands a message to one place), or `mode: 'push'` on Leyyo's own topics (the hook transport) |
 
 ## Optional connections
 
@@ -751,6 +872,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | Code                                   | Message                                                                                |
 | -------------------------------------- | -------------------------------------------------------------------------------------- |
 | `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                                |
+| `leyyo.broker.ambiguous-listener`      | ${String(groups.length)} listeners read ${topic}                                       |
 | `leyyo.broker.duplicate-listener`      | The lazy listener ${fqn} is declared twice                                             |
 | `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                              |
 | `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}      |
@@ -769,18 +891,23 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.lazy-topics-mismatch`    | The topics of the lazy listener ${fqn} differ from the @OnEvent methods of its class   |
 | `leyyo.broker.lazy-without-unit`       | The lazy listener ${listener} is the entry of no unit                                  |
 | `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                                  |
+| `leyyo.broker.no-push-listener`        | No listener handles the messages of ${topic}                                           |
 | `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                          |
 | `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                      |
 | `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                       |
 | `leyyo.broker.not-found`               | No broker of this name                                                                 |
+| `leyyo.broker.not-push`                | The consumer takes its messages from the broker itself                                 |
 | `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                      |
 | `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                     |
 | `leyyo.broker.reserved-header`         | The broker writes this header                                                          |
+| `leyyo.broker.unknown-topic`           | The consumer ${group} does not read ${topic}                                           |
 
 ## Literals
 
 | Type            | List                 | Values                                 |
 | --------------- | -------------------- | -------------------------------------- |
 | `ConsumeResult` | `ConsumeResultItems` | `ok`, `retried`, `dead-letter`, `kept` |
+| `DeliveryMode`  | `DeliveryModeItems`  | `pull`, `push`                         |
+| `RetryMode`     | `RetryModeItems`     | `in-process`, `single-try`             |
 
 <!-- lists:end -->
