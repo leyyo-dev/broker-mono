@@ -95,7 +95,7 @@ class PushAuditListener {
 const PUSHED = [PushOrderListener, PushFlakyListener, PushAuditListener];
 
 describe('push delivery', () => {
-  test('[broker-t357] a pushed listener opens nothing at start; its messages run in their context and are acknowledged, bad data goes to the dead letters, and wrong deliveries are refused', async () => {
+  test('[broker-t357] a pushed listener opens nothing at start; its messages run in their context and are acknowledged, bad data and data that breaks the input go to the dead letters, and wrong deliveries are refused', async () => {
     config.load({ sources: [testTool.source()] });
     listeners.useMode('push');
     assert.equal(listeners.mode, 'push');
@@ -111,6 +111,7 @@ describe('push delivery', () => {
       const subscription = listeners.list().find((s) => s.group.endsWith('.push-orders'));
       testMatch.same(subscription?.topics, ['orders.push-created']);
 
+      const before = got.length;
       const outcomes = await listeners.deliver({
         topic: 'orders.push-created',
         messages: [
@@ -118,19 +119,23 @@ describe('push delivery', () => {
           wire('b'),
           // Data that is no JSON is not tried: to the dead letters at once.
           { value: '{not json', headers: {} },
+          // Data that breaks the input runs the check of a pulled message: a dead letter, unrun.
+          wire({ not: 'a string' }, { deliveryCount: 1 }),
         ],
       });
       testMatch.same(outcomes, [
         { isAcked: true, result: 'ok' },
         { isAcked: true, result: 'ok' },
         { isAcked: true, result: 'dead-letter' },
+        { isAcked: true, result: 'dead-letter' },
       ]);
+      assert.equal(got.length, before + 2);
       // In their order, each in the context of its message: its correlation id, else a new one.
       assert.equal(got.at(-2), 'a:c-push-1');
       assert.match(got.at(-1) ?? '', /^b:.+/);
       // The dead letter opened the broker and made its topic.
       assert.equal(main.isConnected, true);
-      assert.equal(main.native.get('orders.push-created.dlq')?.length, 1);
+      assert.equal(main.native.get('orders.push-created.dlq')?.length, 2);
 
       assert.equal(
         await testTool.rejectionCodeOf(

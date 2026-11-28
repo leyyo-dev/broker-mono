@@ -248,6 +248,30 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
 - `broker.$leyyo.isEager()` and `broker.$leyyo.isListening()` tell what the settings decided, once
   the config is loaded.
 
+### Connection scope
+
+`connectionScope` of the options (`BrokerOptions`, a `BrokerConnectionScope`) says how long the
+client lives: `process` (the default) opens it once (at bootstrap when the broker is eager or has a
+listener, else on its first publish) and shares it with every call until shutdown, so `native` is
+one object for the process. `request` is for runtimes that forbid reusing a socket across requests
+(Cloudflare Workers): one client per request, so `native` belongs to the request that reads it and
+is never kept in a field or across requests. `broker.connectionScope` tells the scope, once the
+config is loaded for a broker that reads its config.
+
+- It is given in code only (`.configure({ connectionScope })`): no driver config reads it, since it
+  follows the runtime, not the deployment.
+- Every driver runs `process` only today (`BrokerKafka`, `BrokerRabbitmq`, `BrokerNats`,
+  `BrokerAws`, `BrokerGcp`, `BrokerAzure` and `BrokerMemory`). `request` on one is the developer
+  error `leyyo.broker.unsupported-scope`, never ignored: at `.attach()` for options in code, or at
+  start when a driver turns the values of its config into options that ask for it. A driver that
+  runs per request adds `request` to its `connectionScopes`.
+- The scope does not change when a broker opens: a `process` broker without listeners is still left
+  for its first publish unless it is eager.
+- A current limit: listeners (consumers) have no rule under `request` yet. A listener reads for as
+  long as the process runs, past any request, so how it would run with a client per request is still
+  open. Until that rule exists, `request` is for a broker that only publishes; the base checks only
+  that the driver lists the scope, not whether listeners (consumers) are mounted on the broker.
+
 ## Listeners and producers
 
 The event side of controllers and remotes: classes whose methods handle or publish events.
@@ -901,13 +925,15 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                     |
 | `leyyo.broker.reserved-header`         | The broker writes this header                                                          |
 | `leyyo.broker.unknown-topic`           | The consumer ${group} does not read ${topic}                                           |
+| `leyyo.broker.unsupported-scope`       | ${driver} (${this.name}) does not run with the connection scope ${scope}               |
 
 ## Literals
 
-| Type            | List                 | Values                                 |
-| --------------- | -------------------- | -------------------------------------- |
-| `ConsumeResult` | `ConsumeResultItems` | `ok`, `retried`, `dead-letter`, `kept` |
-| `DeliveryMode`  | `DeliveryModeItems`  | `pull`, `push`                         |
-| `RetryMode`     | `RetryModeItems`     | `in-process`, `single-try`             |
+| Type                    | List                         | Values                                 |
+| ----------------------- | ---------------------------- | -------------------------------------- |
+| `BrokerConnectionScope` | `BrokerConnectionScopeItems` | `process`, `request`                   |
+| `ConsumeResult`         | `ConsumeResultItems`         | `ok`, `retried`, `dead-letter`, `kept` |
+| `DeliveryMode`          | `DeliveryModeItems`          | `pull`, `push`                         |
+| `RetryMode`             | `RetryModeItems`             | `in-process`, `single-try`             |
 
 <!-- lists:end -->
