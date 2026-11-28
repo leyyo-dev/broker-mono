@@ -38,7 +38,8 @@ queue consumer, a push subscription), the listeners run in push mode and take th
 
 | Workspace | Folder                | Package                  | What it is                                                            |
 | --------- | --------------------- | ------------------------ | --------------------------------------------------------------------- |
-| base      | `workspaces/base`     | `@leyyo/broker`          | the broker base, a memory broker and the driver tests                 |
+| base      | `workspaces/base`     | `@leyyo/broker`          | the broker base and a memory broker                                   |
+| testing   | `workspaces/testing`  | `@leyyo/broker-testing`  | the shared driver tests, on Vitest; a dev dependency of tests only    |
 | kafka     | `workspaces/kafka`    | `@leyyo/broker-kafka`    | the Kafka driver, through the official Confluent client; Redpanda too |
 | rabbitmq  | `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | the RabbitMQ driver, through rabbitmq-client                          |
 | nats      | `workspaces/nats`     | `@leyyo/broker-nats`     | the NATS JetStream driver, through the official nats.js client        |

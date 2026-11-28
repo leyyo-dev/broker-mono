@@ -45,6 +45,8 @@ npm install --save-dev vitest @leyyo/broker-testing
 
 ```ts
 import { brokerSuite } from '@leyyo/broker-testing';
+
+brokerSuite(2, async (prefix) => ({ broker, dispose }), 30_000);
 ```
 
 It is a test package: a dev dependency of tests only, never a dependency of production code, so
@@ -53,4 +55,9 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/broker/testing`.
 
 ## Exports
 
-- `brokerSuite`
+- `brokerSuite`: the behaviour every broker driver must have; it closes the broker at the end, after `dispose`.
+
+Types:
+
+- `BrokerSuiteFactory`: opens a broker; `prefix` is unique per call, so suites never share topics.
+- `BrokerSuiteTarget`: a connected broker for the suite, with how to remove its topics afterwards.
