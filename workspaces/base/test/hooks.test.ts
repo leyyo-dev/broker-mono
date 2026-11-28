@@ -7,6 +7,7 @@ import {
   Field,
   hookReplyTool,
   InternalServerError,
+  logger,
   Secret,
   sourceHookTool,
   sourceHooks,
@@ -70,6 +71,7 @@ const KEY = { id: 'k1', secret: 'broker-hook-test-key' };
 afterEach(() => {
   brokers.$testReset();
   sourceHooks.$testReset();
+  logger.$testReset();
 });
 
 describe('broker hooks', () => {
@@ -182,6 +184,27 @@ describe('brokerHookTransport', () => {
       tech: 'postgres',
     });
     assert.equal(broker.native.get('leyyo.scheduler.beat')?.[0]?.key, undefined);
+  });
+
+  test('[broker-t354] an event before the broker opens waits for it; one after it closed is dropped, no hook fails', async () => {
+    const lines = logger.$testCapture();
+    const bus = BrokerMemory.create('bus').configure({}).attach();
+    sourceHooks.hook(brokerHookTransport(bus));
+    // Another source opens first, as a data source may at start: its event waits for the bus.
+    const other = await openMemory('other');
+    await testTool.settle();
+    await bus.connect();
+    await testTool.settle();
+    const opened = (bus.native.get('leyyo.broker.opened') ?? []).map((m) => m.key);
+    testMatch.same(opened, ['broker:other', 'broker:bus']);
+    // The bus closes first, as it may at shutdown: the closes after it have nowhere to go.
+    await bus.close();
+    await other.close();
+    await testTool.settle();
+    testMatch.same(
+      lines.filter((l) => l.level === 'warn' || l.level === 'error').map((l) => l.message),
+      [],
+    );
   });
 
   test('[broker-t146] consume reads leyyo.{channel} in a group of the service until stopped', async () => {

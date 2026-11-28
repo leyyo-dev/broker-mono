@@ -302,6 +302,45 @@ export class OrderProducer {
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
 
+### Producers in an isolated worker
+
+A class marked `@Isolated()` of `@leyyo/core` runs its calls in a worker of their own (the README
+of `@leyyo/core`, "Isolated workers"); the scheduler runs its `@Lazy() @Isolated()` jobs so. A
+worker opens no broker: its publishes go to the main thread, which sends them on its open broker
+of the same name (`isolated.relay` of `@leyyo/core`, relay name `leyyo.broker.publish`).
+
+```ts
+@Isolated()
+@Fqn(FQN)
+export class RentalReport {
+  async build(month: string): Promise<void> {
+    // ... the heavy work
+    await new RentalProducer().reported({ month }); // sent by the main thread's broker `main`
+  }
+}
+```
+
+- What goes to the main thread: the `@Publish` methods of a `@Producer`, and `publish` and
+  `publishMany` of a broker. The main thread publishes on the broker the producer names (`main`
+  without one); `BrokerHost` registers that side at bootstrap and removes it at shutdown. Leyyo's
+  own publishes on `leyyo.` topics (the hook transport) go the same way.
+- It publishes in the context of the worker's call: the message carries the worker's correlation
+  id, trace and propagated fields. The headers, the metrics and the topic policy are the main
+  thread's, as for its own publishes.
+- The data crosses as the JSON the broker would send. The publishes of one worker leave in the
+  order it made them.
+- The worker's publish waits for the main thread and fails with its error, revived as its class
+  (a reserved header is `leyyo.broker.reserved-header`, as on the main thread). Its stack ends
+  with `at <isolated main thread> (relay leyyo.broker.publish)`.
+- An abort of the worker's call rejects a publish still waiting; a publish the main thread
+  already began is not stopped and may still go out.
+- In a worker `BrokerHost` does nothing: no broker opens and no listener subscribes.
+- A broker taken by hand (`brokers.get('events')`) must be attached in the worker too, as the
+  worker has its own pool; its publish then goes to the main thread as well. `ensureTopics` and
+  `replay` are not relayed: call them on the main thread.
+- A relayed publish takes about 30 µs awaited one by one and about 13 µs each when many go at
+  once, against about 4 µs on the main thread (memory broker).
+
 ### Lazy listeners
 
 A class of `@Listener` is imported at start, since its decorators must run for it to be known. A

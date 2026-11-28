@@ -183,6 +183,16 @@ export interface BrokerBaseLeyyo<O> {
   pauseReaders(command: MessagingReaderCommand): Promise<void>;
   /** Resumes the readers the command names that no other pause holds. */
   resumeReaders(command: MessagingReaderCommand): Promise<void>;
+  /**
+   * Whether the broker was closed (`close`) and has not opened again since: what is sent to it now
+   * would reopen it or fail.
+   */
+  isClosed(): boolean;
+  /**
+   * Calls `listener` every time the broker opens, after its `opened` hooks were told; returns what
+   * removes it. A listener that throws is logged and never fails the open.
+   */
+  onOpened(listener: () => void): () => void;
 }
 
 /** The messages a subscription's handlers work on now: the calls they make run inside one. */
@@ -568,6 +578,10 @@ export abstract class BrokerBase<
   private _brokerEpoch = 0;
   private readonly _brokerReaders = new Set<BrokerReader>();
   private _brokerOpenedAt: number | undefined;
+  /** Set by `close`, cleared by the next open (`$leyyo.isClosed`). */
+  private _brokerIsClosed = false;
+  /** Called after every open (`$leyyo.onOpened`). */
+  private readonly _brokerOpenListeners = new Set<() => void>();
   /** The markers of the topics the broker wrote to (`_writerOf`). */
   private readonly _brokerWriters: BrokerTopicCache<() => void>;
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
@@ -630,6 +644,13 @@ export abstract class BrokerBase<
         this._brokerSubscribe(options, true, service, instance),
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
+      isClosed: () => this._brokerIsClosed,
+      onOpened: (listener) => {
+        this._brokerOpenListeners.add(listener);
+        return () => {
+          this._brokerOpenListeners.delete(listener);
+        };
+      },
     };
     return this._leyyo;
   }
@@ -881,6 +902,7 @@ export abstract class BrokerBase<
    */
   async close(): Promise<void> {
     this._brokerEpoch++;
+    this._brokerIsClosed = true;
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
     this._brokerReaders.clear();
@@ -1298,7 +1320,15 @@ export abstract class BrokerBase<
       throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
     }
     this._brokerOpenedAt = Date.now();
+    this._brokerIsClosed = false;
     this._brokerTellOpened();
+    for (const listener of [...this._brokerOpenListeners]) {
+      try {
+        listener();
+      } catch (e) {
+        log.warn('a listener of a broker open failed', e, { broker: this.name });
+      }
+    }
   }
 
   /**

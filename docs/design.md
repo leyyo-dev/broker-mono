@@ -333,3 +333,16 @@ Each driver's README has its options, its mapping and its errors. The choices:
     A record that no longer fits its class is a warning, not a failure, and a message of a topic
     the class dropped goes to the dead letters, so nothing is acknowledged unhandled; a class with
     both a record and `listeners.lazy` stops the start, since a listener has one consumer.
+21. **An isolated worker publishes through the main thread** (2026-11-28, common-1463): in an
+    isolated worker of `@leyyo/core` a publish (`@Publish`, `publish`, `publishMany`) goes to the
+    main thread's broker of the same name through `isolated.relay` (`leyyo.broker.publish`), and
+    `BrokerHost` opens nothing there, so the worker publishes as it would on the main thread. A
+    connection of its own in the worker would cost its start on every run, add a client to the
+    server per worker alive, and make a second copy of the headers, metrics and policies; the relay
+    costs about 30 µs a publish against the tens of milliseconds a worker costs anyway. The data
+    crosses as the JSON the connection would send, not as a structured clone, which would drop the
+    methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
+    worker, in the context of its call. Only the producers are relayed; the calls that read or
+    manage the server (`ensureTopics`, `replay`) stay on the main thread, and a publish the main
+    thread began is not stopped by an abort of the worker's call, since it may already be on the
+    wire.

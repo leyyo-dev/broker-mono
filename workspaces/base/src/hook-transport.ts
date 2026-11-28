@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   BaseError,
+  connections,
   DeveloperError,
   hookReplyTool,
   InternalServerError,
@@ -11,6 +12,7 @@ import {
 import type { BrokerBase, BrokerMessage, Subscription } from './base.ts';
 import { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 import { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
+import { brokerRelay } from './relay.ts';
 
 /** What `brokerHookTransport` takes besides its broker. */
 export interface BrokerHookTransportOptions {
@@ -77,6 +79,9 @@ const purposeOf = (channel: string): string => `hook-${dashed(channel)}`;
 const transportLog = logger.named('leyyo.broker.BrokerHookTransport');
 const replierLog = logger.named('leyyo.broker.BrokerHookReplier');
 
+/** At most this many events wait for the broker to open; the oldest are dropped beyond it. */
+const MAX_HELD = 1_000;
+
 /** How often `_probe` sends a probe again while none came back. */
 const PROBE_EVERY_MS = 250;
 
@@ -84,6 +89,12 @@ const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+
+/** An event sent before its broker could take it. */
+interface HeldEvent {
+  readonly channel: string;
+  readonly data: object;
+}
 
 /** A request waiting for its answer. */
 interface Pending {
@@ -100,6 +111,14 @@ class BrokerHookTransportImpl implements HookTransport {
   private readonly _timeoutMs: number;
   private readonly _pending = new Map<string, Pending>();
   private readonly _replies = new Map<string, Promise<Subscription>>();
+  /** Events sent before the broker could take them, in order (`send`). */
+  private _held: HeldEvent[] = [];
+  /** Removes the open listener that sends the held events; set while some are held. */
+  private _unlisten: (() => void) | undefined;
+  /** The run of `_sendHeld` under way, shared by the sends meanwhile. */
+  private _sending: Promise<void> | undefined;
+  /** Whether dropping held events was warned about, once per transport. */
+  private _isOverflowWarned = false;
 
   constructor(broker: BrokerBase, options: BrokerHookTransportOptions) {
     const timeoutMs = options.timeoutMs ?? 10_000;
@@ -119,11 +138,31 @@ class BrokerHookTransportImpl implements HookTransport {
   }
 
   async send(channel: string, data: object): Promise<void> {
-    const key = this._keyOf(data);
-    await this._broker.$leyyo.publish(topicOf(channel), {
-      ...(key === undefined ? {} : { key }),
-      data,
-    });
+    const broker = this._broker;
+    if (!brokerRelay.isActive) {
+      if (broker.$leyyo.isClosed()) {
+        // The application is stopping (or the broker was closed): the events of the connections
+        // that close after it, or while it closes, have nowhere to go, and sending would reopen
+        // it or fail.
+        transportLog.debug('a hook event after its broker closed is dropped', {
+          channel,
+          broker: broker.name,
+        });
+        // What waited for an open that will not come goes too.
+        this._held = [];
+        this._unlisten?.();
+        this._unlisten = undefined;
+        return;
+      }
+      if (!broker.isConnected && connections.find('broker', broker.name) === undefined) {
+        // Its host has not taken it yet (another data source opened first at start): held until
+        // the broker opens. Once taken, a publish opens a broker left for its first use.
+        this._hold(channel, data);
+        return;
+      }
+    }
+    await this._sendHeld();
+    await this._publish(channel, data);
   }
 
   async request<R>(channel: string, data?: object): Promise<R> {
@@ -181,6 +220,73 @@ class BrokerHookTransportImpl implements HookTransport {
       this._instance,
     );
     return () => subscription.stop();
+  }
+
+  /**
+   * Publishes one event to `leyyo.{channel}`. One that fails because the broker closed meanwhile
+   * (a stop while it was on its way) is dropped like the events sent after the close.
+   */
+  private async _publish(channel: string, data: object): Promise<void> {
+    const key = this._keyOf(data);
+    try {
+      await this._broker.$leyyo.publish(topicOf(channel), {
+        ...(key === undefined ? {} : { key }),
+        data,
+      });
+    } catch (e) {
+      if (!this._broker.$leyyo.isClosed()) {
+        throw e;
+      }
+      transportLog.debug('a hook event after its broker closed is dropped', {
+        channel,
+        broker: this._broker.name,
+      });
+    }
+  }
+
+  /** Keeps an event until the broker opens; at most `MAX_HELD`, the oldest dropped beyond. */
+  private _hold(channel: string, data: object): void {
+    this._held.push({ channel, data });
+    if (this._held.length > MAX_HELD) {
+      this._held.shift();
+      if (!this._isOverflowWarned) {
+        this._isOverflowWarned = true;
+        transportLog.warn('hook events wait for their broker to open; the oldest are dropped', {
+          broker: this._broker.name,
+          max: MAX_HELD,
+        });
+      }
+    }
+    this._unlisten ??= this._broker.$leyyo.onOpened(() => {
+      this._sendHeld().catch((e: unknown) => {
+        transportLog.warn('hook events held until the broker opened could not be sent', e, {
+          broker: this._broker.name,
+        });
+      });
+    });
+  }
+
+  /**
+   * Sends the held events, in their order, once at a time: concurrent callers wait for the same
+   * run. The first that fails stays held with the rest, for the next send or open.
+   */
+  private _sendHeld(): Promise<void> {
+    if (this._held.length === 0) {
+      return this._sending ?? Promise.resolve();
+    }
+    this._sending ??= (async () => {
+      try {
+        for (let next = this._held[0]; next !== undefined; next = this._held[0]) {
+          await this._publish(next.channel, next.data);
+          this._held.shift();
+        }
+        this._unlisten?.();
+        this._unlisten = undefined;
+      } finally {
+        this._sending = undefined;
+      }
+    })();
+    return this._sending;
   }
 
   /**
@@ -369,7 +475,10 @@ class BrokerHookReplierImpl implements BrokerHookReplier {
  * `brokers.hook(brokerHookTransport(brokers.get()))`. Topics are `leyyo.{channel}`, which only
  * Leyyo uses.
  * - `send` publishes the event to `leyyo.{channel}`, keyed `{area}:{name}` when the event has both,
- *   so the events of one source keep their order.
+ *   so the events of one source keep their order. An event sent before the broker's host took it
+ *   (a data source that opened first at start) is held, at most 1000, and published in order once
+ *   the broker opens; one sent after the broker closed (the connections that close after it at
+ *   shutdown) is dropped, logged at debug: neither reopens the broker nor logs a failed hook.
  * - `consume` subscribes to `leyyo.{channel}`: `shared` (the default) in the group
  *   `<service>.hook-<channel>`, so one instance of the service takes each message; `broadcast` in
  *   the group `<service>.hook-<channel>.<instance>` (the pod's `HOSTNAME`, `nam.9.7`), so every
