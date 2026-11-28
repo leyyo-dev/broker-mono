@@ -2,7 +2,7 @@ import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
-import { brokerSuite } from '@leyyo/broker/testing/suite';
+import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 
 // Runs against a real cluster when BROKER_KAFKA_BROKERS is set (locally `ly-kafka-test`,

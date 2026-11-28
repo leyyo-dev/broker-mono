@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing/suite';
+import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerAws } from '@leyyo/broker-aws';
 import { sns, sqs } from '@leyyo/broker-aws/sdk';
 

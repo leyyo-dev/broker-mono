@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing/suite';
+import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerAzure } from '@leyyo/broker-azure';
 import { serviceBus } from '@leyyo/broker-azure/sdk';
 

@@ -34,7 +34,7 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
 
 - One way to publish, subscribe, retry and replay, whatever the company runs.
 - Moving a service from RabbitMQ to Kafka changes one setup line, not every handler.
-- Every driver passes the same shared suite (`brokerSuite` of `@leyyo/broker/testing/suite`), so the
+- Every driver passes the same shared suite (`brokerSuite` of `@leyyo/broker-testing`), so the
   behaviour promised here is tested on each of them.
 - `BrokerAws` and `BrokerAzure` are built and pass the suite on their emulators or not yet at all:
   they have not run against a real account (todo [3], `acc`).

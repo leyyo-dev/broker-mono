@@ -37,7 +37,7 @@ this file gathers the reasons.
   importing the driver loads none. A cloud driver re-exports its SDK from its `/sdk` entry
   (`@leyyo/broker-aws/sdk`), never from its main entry; importing `/sdk` loads it.
 - There is no `broker-contracts` and no `broker-types`.
-- `@leyyo/broker/testing` holds `BrokerMemory`, `@leyyo/broker/testing/suite` the shared
+- `@leyyo/broker/testing` holds `BrokerMemory`, `@leyyo/broker-testing` the shared
   `brokerSuite`, so `/testing` loads without Vitest.
 
 ## 3. Lifecycle

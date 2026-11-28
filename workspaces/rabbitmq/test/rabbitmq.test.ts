@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { systemInfo } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BrokerUnavailableError } from '@leyyo/broker';
-import { brokerSuite } from '@leyyo/broker/testing/suite';
+import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
 import { Connection } from 'rabbitmq-client';
 

@@ -1,6 +1,6 @@
 import { describe } from 'vitest';
 import { testTool } from '@leyyo/core/testing';
-import { brokerSuite } from '@leyyo/broker/testing/suite';
+import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerGcp } from '@leyyo/broker-gcp';
 import { pubsub } from '@leyyo/broker-gcp/sdk';
 

@@ -652,6 +652,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         lease.abort(new BrokerUnavailableError({ broker: this.name, op: 'keep-hidden' }));
       }
     };
+    // A plain timer on purpose (CONTRIBUTING, backgroundWork): the lease lives inside this one message's
+    // handler and must keep beating inside an edge invocation, where `backgroundWork.every` runs only
+    // at the next tick.
     const timer = setInterval(() => {
       if (kept.isKeeping) {
         if (isLate()) {

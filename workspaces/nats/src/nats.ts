@@ -665,6 +665,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     options: WireConsumerOptions,
     lease: AbortController,
   ): NodeJS.Timeout {
+    // A plain timer on purpose (CONTRIBUTING, backgroundWork): the lease lives inside this one message's
+    // handler and must keep beating inside an edge invocation, where `backgroundWork.every` runs only
+    // at the next tick.
     const working = setInterval(
       () => {
         try {
