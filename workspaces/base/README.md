@@ -166,6 +166,13 @@ BrokerKafka.create()
   names every missing or wrong key of all of them, also of a broker that opens later (see "When a
   broker opens"). It is read at bootstrap. A driver that is imported but not configured makes no
   key required.
+- A config reference the driver cannot read is a developer error with core's keys, the same in every
+  area: `leyyo.core.config.no-config` when the setup is built (`.attach()`, or the start for a setup
+  that is not attached) and the driver has no config, so it takes options only, or its config is not
+  a `@Config` class (for a name other than `main`); `leyyo.core.config.wrong-config` when the
+  options are read at start and the reference names another driver's config. Both carry `area`
+  (`broker`) and `name` (the broker) in their params; `wrong-config` adds `expected` and `actual`,
+  the two config classes.
 - `retries`, `retryDelayMs`, `retryMaxDelayMs`, `handlerTimeoutMs`, `handlerGraceMs`,
   `callTimeoutMs`, `maxTopics`, `isBaggageTrusted`, `eager` and `listeners` are options of every
   driver (`BROKER_{DRIVER}_RETRIES`, ..., `BROKER_{DRIVER}_HANDLER_TIMEOUT_MS`,
@@ -267,10 +274,16 @@ config is loaded for a broker that reads its config.
   runs per request adds `request` to its `connectionScopes`.
 - The scope does not change when a broker opens: a `process` broker without listeners is still left
   for its first publish unless it is eager.
-- A current limit: listeners (consumers) have no rule under `request` yet. A listener reads for as
-  long as the process runs, past any request, so how it would run with a client per request is still
-  open. Until that rule exists, `request` is for a broker that only publishes; the base checks only
-  that the driver lists the scope, not whether listeners (consumers) are mounted on the broker.
+- A broker of the `request` scope never opens at start: `eager: true` in its options, or
+  `BROKER_{DRIVER}_EAGER` in its driver's config, is the developer error
+  `leyyo.broker.eager-request`, at `.attach()` for options in code or at start for a config, and
+  `BROKER_EAGER=true` fails the start with it too while such a broker is attached.
+- A listener that takes its messages from the broker (pull, the default) is refused on a broker of
+  the `request` scope: the start fails with the developer error `leyyo.broker.request-inbound`, for
+  a held or a lazy listener too. A listener holds its consumer open for the life of the process,
+  while a client of that scope closes with its request. Pushed listeners
+  (`listeners.useMode('push')`) take nothing from the broker and are allowed, so a broker of the
+  `request` scope publishes, and takes messages only when a platform pushes them.
 
 ## Listeners and producers
 
@@ -893,39 +906,41 @@ The error classes the package defines.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                   | Message                                                                                |
-| -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                                |
-| `leyyo.broker.ambiguous-listener`      | ${String(groups.length)} listeners read ${topic}                                       |
-| `leyyo.broker.duplicate-listener`      | The lazy listener ${fqn} is declared twice                                             |
-| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                              |
-| `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}      |
-| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                   |
-| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                          |
-| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                         |
-| `leyyo.broker.invalid-listener`        | Invalid FQN of a lazy listener: ${listener}                                            |
-| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                            |
-| `leyyo.broker.invalid-options`         | ${option} is an integer from ${String(least)} to ${String(most)}                       |
-| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                                |
-| `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq      |
-| `leyyo.broker.lazy-after-start`        | The lazy listener ${fqn} is declared after the listeners were prepared                 |
-| `leyyo.broker.lazy-declared-twice`     | The lazy listener ${fqn} declares ${Object.keys(declared).join(', ')} on its class too |
-| `leyyo.broker.lazy-load-failed`        | The lazy listener ${listener} could not be loaded                                      |
-| `leyyo.broker.lazy-not-a-listener`     | The lazy listener ${fqn} is not a class of @Listener                                   |
-| `leyyo.broker.lazy-topics-mismatch`    | The topics of the lazy listener ${fqn} differ from the @OnEvent methods of its class   |
-| `leyyo.broker.lazy-without-unit`       | The lazy listener ${listener} is the entry of no unit                                  |
-| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                                  |
-| `leyyo.broker.no-push-listener`        | No listener handles the messages of ${topic}                                           |
-| `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                          |
-| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                      |
-| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                       |
-| `leyyo.broker.not-found`               | No broker of this name                                                                 |
-| `leyyo.broker.not-push`                | The consumer takes its messages from the broker itself                                 |
-| `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                      |
-| `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                     |
-| `leyyo.broker.reserved-header`         | The broker writes this header                                                          |
-| `leyyo.broker.unknown-topic`           | The consumer ${group} does not read ${topic}                                           |
-| `leyyo.broker.unsupported-scope`       | ${driver} (${this.name}) does not run with the connection scope ${scope}               |
+| Code                                   | Message                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `leyyo.core.setup.attached`            | This broker setup is already attached; create a new one                                  |
+| `leyyo.broker.ambiguous-listener`      | ${String(groups.length)} listeners read ${topic}                                         |
+| `leyyo.broker.duplicate-listener`      | The lazy listener ${fqn} is declared twice                                               |
+| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                                |
+| `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}        |
+| `leyyo.broker.eager-request`           | ${driver} (${this.name}) opens a client per request, so it cannot open at start          |
+| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                     |
+| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                            |
+| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                           |
+| `leyyo.broker.invalid-listener`        | Invalid FQN of a lazy listener: ${listener}                                              |
+| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                              |
+| `leyyo.broker.invalid-options`         | ${option} is an integer from ${String(least)} to ${String(most)}                         |
+| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                                  |
+| `leyyo.broker.invalid-topic`           | A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq        |
+| `leyyo.broker.lazy-after-start`        | The lazy listener ${fqn} is declared after the listeners were prepared                   |
+| `leyyo.broker.lazy-declared-twice`     | The lazy listener ${fqn} declares ${Object.keys(declared).join(', ')} on its class too   |
+| `leyyo.broker.lazy-load-failed`        | The lazy listener ${listener} could not be loaded                                        |
+| `leyyo.broker.lazy-not-a-listener`     | The lazy listener ${fqn} is not a class of @Listener                                     |
+| `leyyo.broker.lazy-topics-mismatch`    | The topics of the lazy listener ${fqn} differ from the @OnEvent methods of its class     |
+| `leyyo.broker.lazy-without-unit`       | The lazy listener ${listener} is the entry of no unit                                    |
+| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                                    |
+| `leyyo.broker.no-push-listener`        | No listener handles the messages of ${topic}                                             |
+| `leyyo.broker.no-publish`              | @Producer ${cls.name} has no @Publish methods                                            |
+| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic                                                        |
+| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                         |
+| `leyyo.broker.not-found`               | No broker of this name                                                                   |
+| `leyyo.broker.not-push`                | The consumer takes its messages from the broker itself                                   |
+| `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                        |
+| `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                       |
+| `leyyo.broker.request-inbound`         | The listener ${entry.name} consumes on ${entry.broker}, which opens a client per request |
+| `leyyo.broker.reserved-header`         | The broker writes this header                                                            |
+| `leyyo.broker.unknown-topic`           | The consumer ${group} does not read ${topic}                                             |
+| `leyyo.broker.unsupported-scope`       | ${driver} (${this.name}) does not run with the connection scope ${scope}                 |
 
 ## Literals
 
