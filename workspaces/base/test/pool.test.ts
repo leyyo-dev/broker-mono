@@ -38,7 +38,7 @@ describe('configure', () => {
   test('[broker-t172] the memory broker has no config to read', () => {
     assert.equal(
       testTool.codeOf(() => BrokerMemory.create('ref').configure('leyyo.x.Config').attach()),
-      'leyyo.broker.no-config',
+      'leyyo.core.config.no-config',
     );
   });
 

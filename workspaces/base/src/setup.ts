@@ -31,7 +31,7 @@ export interface BrokerSetupLeyyo<D extends BrokerBase> {
   /**
    * Creates the broker without adding it to the pool, for a package that owns it: no
    * `attachGuard`, no name in `brokers`; the package opens and closes it.
-   * @throws {DeveloperError} `leyyo.broker.missing-options`, `leyyo.broker.no-config`,
+   * @throws {DeveloperError} `leyyo.broker.missing-options`, `leyyo.core.config.no-config`,
    * `leyyo.core.setup.attached`.
    */
   build(): D;
@@ -138,7 +138,7 @@ export class BrokerSetup<D extends BrokerBase, O extends object, C extends objec
    * Creates the broker and adds it to the pool; it opens at bootstrap.
    * @throws {DeveloperError} `leyyo.core.pool.attach-in-construction`,
    * `leyyo.core.pool.attach-from-package` (`attachGuard`), `leyyo.broker.missing-options` without
-   * `.configure(...)`, `leyyo.broker.no-config`, `leyyo.core.setup.attached`,
+   * `.configure(...)`, `leyyo.core.config.no-config`, `leyyo.core.setup.attached`,
    * `leyyo.broker.duplicate-name` and the checks of the broker.
    */
   attach(): D {

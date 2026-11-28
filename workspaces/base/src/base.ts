@@ -160,6 +160,8 @@ export interface BrokerBaseLeyyo<O> {
   /**
    * Whether the broker opens at start also without listeners: `BROKER_EAGER`, else its own
    * `eager`. Reads its options (after the config load).
+   * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a connection
+   * of the request scope.
    */
   isEager(): boolean;
   /**
@@ -747,10 +749,7 @@ export abstract class BrokerBase<
   get $leyyo(): BrokerBaseLeyyo<O> {
     this._leyyo ??= {
       options: () => this.resolved(),
-      isEager: () =>
-        this._areaSettings()?.eager ??
-        (this.resolved().eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) ===
-          true,
+      isEager: () => this._isEager(),
       isListening: () => this._areaSettings()?.listeners ?? this.resolved().listeners !== false,
       library: this._libraryGiven,
       setHooks: (own) => {
@@ -775,7 +774,7 @@ export abstract class BrokerBase<
   /**
    * The options, resolved once: those given in code, or the values of the config, read after the
    * config is loaded. Drivers read them when they connect.
-   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.broker.wrong-config`,
+   * @throws {ConfigLoadError}, {DeveloperError} `leyyo.core.config.wrong-config`,
    * `leyyo.broker.invalid-options`, `leyyo.broker.unsupported-scope`.
    */
   protected resolved(): O {
@@ -801,12 +800,16 @@ export abstract class BrokerBase<
   }
 
   /**
-   * Refuses a `connectionScope` the driver does not run.
-   * @throws {DeveloperError} `leyyo.broker.unsupported-scope`.
+   * Refuses a `connectionScope` the driver does not run, and `eager: true` (option or driver key)
+   * with `request`.
+   * @throws {DeveloperError} `leyyo.broker.unsupported-scope`, `leyyo.broker.eager-request`.
    */
   private _checkScope(options: O): void {
     const scope = this._scopeOf(options);
     if (this.connectionScopes.includes(scope)) {
+      if (scope === 'request' && options.eager === true) {
+        this._refuseEagerRequest('eager');
+      }
       return;
     }
     const driver = this.constructor.name;
@@ -820,6 +823,28 @@ export abstract class BrokerBase<
         scopes: [...this.connectionScopes],
         hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
         fix: `Leave connectionScope out of the options of ${driver} (process), or use a driver that runs per request.`,
+      },
+    );
+  }
+
+  /**
+   * Refuses opening a request-scoped connection at start: it has no request to belong to.
+   * @throws {DeveloperError} `leyyo.broker.eager-request`.
+   */
+  private _refuseEagerRequest(source: 'eager' | 'BROKER_EAGER'): never {
+    const driver = this.constructor.name;
+    throw new DeveloperError(
+      'leyyo.broker.eager-request',
+      `${driver} (${this.name}) opens a client per request, so it cannot open at start`,
+      {
+        broker: this.name,
+        driver,
+        source,
+        hint: 'A connection of the request scope opens a client for each request and closes it with the request; at start there is no request, so eager has nothing to open.',
+        fix:
+          source === 'eager'
+            ? `Leave eager out of the options and the config of ${driver} (${this.name}), or leave connectionScope out (process).`
+            : `Leave BROKER_EAGER out where ${this.name} runs per request, or leave connectionScope out of its options (process).`,
       },
     );
   }
@@ -1458,6 +1483,24 @@ export abstract class BrokerBase<
    * warning; the driver forgot its client already, so a later `connect` opens a new one. A broker
    * whose options were never read (never opened) closes without a limit.
    */
+  /**
+   * Whether the broker opens at start: `BROKER_EAGER`, else its own `eager`, else the driver's
+   * default.
+   * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a connection
+   * of the request scope.
+   */
+  private _isEager(): boolean {
+    const area = this._areaSettings()?.eager;
+    const options = this.resolved();
+    if (area === true && this._scopeOf(options) === 'request') {
+      this._refuseEagerRequest('BROKER_EAGER');
+    }
+    return (
+      area ??
+      (options.eager ?? (this.constructor as { defaultEager?: boolean }).defaultEager) === true
+    );
+  }
+
   /** `BROKER_EAGER` and `BROKER_LISTENERS`, once the config is loaded. */
   private _areaSettings(): BrokerConfig | undefined {
     return config.isLoaded ? config.get(BrokerConfig) : undefined;

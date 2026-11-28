@@ -229,8 +229,9 @@ export interface ListenerPool {
    * checks of `compileHandler`; for a lazy listener `leyyo.broker.lazy-without-unit` when no unit
    * lists its FQN, and `leyyo.broker.lazy-declared-twice` for its class imported before the start
    * with options on `@Listener`; `leyyo.broker.duplicate-listener` for a class of `@Lazy()` with a
-   * record that `listeners.lazy` declares too, and `leyyo.broker.no-topics` for a record without a
-   * topic.
+   * record that `listeners.lazy` declares too, `leyyo.broker.no-topics` for a record without a
+   * topic, and `leyyo.broker.request-inbound` for a pulled listener on a broker of the request
+   * scope.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('listener')`, registered by
    * `src/leyyo.lazy.gen.ts`) subscribes from the record, importing nothing, and loads on its first
@@ -460,6 +461,7 @@ class ListenerPoolImpl implements ListenerPool {
         prepared.push(entry);
         continue;
       }
+      this._checkScope(entry);
       if (brokers.get(entry.broker).$leyyo.isListening()) {
         connection?.use(entry.name, 'inbound');
         prepared.push(entry);
@@ -620,6 +622,27 @@ class ListenerPoolImpl implements ListenerPool {
       subscription,
       mode: entry.options.mode ?? 'pull',
     });
+  }
+
+  /**
+   * Refuses a listener that takes its messages on a broker of the request scope: a consumer lives
+   * as long as the process, a client of that scope only as long as one request.
+   * @throws {DeveloperError} `leyyo.broker.request-inbound`.
+   */
+  private _checkScope(entry: WaitingListener): void {
+    if (brokers.get(entry.broker).connectionScope !== 'request') {
+      return;
+    }
+    throw new DeveloperError(
+      'leyyo.broker.request-inbound',
+      `The listener ${entry.name} consumes on ${entry.broker}, which opens a client per request`,
+      {
+        broker: entry.broker,
+        listener: entry.name,
+        hint: 'A listener holds its consumer open for the life of the process; a connection of the request scope closes its client with each request, so the consumer would die with it.',
+        fix: `Mount the listener on a broker of the process scope (leave connectionScope out of ${entry.broker}), or deliver its messages with mode: 'push'.`,
+      },
+    );
   }
 
   /** @throws {DeveloperError} `leyyo.broker.invalid-options` for a mode that is not pull or push. */

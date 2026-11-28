@@ -1,13 +1,15 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { Config, config, connections, Field, testResets } from '@leyyo/core';
+import { Config, config, connections, Field, Input, Output, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BrokerConnectionScopeItems,
   BrokerHost,
   BrokerSetup,
   brokers,
+  Listener,
   listeners,
+  OnEvent,
   type BrokerConnectionScope,
   type BrokerSettings,
 } from '@leyyo/broker';
@@ -55,6 +57,23 @@ class ScopedMemory extends BrokerMemory {
 
   protected override toOptions(values: ScopedMemoryConfig): BrokerMemoryOptions {
     return { eager: values.eager, connectionScope: 'request' };
+  }
+}
+
+/** A memory broker with a config whose driver runs per request, as an edge driver would. */
+class ScopedEdgeMemory extends ScopedMemory {
+  static scopedEdge(
+    name?: string,
+  ): BrokerSetup<ScopedEdgeMemory, BrokerMemoryOptions, ScopedMemoryConfig> {
+    return new BrokerSetup<ScopedEdgeMemory, BrokerMemoryOptions, ScopedMemoryConfig>(
+      name,
+      (settings, n) => new ScopedEdgeMemory(n, settings),
+      ScopedMemoryConfig,
+    );
+  }
+
+  protected override get connectionScopes(): readonly BrokerConnectionScope[] {
+    return ['process', 'request'];
   }
 }
 
@@ -106,7 +125,7 @@ describe('connection scope', () => {
     );
   });
 
-  test('[broker-t362] a driver that runs per request takes the request scope; every scope has a text', async () => {
+  test('[broker-t362] a driver that runs per request takes the request scope, never eager nor under a listener; every scope has a text', async () => {
     config.load({ sources: [testTool.source()] });
     const edge = EdgeMemory.edge('edge')
       .configure({ connectionScope: 'request', eager: false })
@@ -123,5 +142,48 @@ describe('connection scope', () => {
       'leyyo.broker.BrokerConnectionScope'
     ];
     testMatch.same(Object.keys(texts ?? {}).sort(), [...BrokerConnectionScopeItems].sort());
+
+    // Eager with request: refused at attach, and at start from the driver's key or BROKER_EAGER.
+    await reset();
+    assert.equal(
+      testTool.codeOf(() =>
+        EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: true }).attach(),
+      ),
+      'leyyo.broker.eager-request',
+    );
+    await reset();
+    ScopedEdgeMemory.scopedEdge().configure(ScopedMemoryConfig).attach();
+    config.load({ sources: [testTool.source({ BROKER_SCOPED_MEMORY_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new BrokerHost().connect()),
+      'leyyo.broker.eager-request',
+    );
+    await reset();
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request' }).attach();
+    config.load({ sources: [testTool.source({ BROKER_EAGER: 'true' })] });
+    assert.equal(
+      await testTool.rejectionCodeOf(new BrokerHost().connect()),
+      'leyyo.broker.eager-request',
+    );
+
+    // A listener on a broker of the request scope: refused at start. Last: the class stays
+    // registered.
+    await reset();
+    config.load({ sources: [testTool.source()] });
+    EdgeMemory.edge('edge').configure({ connectionScope: 'request', eager: false }).attach();
+    @Listener({ broker: 'edge', purpose: 'audit' })
+    class EdgeListener {
+      @OnEvent('audits.entry-written')
+      @Input('number')
+      @Output('undefined')
+      written(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+    assert.equal(
+      await testTool.rejectionCodeOf(new BrokerHost().connect()),
+      'leyyo.broker.request-inbound',
+    );
+    assert.equal(EdgeListener.name, 'EdgeListener');
   });
 });

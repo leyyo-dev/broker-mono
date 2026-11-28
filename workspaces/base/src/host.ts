@@ -46,7 +46,9 @@ export class BrokerHost {
    * takes messages. It also registers the main thread's side of the relay that publishes for
    * isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does nothing:
    * the worker opens no broker, mounts no listener, and its publishes go to the main thread.
-   * @throws {DeveloperError} the checks of `listeners.prepare` and `listeners.mount`.
+   * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a broker of
+   * the request scope, and the checks of `listeners.prepare` (`leyyo.broker.request-inbound`) and
+   * `listeners.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
