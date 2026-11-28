@@ -46,6 +46,7 @@ import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
 import { brokerMetrics } from './metrics.ts';
+import { brokerRelay } from './relay.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
 
 /** The error classes a driver maps an error of its library to (`BrokerBase.errorClassOf`). */
@@ -1332,6 +1333,11 @@ export abstract class BrokerBase<
     inputs: readonly PublishInput<D>[],
     isLeyyo: boolean,
   ): Promise<void> {
+    if (brokerRelay.isActive) {
+      // An isolated worker publishes through the main thread's open connection (common-1463).
+      await brokerRelay.publish(this.name, target, inputs, isLeyyo);
+      return;
+    }
     const topic = messagingPolicyTool.nameOf(target);
     this._checkTopic(topic, false, isLeyyo);
     if (!isLeyyo) {

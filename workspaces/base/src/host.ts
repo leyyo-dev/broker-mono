@@ -15,6 +15,7 @@ import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
 import { brokers } from './pool.ts';
 import { producers } from './producer.ts';
+import { brokerRelay } from './relay.ts';
 
 // The pool with the methods the package uses itself.
 
@@ -30,6 +31,9 @@ import { producers } from './producer.ts';
  */
 @Injectable()
 export class BrokerHost {
+  /** Removes the main thread's side of the relay of isolated workers. */
+  private _unserve: (() => void) | undefined;
+
   /**
    * Reads the config of every attached broker (a wrong config stops the start, opened or not),
    * prepares the listeners, opens the brokers a listener uses and the eager ones
@@ -39,11 +43,20 @@ export class BrokerHost {
    * that fails stops the start; an optional one (`.optional()`) is tried again in the background,
    * and its listeners subscribe once it is back. In a task of `leyyo run` the listeners are not
    * mounted (`tasks.isTask`): the producers are declared and the task may publish, but nothing
-   * takes messages.
+   * takes messages. It also registers the main thread's side of the relay that publishes for
+   * isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does nothing:
+   * the worker opens no broker, mounts no listener, and its publishes go to the main thread.
    * @throws {DeveloperError} the checks of `listeners.prepare` and `listeners.mount`.
    */
   @OnBootstrap()
   async connect(): Promise<void> {
+    if (brokerRelay.isActive) {
+      // An isolated worker opens no broker and mounts no listener: its publishes go to the main
+      // thread's connections (common-1463).
+      return;
+    }
+    this._unserve?.();
+    this._unserve = brokerRelay.serve((name) => brokers.get(name));
     brokers.$leyyo.verify();
     const list = brokers.list();
     // Read and checked at start, also for a broker that opens later.
@@ -67,6 +80,8 @@ export class BrokerHost {
   /** Stops the listeners, then closes every broker; one that fails to close keeps no other open. */
   @OnShutdown()
   async close(): Promise<void> {
+    this._unserve?.();
+    this._unserve = undefined;
     connections.stop('broker');
     await listeners.stop();
     // One failed close never stops the others, and it is logged, never swallowed.

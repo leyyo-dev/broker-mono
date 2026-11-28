@@ -15,7 +15,9 @@ import {
   type UniversalDecorator,
   typeRecords,
 } from '@leyyo/core';
+import type { PublishInput } from './base.ts';
 import { brokers } from './pool.ts';
+import { brokerRelay } from './relay.ts';
 
 /** Options of `@Producer`. */
 export interface ProducerOptions {
@@ -203,12 +205,18 @@ function install(cls: AnyClass, options: ProducerOptions): void {
     };
     Object.defineProperty(proto, member, {
       value: async (data: unknown, produce: ProduceOptions = {}): Promise<void> => {
-        await brokers.get(options.broker).publish(spec.topic, {
+        const input: PublishInput = {
           data: checked(data),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
           ...(produce.key === undefined ? {} : { key: produce.key }),
           ...(produce.headers === undefined ? {} : { headers: produce.headers }),
-        });
+        };
+        // An isolated worker has no broker of its own: the main thread publishes (common-1463).
+        if (brokerRelay.isActive) {
+          await brokerRelay.publish(options.broker, spec.topic, [input], false);
+          return;
+        }
+        await brokers.get(options.broker).publish(spec.topic, input);
       },
       writable: true,
       configurable: true,
