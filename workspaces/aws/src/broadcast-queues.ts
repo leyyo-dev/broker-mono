@@ -1,4 +1,4 @@
-import { logger } from '@leyyo/core';
+import { backgroundWork, logger, type StopWork } from '@leyyo/core';
 import type { AwsSnsClient } from './aws.ts';
 import { awsSdk } from './aws-sdk.ts';
 
@@ -58,8 +58,10 @@ export class BroadcastQueues {
   /** Where the next run goes on listing, per prefix, when the last one hit `reapMax`. */
   private readonly _cursors = new Map<string, string>();
   private _abort: AbortController | undefined;
-  private _heartbeat: ReturnType<typeof setInterval> | undefined;
-  private _reaper: ReturnType<typeof setTimeout> | undefined;
+  /** Stops the loop that renews the tags; on the timers of `backgroundWork`. */
+  private _stopHeartbeat: StopWork | undefined;
+  /** Cancels the next planned run of the reaper. */
+  private _cancelReap: StopWork | undefined;
 
   constructor(
     broker: string,
@@ -101,10 +103,10 @@ export class BroadcastQueues {
   close(): void {
     this._abort?.abort();
     this._abort = undefined;
-    clearInterval(this._heartbeat);
-    clearTimeout(this._reaper);
-    this._heartbeat = undefined;
-    this._reaper = undefined;
+    this._stopHeartbeat?.();
+    this._cancelReap?.();
+    this._stopHeartbeat = undefined;
+    this._cancelReap = undefined;
     this._own.clear();
     this._services.clear();
     this._instances.clear();
@@ -118,12 +120,13 @@ export class BroadcastQueues {
     const abort = new AbortController();
     this._abort = abort;
     const { heartbeatMs, reapIntervalMs } = this._settings();
-    this._heartbeat = setInterval(() => {
-      for (const [url, queue] of this._own) {
-        void this._tag(url, queue);
-      }
-    }, heartbeatMs);
-    this._heartbeat.unref();
+    // Not deferred: a liveness mark left unfinished at the stop matters to nobody (`close` forgets
+    // the queues, so its failure is not even logged); the stop must not wait for it.
+    this._stopHeartbeat = backgroundWork.every(
+      'leyyo.broker.aws.BroadcastQueues.heartbeat',
+      heartbeatMs,
+      () => Promise.all([...this._own].map(([url, queue]) => this._tag(url, queue))),
+    );
     if (reapIntervalMs > 0) {
       // Pods that start together (a rollout) spread their first runs.
       this._schedule(Math.random() * Math.min(FIRST_REAP_MS, reapIntervalMs), abort.signal);
@@ -131,15 +134,19 @@ export class BroadcastQueues {
   }
 
   private _schedule(delayMs: number, signal: AbortSignal): void {
-    this._reaper = setTimeout(() => {
-      void this._reap(signal).finally(() => {
-        const { reapIntervalMs } = this._settings();
-        if (!signal.aborted && reapIntervalMs > 0) {
-          this._schedule(reapIntervalMs * (0.75 + Math.random() / 2), signal);
-        }
-      });
-    }, delayMs);
-    this._reaper.unref();
+    // A planned run of `backgroundWork`, not deferred: `close` aborts a run on its way, so the stop
+    // has nothing to wait for.
+    this._cancelReap = backgroundWork.retryLater(
+      'leyyo.broker.aws.BroadcastQueues.reap',
+      delayMs,
+      () =>
+        this._reap(signal).finally(() => {
+          const { reapIntervalMs } = this._settings();
+          if (!signal.aborted && reapIntervalMs > 0) {
+            this._schedule(reapIntervalMs * (0.75 + Math.random() / 2), signal);
+          }
+        }),
+    );
   }
 
   /** Writes the tags of a queue of this instance, `leyyo:seen` with the current time. */

@@ -1,11 +1,13 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  backgroundWork,
   config,
   connections,
   DeveloperError,
   envSource,
+  isolateBackgroundWorkHost,
   logger,
   registry,
   Sealed,
@@ -693,6 +695,35 @@ describe('broadcast queues of gone instances', () => {
     );
     await consumer.stop();
     await broker.close();
+  });
+
+  test('[broker-t369] on an isolate the heartbeat and the reaper wait for the due work of backgroundWork, and stop with the broker', async () => {
+    vi.useFakeTimers();
+    backgroundWork.use(isolateBackgroundWorkHost);
+    onTestFinished(() => {
+      backgroundWork.$testReset();
+    });
+    const aws = fakeAccount();
+    aws.add('billing_cache-clear_pod-b.fifo', broadcastTags('pod-b', 2 * HOUR), [
+      'orders.order-created',
+    ]);
+    const broker = BrokerAws.create('isolate').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    const tags = () => aws.calls.filter((c) => c.name === 'TagQueueCommand').length;
+    const adopted = tags();
+    // No timer of its own: an hour passes without a tag or a run of the reaper.
+    await vi.advanceTimersByTimeAsync(HOUR);
+    assert.equal(tags(), adopted);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo')), true);
+    await backgroundWork.runDue(new Date(Date.now() + HOUR));
+    assert.equal(tags(), adopted + 1);
+    assert.equal(aws.queues.has(aws.urlOf('billing_cache-clear_pod-b.fifo')), false);
+    await consumer.stop();
+    await broker.close();
+    const closed = tags();
+    await backgroundWork.runDue(new Date(Date.now() + 10 * HOUR));
+    assert.equal(tags(), closed);
   });
 
   test('[broker-t48] missing permissions are logged and never break the consumer', async () => {
