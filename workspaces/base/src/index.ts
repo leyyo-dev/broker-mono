@@ -13,6 +13,8 @@ export {
   type BrokerMessage,
   type BrokerOptions,
   type BrokerSettings,
+  type DeliverOptions,
+  type DeliveryOutcome,
   type PublishInput,
   type ReplayOptions,
   type ReplayResult,
@@ -50,6 +52,8 @@ export { BrokerHost } from './host.ts';
 export { brokerMetrics, type BrokerMetrics } from './metrics.ts';
 export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
 export { ConsumerStatusItems, type ConsumerStatus } from './consumer-status.ts';
+export { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
+export { RetryModeItems, type RetryMode } from './retry-mode.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';
 export {
@@ -57,6 +61,7 @@ export {
   Listener,
   listeners,
   OnEvent,
+  type ListenerDeliverOptions,
   type ListenerMountOptions,
   type LazyListenerOptions,
   type ListenerOptions,

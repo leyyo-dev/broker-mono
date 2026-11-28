@@ -343,12 +343,14 @@ brokers.hook(brokerHookTransport(brokers.get('bus')), { digestKey: { id: 'k1', s
 - The `leyyo.` topics are refused by the public `publish` and `subscribe`, so application code
   cannot write into them by mistake.
 - Secret config fields go out only as an HMAC digest.
+- The events of the connections that open before the hook broker wait for it and leave in order;
+  the ones after it closed are dropped quietly, so a start and a stop log no failed hook.
 
 **Why it is shaped this way.** Request/reply is offered only on the hook transport, not on
 `publish`: application events are fire-and-forget by design. Nest's `@MessagePattern` is ahead
 here for teams that want request/reply between services over a broker.
 
-**broker-u24** broker-t141, broker-t145, broker-t146, broker-t147, broker-t153
+**broker-u24** broker-t141, broker-t145, broker-t146, broker-t147, broker-t153, broker-t354
 
 **broker-e278** broker-t142, broker-t148, broker-t151, broker-t152, broker-t156, broker-t160, broker-t104
 

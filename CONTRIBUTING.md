@@ -81,6 +81,10 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   `request` is answered with a `HookReply` of core, opened with `hookReplyTool.unwrap`; anything
   else fails with `HookReplyInvalidError`. `brokerHookReplier` is the answering side
   (`hookReplyTool.ok` / `fail`), used by the reference server of leyyo/playbook-mono.
+- `send` of the hook transport reads `$leyyo.isClosed()` (set by `close`, cleared by the next
+  open) and `$leyyo.onOpened(listener)` (called after every open, after the `opened` hooks; a
+  listener that throws is logged and never fails the open): events before the broker's host took
+  it are held (at most 1000) until the next open, events after `close` are dropped at `debug`.
 - A handler may stop its own subscription or close its own broker (`[n.7]` of `brokerSuite`): the
   base knows from an `AsyncLocalStorage` which subscription's handler calls, begins that
   consumer's stop without waiting for it (a driver's stop waits for its running handlers) and logs

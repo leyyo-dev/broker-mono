@@ -577,6 +577,21 @@ brokers.hook(brokerHookTransport(brokers.get('bus')), { digestKey: { id: 'k1', s
   refuse them.
   - `send` publishes the event to `leyyo.{channel}`, keyed `{area}:{name}` when it has both, so
     the events of one source keep their order.
+  - An event sent before the broker's host has taken the broker (another data source opened
+    first at start, so its `opened` event comes before the broker exists in `connections`) is
+    held and published in order once the broker opens, before any newer event. At most 1000 are
+    held; beyond that the oldest is dropped, with one warning per transport:
+    `hook events wait for their broker to open; the oldest are dropped`. A held event that fails
+    to publish stays held, with the ones after it, for the next send or open.
+  - An event sent after the broker closed (the connections that close after it at shutdown), or
+    one whose publish fails because the broker closed meanwhile, is dropped and logged at
+    `debug` (`a hook event after its broker closed is dropped`); what was still held is dropped
+    with it. Neither case reopens the broker.
+  - So a start and a stop log no failed hook through the transport: no `a hook failed` with
+    `leyyo.broker.not-open`, and no `connection down`, whatever order the connections open and
+    close in.
+  - In an isolated worker nothing is held or dropped: the publish goes to the main thread (see
+    "Producers in an isolated worker").
   - `consume(channel, handler, { mode })` subscribes to `leyyo.{channel}`. `shared` (the default)
     reads in the group `<service>.hook-<channel>`, so one instance takes each message (a trigger, a
     clear); `broadcast` reads in `<service>.hook-<channel>.<instance>`, so every instance takes

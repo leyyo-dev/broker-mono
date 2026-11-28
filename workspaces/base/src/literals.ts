@@ -3,6 +3,10 @@
 import { defineLiteral } from '@leyyo/core';
 import { ConsumeResultItems } from './consume-result.ts';
 import { ConsumerStatusItems } from './consumer-status.ts';
+import { DeliveryModeItems } from './delivery-mode.ts';
+import { RetryModeItems } from './retry-mode.ts';
 
 defineLiteral(ConsumeResultItems, 'leyyo.broker.ConsumeResult');
 defineLiteral(ConsumerStatusItems, 'leyyo.broker.ConsumerStatus');
+defineLiteral(DeliveryModeItems, 'leyyo.broker.DeliveryMode');
+defineLiteral(RetryModeItems, 'leyyo.broker.RetryMode');

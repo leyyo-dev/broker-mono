@@ -11,6 +11,14 @@
     "paused": "Paused",
     "down": "Down"
   },
+  "leyyo.broker.DeliveryMode": {
+    "pull": "Taken from the broker",
+    "push": "Pushed by the platform"
+  },
+  "leyyo.broker.RetryMode": {
+    "in-process": "Tried again in the process",
+    "single-try": "Tried again by the platform"
+  },
   "leyyo.broker.error": {
     "BrokerUnavailableError": "Broker {{broker}} is unavailable ({{op}})",
     "BrokerQuotaError": "Broker {{broker}} refused the call: a limit was reached ({{op}})",

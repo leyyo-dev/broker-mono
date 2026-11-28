@@ -208,6 +208,14 @@ this file gathers the reasons.
   subscription's assignment and sends probes to the reply topic until one comes back, since a new
   Kafka group fixes its offset only some time after it joined; it reads only answers that come
   after it started, so a new pod never reads the answers of the past.
+- `brokerHookTransport.send` holds the events sent before the broker's host took the broker (at
+  most 1000, the oldest dropped with one warning) and publishes them in order on the broker's next
+  open (`$leyyo.onOpened`); an event after `close` (`$leyyo.isClosed()`) is dropped at `debug`.
+  At start the data sources open in any order, and the hook transport's broker is often not the
+  first, so its `opened` events had nowhere to go; at shutdown it may close before the others.
+  Publishing anyway failed with `leyyo.broker.not-open` (a warned failed hook) or reopened a
+  closed broker and logged `connection down`. Holding is bounded so a broker that never opens
+  costs a fixed amount of memory.
 - `brokerHookReplier` never retries a reply that cannot be published: a retry would run the
   handler again, and the requester times out anyway. A reply never goes to the request's
   `reply-to`, so a request cannot redirect it.

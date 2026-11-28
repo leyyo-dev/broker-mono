@@ -27,7 +27,15 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type { BrokerMessage, SubscribeOptions, Subscription } from './base.ts';
+import type {
+  BrokerMessage,
+  DeliverOptions,
+  DeliveryOutcome,
+  SubscribeOptions,
+  Subscription,
+  WireMessage,
+} from './base.ts';
+import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokers } from './pool.ts';
 
@@ -39,6 +47,13 @@ interface WaitingListener {
   readonly name: string;
   readonly broker: string;
   readonly options: SubscribeOptions;
+}
+
+/** A subscription of a listener, findable by its broker and topics for `deliver`. */
+interface MountedListener {
+  readonly broker: string;
+  readonly subscription: Subscription;
+  readonly mode: DeliveryMode;
 }
 
 /** The methods of a listener class, compiled: the plan of each topic it handles. */
@@ -178,6 +193,27 @@ export interface ListenerMountOptions extends CompileOptions {
    * default), so an application with its own `classes` mounts only its own listeners.
    */
   readonly listeners?: readonly AnyClass[];
+  /**
+   * How the messages reach the listeners: `pull` subscribes a consumer of the driver per class,
+   * `push` none, and the platform's messages come through `listeners.deliver(...)`. The mode of
+   * `useMode` when left out (`pull` by default).
+   */
+  readonly mode?: DeliveryMode;
+}
+
+/** Options of `listeners.deliver`: the messages a platform pushed, and whose they are. */
+export interface ListenerDeliverOptions extends DeliverOptions {
+  /** The broker of the listener; `main` when left out. */
+  readonly broker?: string;
+  /**
+   * The consumer group of the listener (`<service>.<purpose>`, `Subscription.group`); needed only
+   * when several listeners read the topic.
+   */
+  readonly group?: string;
+  /** The topic of the messages, by name or by its policy. */
+  readonly topic: MessagingTarget;
+  /** The messages, built by the host from the platform's (`WireMessage`). */
+  readonly messages: readonly WireMessage[];
 }
 
 /** The listeners of the process: subscribed once, after the brokers are open. */
@@ -245,19 +281,63 @@ export interface ListenerPool {
    * waiting.
    */
   mountWaiting(broker: string): Promise<void>;
+  /**
+   * Sets how the next `mount` subscribes the listeners when its options say nothing: `push` where
+   * a platform hands the messages over (an edge queue consumer, a function triggered by a topic, a
+   * push subscription), so `BrokerHost` mounts them that way at bootstrap. A pushed listener
+   * takes nothing from its broker: it opens nothing at start (the broker opens on its first
+   * publish or dead letter) and is never held back. Call it before the start; listeners mounted
+   * already keep their mode.
+   * @throws {DeveloperError} `leyyo.broker.invalid-options` for another mode.
+   */
+  useMode(mode: DeliveryMode): void;
+  /** The mode `mount` uses when its options say nothing; `pull` by default. */
+  readonly mode: DeliveryMode;
+  /**
+   * Handles messages a platform pushed in the `@OnEvent` method of their topic, of the listener
+   * mounted with `mode: 'push'` that reads it (lazy ones load on their first message), and answers
+   * the outcome of each in their order (`Subscription.deliver`): the host of the platform
+   * acknowledges a message that `isAcked` and gives back the others, with `retryDelayMs` when
+   * given. After `stop` (a shutdown) every message is given back, so the platform delivers it
+   * again.
+   * ```ts
+   * export default {
+   *   async queue(batch) {
+   *     const outcomes = await listeners.deliver({
+   *       topic: 'orders.order-created',
+   *       messages: batch.messages.map((m) => ({ value: JSON.stringify(m.body), headers: {}, messageId: m.id, deliveryCount: m.attempts })),
+   *     });
+   *     batch.messages.forEach((m, i) => {
+   *       const outcome = outcomes[i];
+   *       if (outcome?.isAcked) m.ack();
+   *       else m.retry({ delaySeconds: Math.ceil((outcome?.retryDelayMs ?? 0) / 1000) });
+   *     });
+   *   },
+   * };
+   * ```
+   * @throws {DeveloperError} `leyyo.broker.not-found` for an unknown broker,
+   * `leyyo.broker.no-push-listener` when no listener of the topic is mounted,
+   * `leyyo.broker.ambiguous-listener` when several read it and no `group` says which,
+   * `leyyo.broker.not-push` when it is mounted with `mode: 'pull'`, and the checks of
+   * `Subscription.deliver`.
+   */
+  deliver(options: ListenerDeliverOptions): Promise<DeliveryOutcome[]>;
   /** Stops every subscription; `BrokerHost` calls it at shutdown, before the brokers close. */
   stop(): Promise<void>;
   /** The running subscriptions, one per listener class. */
   list(): Subscription[];
   /**
    * Only for tests: forgets the subscriptions, the prepared, held and waiting listeners without
-   * stopping them.
+   * stopping them, and the mode.
    */
   $testReset(): void;
 }
 
 class ListenerPoolImpl implements ListenerPool {
-  private readonly _subscriptions: Subscription[] = [];
+  private readonly _subscriptions: MountedListener[] = [];
+  private _mode: DeliveryMode = 'pull';
+  /** Set by `stop` (a shutdown), cleared by the next `mount`. */
+  private _isStopped = false;
   private readonly _waiting: WaitingListener[] = [];
   /** The listeners `prepare` compiled for `mount`. */
   private _prepared: WaitingListener[] | undefined;
@@ -267,6 +347,14 @@ class ListenerPoolImpl implements ListenerPool {
   private readonly _lazy = new Map<string, LazyListener>();
   /** Whether `prepare` ran; a lazy listener declared later would never subscribe. */
   private _isPrepared = false;
+
+  get mode(): DeliveryMode {
+    return this._mode;
+  }
+
+  useMode(mode: DeliveryMode): void {
+    this._mode = this._checkMode(mode);
+  }
 
   lazy(entry: LazyEntryLike, options: LazyListenerOptions): void {
     const host = this._lazyHost(entry);
@@ -311,8 +399,10 @@ class ListenerPoolImpl implements ListenerPool {
     const {
       container = globalContainer,
       listeners = container.classesBy(listenerDef),
+      mode = this._mode,
       ...compile
     } = options;
+    this._checkMode(mode);
     this._isPrepared = true;
     const records = new Map<string, LazyRecord>();
     for (const record of lazyRecords.of('listener')) {
@@ -346,7 +436,7 @@ class ListenerPoolImpl implements ListenerPool {
         this._lazy.delete(fqn);
         lazyRecords.verify(fqn, this._recordDataOf(cls));
       }
-      entries.push(this._prepare(cls, { ...compile, container }));
+      entries.push(this._prepare(cls, { ...compile, container }, mode));
     }
     // The classes of `@Lazy()` not loaded: subscribed from their records, importing nothing.
     for (const record of records.values()) {
@@ -355,7 +445,7 @@ class ListenerPoolImpl implements ListenerPool {
     for (const [fqn, declared] of this._lazy) {
       declared.host.check();
       declared.compile = { ...compile, container };
-      entries.push(this._prepareLazy(fqn, declared));
+      entries.push(this._prepareLazy(fqn, declared, mode));
     }
     const prepared: WaitingListener[] = [];
     const held = new Map<string, string[]>();
@@ -363,6 +453,13 @@ class ListenerPoolImpl implements ListenerPool {
       // The class listens on the broker (`usedBy` of /infra/ready); an inbound user opens it at
       // start.
       const connection = connections.find('broker', entry.broker);
+      if (mode === 'push') {
+        // A pushed listener takes nothing from its broker: it opens nothing at start and is never
+        // held back.
+        connection?.use(entry.name);
+        prepared.push(entry);
+        continue;
+      }
       if (brokers.get(entry.broker).$leyyo.isListening()) {
         connection?.use(entry.name, 'inbound');
         prepared.push(entry);
@@ -385,6 +482,7 @@ class ListenerPoolImpl implements ListenerPool {
     }
     const prepared = this._prepared ?? [];
     this._prepared = undefined;
+    this._isStopped = false;
     for (const entry of prepared) {
       await this._mountOne(entry);
     }
@@ -405,12 +503,14 @@ class ListenerPoolImpl implements ListenerPool {
   /** Subscribes one listener, or keeps it waiting while its optional broker is down. */
   private async _mountOne(entry: WaitingListener): Promise<void> {
     const connection = connections.find('broker', entry.broker);
-    if (connection !== undefined && !connection.isRequired && !connection.isUp) {
+    // A pushed listener calls nothing of its broker to subscribe: it never waits for it.
+    const isPushed = entry.options.mode === 'push';
+    if (!isPushed && connection !== undefined && !connection.isRequired && !connection.isUp) {
       this._waiting.push(entry);
       return;
     }
     try {
-      this._subscriptions.push(await brokers.get(entry.broker).subscribe(entry.options));
+      this._add(entry, await brokers.get(entry.broker).subscribe(entry.options));
     } catch (e) {
       if (!this._isDown(entry.broker, e)) {
         throw e;
@@ -424,7 +524,7 @@ class ListenerPoolImpl implements ListenerPool {
       try {
         const subscription = await brokers.get(broker).subscribe(entry.options);
         this._waiting.splice(this._waiting.indexOf(entry), 1);
-        this._subscriptions.push(subscription);
+        this._add(entry, subscription);
       } catch (e) {
         if (this._isDown(broker, e)) {
           // Down again: the broker is tried again in the background and comes back here.
@@ -436,25 +536,103 @@ class ListenerPoolImpl implements ListenerPool {
     }
   }
 
+  async deliver(options: ListenerDeliverOptions): Promise<DeliveryOutcome[]> {
+    const { broker: given, group, topic: target, messages, ...deliver } = options;
+    const broker = brokers.get(given).name;
+    const topic = messagingPolicyTool.nameOf(target);
+    const reading = this._subscriptions.filter(
+      (m) =>
+        m.broker === broker &&
+        m.subscription.topics.includes(topic) &&
+        (group === undefined || m.subscription.group === group),
+    );
+    const pushed = reading.filter((m) => m.mode === 'push');
+    const [first, ...others] = pushed;
+    if (first !== undefined && others.length === 0) {
+      return first.subscription.deliver(topic, messages, deliver);
+    }
+    if (pushed.length > 1) {
+      const groups = pushed.map((m) => m.subscription.group);
+      throw new DeveloperError(
+        'leyyo.broker.ambiguous-listener',
+        `${String(groups.length)} listeners read ${topic}`,
+        {
+          broker,
+          topic,
+          groups,
+          hint: 'Each listener of a topic has a consumer group of its own and gets every message; the platform pushes the messages of one group, which the delivery has to name.',
+          fix: `listeners.deliver({ topic: '${topic}', group: '${groups[0] ?? ''}', messages }).`,
+        },
+      );
+    }
+    const [pulled] = reading;
+    if (pulled !== undefined) {
+      return pulled.subscription.deliver(topic, messages, deliver);
+    }
+    if (this._isStopped) {
+      // A shutdown: the platform delivers the messages again, to this pod's successor.
+      return messages.map(() => ({
+        isAcked: false,
+        error: new BrokerUnavailableError({ broker, op: 'stop' }),
+      }));
+    }
+    throw new DeveloperError(
+      'leyyo.broker.no-push-listener',
+      `No listener handles the messages of ${topic}`,
+      {
+        broker,
+        topic,
+        ...(group === undefined ? {} : { group }),
+        hint: 'listeners.deliver(...) hands a message to the @OnEvent method of its topic on its broker, mounted at the start; none is mounted for this topic (and group) here.',
+        fix: `Add an @OnEvent('${topic}') method to a @Listener class of the application (on broker ${broker}), and mount the listeners with mode push: listeners.useMode('push') before the start.`,
+      },
+    );
+  }
+
   async stop(): Promise<void> {
+    this._isStopped = true;
     this._waiting.length = 0;
     this._held.length = 0;
     this._prepared = undefined;
     const running = this._subscriptions.splice(0);
-    await Promise.allSettled(running.map((s) => s.stop()));
+    await Promise.allSettled(running.map((m) => m.subscription.stop()));
   }
 
   list(): Subscription[] {
-    return [...this._subscriptions];
+    return this._subscriptions.map((m) => m.subscription);
   }
 
   $testReset(): void {
     this._subscriptions.length = 0;
+    this._mode = 'pull';
+    this._isStopped = false;
     this._waiting.length = 0;
     this._held.length = 0;
     this._prepared = undefined;
     this._lazy.clear();
     this._isPrepared = false;
+  }
+
+  /** Keeps a subscription, findable by its broker and topics for `deliver`. */
+  private _add(entry: WaitingListener, subscription: Subscription): void {
+    this._subscriptions.push({
+      broker: entry.broker,
+      subscription,
+      mode: entry.options.mode ?? 'pull',
+    });
+  }
+
+  /** @throws {DeveloperError} `leyyo.broker.invalid-options` for a mode that is not pull or push. */
+  private _checkMode(mode: DeliveryMode): DeliveryMode {
+    if (!(DeliveryModeItems as readonly string[]).includes(mode)) {
+      throw new DeveloperError('leyyo.broker.invalid-options', "A mode is 'pull' or 'push'", {
+        option: 'mode',
+        value: mode,
+        hint: 'pull subscribes a consumer of the driver per listener class; push subscribes none and takes the messages a platform hands over through listeners.deliver(...).',
+        fix: "Give 'pull' (the default) or 'push': listeners.useMode('push').",
+      });
+    }
+    return mode;
   }
 
   /** Whether the error is of an optional broker that is down; its listeners wait for it then. */
@@ -466,7 +644,7 @@ class ListenerPoolImpl implements ListenerPool {
   }
 
   /** Compiles the methods of a listener class into the options of its subscription. */
-  private _prepare(cls: AnyClass, compile: CompileOptions): WaitingListener {
+  private _prepare(cls: AnyClass, compile: CompileOptions, mode: DeliveryMode): WaitingListener {
     const options = this._classOptions(cls) ?? {};
     const { plans, targets } = this._compile(cls, compile);
     return {
@@ -477,6 +655,7 @@ class ListenerPoolImpl implements ListenerPool {
         targets,
         options.purpose ?? this._purposeOf(cls.name),
         (message) => this._handle(plans, message),
+        mode,
       ),
     };
   }
@@ -486,7 +665,7 @@ class ListenerPoolImpl implements ListenerPool {
    * loads the class on the first message (once; a failed load fails that message and the next one
    * loads again).
    */
-  private _prepareLazy(fqn: string, declared: LazyListener): WaitingListener {
+  private _prepareLazy(fqn: string, declared: LazyListener, mode: DeliveryMode): WaitingListener {
     const { options, host } = declared;
     const container = declared.compile.container;
     return {
@@ -514,6 +693,7 @@ class ListenerPoolImpl implements ListenerPool {
           }
           await this._handle(loaded.plans, message);
         },
+        mode,
       ),
     };
   }
@@ -710,11 +890,13 @@ class ListenerPoolImpl implements ListenerPool {
     topics: readonly MessagingTarget[],
     purpose: string,
     handler: (message: BrokerMessage) => Promise<void>,
+    mode: DeliveryMode,
   ): SubscribeOptions {
     return {
       topics,
       purpose,
       handler,
+      ...(mode === 'pull' ? {} : { mode }),
       ...(options.isBroadcast === undefined ? {} : { isBroadcast: options.isBroadcast }),
       ...(options.fromBeginning === undefined ? {} : { fromBeginning: options.fromBeginning }),
       ...(options.retries === undefined ? {} : { retries: options.retries }),

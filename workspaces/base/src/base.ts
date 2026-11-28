@@ -45,8 +45,10 @@ import { BrokerConfig } from './config/broker.config.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
+import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { brokerMetrics } from './metrics.ts';
 import { brokerRelay } from './relay.ts';
+import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
 
 /** The error classes a driver maps an error of its library to (`BrokerBase.errorClassOf`). */
@@ -318,20 +320,92 @@ export interface SubscribeOptions<D = unknown> {
    * a request: a new Kafka group reads only what comes after it joined.
    */
   readonly waitsForAssignment?: boolean;
+  /**
+   * How its messages reach it: `pull` (the default) starts a consumer of the driver, which takes
+   * them from the broker; `push` starts none and opens nothing, and the messages come through
+   * `Subscription.deliver(...)` from the platform that holds them, which settles each by the
+   * outcome it gets back. A pushed consumer is never a broadcast (`isBroadcast`): the platform
+   * hands a message to one place. The hub pauses and resumes it as any reader.
+   */
+  readonly mode?: DeliveryMode;
 }
 
 /** A running consumer. */
 export interface Subscription {
   /** The consumer group. */
   readonly group: string;
+  /** The topics it reads. */
+  readonly topics: readonly string[];
   /**
    * Stops the consumer. Called from its own handler it does not wait for the consumer to stop
    * (that waits for the handler): the stop ends after the handler, a failure of it is logged.
    */
   stop(): Promise<void>;
+  /**
+   * Handles the messages a platform pushed (a consumer of `mode: 'push'`), in their order, one
+   * after another, each as a pulled message is handled (its context, its timeout, its dead
+   * letter), and answers the outcome of each in that order, for the platform to settle the
+   * message: acknowledged (`isAcked`: handled, or moved to `<topic>.dlq`), or given back to be
+   * delivered again. With `retryMode: 'single-try'` (the default) a failed try is given back at
+   * once with the wait before the next try (`retryDelayMs`), and the platform's count of
+   * deliveries (`WireMessage.deliveryCount`) sends it to the dead letters once `retries + 1`
+   * tries are spent; with `in-process` the tries run here, waiting between them. A consumer
+   * stopped, paused or closed gives every message back (`BrokerUnavailableError`, `op: 'stop'`),
+   * so the platform delivers it again later. Never rejects for a message.
+   * @throws {DeveloperError} `leyyo.broker.not-push` on a consumer of `mode: 'pull'`,
+   * `leyyo.broker.unknown-topic` for a topic it does not read, `leyyo.broker.invalid-options` for
+   * messages that are not `WireMessage`s or another retry mode.
+   */
+  deliver(
+    topic: MessagingTarget,
+    messages: readonly WireMessage[],
+    options?: DeliverOptions,
+  ): Promise<DeliveryOutcome[]>;
 }
 
-/** A message as the driver sends and receives it. */
+/** Options of `Subscription.deliver` and `listeners.deliver`. */
+export interface DeliverOptions {
+  /**
+   * Who tries a failed message again: the platform (`single-try`, the default), or the process,
+   * waiting between the tries (`in-process`), for a platform that delivers a message once.
+   */
+  readonly retryMode?: RetryMode;
+}
+
+/**
+ * How a pushed message ended (`Subscription.deliver`, `listeners.deliver`). A stable public
+ * contract: a host of a platform maps it to the platform's own answer (an ack, a retry with a
+ * delay), so a change to it is a breaking change.
+ */
+export interface DeliveryOutcome {
+  /**
+   * Whether the platform acknowledges the message: it was handled, or it was moved to
+   * `<topic>.dlq`. Otherwise it is given back, to be delivered again.
+   */
+  readonly isAcked: boolean;
+  /**
+   * How the base settled it (as the `result` of `broker_messages_consumed_total`): `ok`,
+   * `retried`, `dead-letter`, or `kept` (a dead letter whose handler failed, given back). Missing
+   * for a message given back without being settled: a failed try of `single-try`, a stop, a
+   * pause, a lost lease, an overrun.
+   */
+  readonly result?: ConsumeResult;
+  /** Why it is given back; missing for an acknowledged message. */
+  readonly error?: unknown;
+  /**
+   * The wait before the next try, for a try of `single-try` that failed with tries left: the wait
+   * `in-process` would have made (`retryDelayMs` doubled per try, at most `retryMaxDelayMs`),
+   * for the host to pass on to the platform's retry.
+   */
+  readonly retryDelayMs?: number;
+}
+
+/**
+ * A message as the driver sends and receives it, or as a platform pushes it
+ * (`listeners.deliver(...)`). A stable public contract: a host of a platform (an edge queue
+ * consumer, a push subscription) builds it from the platform's message, so a change to it is a
+ * breaking change.
+ */
 export interface WireMessage {
   readonly key?: string;
   readonly value: string;
@@ -480,8 +554,36 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
 
 /** A dead letter whose handler failed: given back to the driver with the handler's error. */
 interface KeptDeadLetter {
+  readonly kind: 'kept';
   readonly error: unknown;
 }
+
+/** A failed try of `single-try` with tries left: given back, the platform tries it again. */
+interface RetryLater {
+  readonly kind: 'retry';
+  readonly error: unknown;
+  readonly retryDelayMs: number;
+}
+
+/** How a message is handled: pushed or pulled, and who tries it again. */
+interface ConsumeMode {
+  /** Pushed by a platform: the broker may not be open, so a dead letter opens it. */
+  readonly isPushed: boolean;
+  /** One try per delivery: a failed one is given back (`RetryLater`), never waited for here. */
+  readonly isSingleTry: boolean;
+}
+
+/** The messages of a pushed consumer go to `deliver`; it starts no consumer of the driver. */
+interface BrokerPush extends WireConsumer {
+  deliver(
+    topic: string,
+    messages: readonly WireMessage[],
+    isSingleTry: boolean,
+  ): Promise<DeliveryOutcome[]>;
+}
+
+/** The mode of a pulled message: tried in the process, on an open broker. */
+const PULLED: ConsumeMode = { isPushed: false, isSingleTry: false };
 
 /** How a consumer tries a failed message again. */
 interface RetryPolicy {
@@ -592,6 +694,8 @@ export abstract class BrokerBase<
   private readonly _brokerVersioned = new Set<string>();
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _brokerOpening: Promise<void> | undefined;
+  /** The pushed consumers (`mode: 'push'`) among the consumers of the readers. */
+  private readonly _brokerPushes = new WeakMap<WireConsumer, BrokerPush>();
 
   /**
    * Takes the driver, the name, where the settings come from and what `.native(...)` gave. Options
@@ -1461,6 +1565,7 @@ export abstract class BrokerBase<
         fix: "Pass a kebab-case instance, e.g. brokerHookTransport(broker, { instance: 'orders-7d9f-x2k' }), or leave it out to use the pod's HOSTNAME.",
       });
     }
+    const mode = this._modeOf(options, isLeyyo);
     const owner = service ?? systemInfo.serviceName ?? 'service';
     const group = [
       owner,
@@ -1478,7 +1583,10 @@ export abstract class BrokerBase<
       graceMs: options.handlerGraceMs ?? own.handlerGraceMs ?? timeLimits.graceOf(timeoutMs),
     };
     const maxHandlingMs = BrokerBase.maxHandlingMsOf(retry);
-    this.checkHandling?.(maxHandlingMs, group);
+    if (mode === 'pull') {
+      // A pushed message is held by the platform, not by a consumer of the driver.
+      this.checkHandling?.(maxHandlingMs, group);
+    }
     // The endpoints of the consumer, reported to the hooks (`docs/hooks.md`, section 7); Leyyo's
     // own topics are not, or every report would make another.
     const readers = new Map<string, () => void>();
@@ -1517,7 +1625,34 @@ export abstract class BrokerBase<
       metricGroup: [owner, options.purpose].join('.'),
       topics: [...topics],
     };
-    const start = (signal: AbortSignal): Promise<WireConsumer> =>
+    // One message in a turn of the consumer, with its readers observed; answers how it ended.
+    const run = (
+      topic: string,
+      wire: WireMessage,
+      signal: AbortSignal,
+      how: ConsumeMode,
+    ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> => {
+      readers.get(topic)?.();
+      const turn: Turn = { owner: turns, stopping: new AbortController() };
+      turns.active.add(turn);
+      return this._brokerTurns
+        .run(turn, () =>
+          this._handle(
+            topic,
+            group,
+            wire,
+            options.handler,
+            retry,
+            signal,
+            turn.stopping.signal,
+            how,
+          ),
+        )
+        .finally(() => {
+          turns.active.delete(turn);
+        });
+    };
+    const pull = (signal: AbortSignal): Promise<WireConsumer> =>
       this._run(
         'subscribe',
         async (callSignal) => {
@@ -1532,25 +1667,12 @@ export abstract class BrokerBase<
             isBroadcast: options.isBroadcast === true,
             maxHandlingMs,
             signal: callSignal,
-            onMessage: (topic, wire) => {
-              readers.get(topic)?.();
-              const turn: Turn = { owner: turns, stopping: new AbortController() };
-              turns.active.add(turn);
-              return this._brokerTurns
-                .run(turn, () =>
-                  this._handle(
-                    topic,
-                    group,
-                    wire,
-                    options.handler,
-                    retry,
-                    signal,
-                    turn.stopping.signal,
-                  ),
-                )
-                .finally(() => {
-                  turns.active.delete(turn);
-                });
+            onMessage: async (topic, wire) => {
+              const result = await run(topic, wire, signal, PULLED);
+              if (typeof result === 'object') {
+                // A failed dead letter stays: the driver gives it back instead of acknowledging it.
+                throw result.error;
+              }
             },
             onAssigned: (topic, details) => {
               assigned();
@@ -1564,6 +1686,17 @@ export abstract class BrokerBase<
         // A consumer that started after its call timed out must not keep reading.
         (late) => late.stop(),
       );
+    // A pushed consumer starts nothing of the driver: the platform's messages run in the process.
+    const start =
+      mode === 'push'
+        ? (signal: AbortSignal): Promise<WireConsumer> => {
+            const push = this._push((topic, wire, isSingleTry) =>
+              run(topic, wire, signal, { isPushed: true, isSingleTry }),
+            );
+            this._brokerPushes.set(push, push);
+            return Promise.resolve(push);
+          }
+        : pull;
     if (isLeyyo) {
       const epoch = this._brokerEpoch;
       const controller = new AbortController();
@@ -1578,7 +1711,9 @@ export abstract class BrokerBase<
       await this._assignment(isAssigned, group);
       return {
         group,
+        topics: [...topics],
         stop: () => this._stopConsumer(consumer),
+        deliver: () => Promise.reject(this._notPush(group)),
       };
     }
     // A reader of the application: the hub may pause it, and it starts paused when a pause holds.
@@ -1614,6 +1749,36 @@ export abstract class BrokerBase<
     }
     return {
       group,
+      topics: [...topics],
+      deliver: async (target, messages, deliverOptions = {}) => {
+        if (mode !== 'push') {
+          throw this._notPush(group);
+        }
+        const topic = messagingPolicyTool.nameOf(target);
+        if (!topics.includes(topic)) {
+          throw new DeveloperError(
+            'leyyo.broker.unknown-topic',
+            `The consumer ${group} does not read ${topic}`,
+            {
+              broker: this.name,
+              group,
+              topic,
+              topics,
+              hint: 'A pushed message is handled by the consumer that reads its topic; this one was subscribed to other topics.',
+              fix: `Deliver the message to the consumer of ${topic}, or add ${topic} to the topics of this one.`,
+            },
+          );
+        }
+        const isSingleTry = this._retryModeOf(deliverOptions) === 'single-try';
+        this._checkPushed(group, messages);
+        const consumer = reader.consumer;
+        const push = consumer === undefined ? undefined : this._brokerPushes.get(consumer);
+        if (push === undefined) {
+          // Paused, stopped or closed: the platform delivers the messages again later.
+          return messages.map(() => this._stoppedOutcome());
+        }
+        return push.deliver(topic, messages, isSingleTry);
+      },
       stop: async () => {
         this._brokerReaders.delete(reader);
         reader.resuming?.abort();
@@ -1868,6 +2033,178 @@ export abstract class BrokerBase<
     }
   }
 
+  /**
+   * The delivery mode of a consumer.
+   * @throws {DeveloperError} `leyyo.broker.invalid-options` for another mode, or for a pushed
+   * broadcast or consumer of Leyyo's own topics.
+   */
+  private _modeOf(options: SubscribeOptions<never>, isLeyyo: boolean): DeliveryMode {
+    const mode = options.mode ?? 'pull';
+    if (!(DeliveryModeItems as readonly string[]).includes(mode)) {
+      throw new DeveloperError('leyyo.broker.invalid-options', "A mode is 'pull' or 'push'", {
+        broker: this.name,
+        option: 'mode',
+        value: mode,
+        hint: 'pull starts a consumer of the driver; push takes the messages a platform hands over through deliver(...).',
+        fix: "Give mode: 'pull' (the default) or 'push': subscribe({ topics, purpose, mode: 'push', handler }), or listeners.useMode('push').",
+      });
+    }
+    if (mode === 'push' && (options.isBroadcast === true || isLeyyo)) {
+      throw new DeveloperError(
+        'leyyo.broker.invalid-options',
+        options.isBroadcast === true
+          ? 'A pushed consumer is no broadcast'
+          : "Leyyo's own topics are not pushed",
+        {
+          broker: this.name,
+          option: options.isBroadcast === true ? 'isBroadcast' : 'mode',
+          hint: "A platform pushes a message to one place, never to every instance; Leyyo's own topics (the hook transport) are read by a consumer of the driver.",
+          fix: 'Leave isBroadcast out of a consumer of mode push (a broadcast stays pulled), and leave mode out where Leyyo subscribes.',
+        },
+      );
+    }
+    return mode;
+  }
+
+  /**
+   * The retry mode of a delivery; `single-try` when not given.
+   * @throws {DeveloperError} `leyyo.broker.invalid-options` for another mode.
+   */
+  private _retryModeOf(options: DeliverOptions): RetryMode {
+    const mode = options.retryMode ?? 'single-try';
+    if (!(RetryModeItems as readonly string[]).includes(mode)) {
+      throw new DeveloperError(
+        'leyyo.broker.invalid-options',
+        "A retry mode is 'single-try' or 'in-process'",
+        {
+          broker: this.name,
+          option: 'retryMode',
+          value: mode,
+          hint: 'single-try gives a failed try back for the platform to deliver again; in-process tries it again here, waiting between the tries.',
+          fix: "Give retryMode: 'single-try' (the default) where the platform retries, or 'in-process' where it delivers a message once.",
+        },
+      );
+    }
+    return mode;
+  }
+
+  /** The error of a `deliver` to a consumer that takes its messages from the broker itself. */
+  private _notPush(group: string): DeveloperError {
+    return new DeveloperError(
+      'leyyo.broker.not-push',
+      'The consumer takes its messages from the broker itself',
+      {
+        broker: this.name,
+        group,
+        hint: 'A consumer of mode pull reads through the driver; a message pushed to it as well could be handled twice.',
+        fix: "Subscribe it with mode: 'push' (or listeners.useMode('push') before the start) where the platform pushes the messages.",
+      },
+    );
+  }
+
+  /**
+   * Checks the messages a platform pushed: built by a host from the platform's messages, so every
+   * field is checked, not trusted.
+   * @throws {DeveloperError} `leyyo.broker.invalid-options`.
+   */
+  private _checkPushed(group: string, messages: readonly WireMessage[]): void {
+    const isText = (value: unknown): boolean => value === undefined || typeof value === 'string';
+    const isValid =
+      Array.isArray(messages) &&
+      messages.every((given: unknown) => {
+        if (typeof given !== 'object' || given === null) {
+          return false;
+        }
+        const m = given as Partial<WireMessage>;
+        const headers: unknown = m.headers;
+        return (
+          typeof m.value === 'string' &&
+          typeof headers === 'object' &&
+          headers !== null &&
+          Object.values(headers).every((h) => typeof h === 'string') &&
+          isText(m.key) &&
+          isText(m.messageId) &&
+          (m.deliveryCount === undefined ||
+            (Number.isSafeInteger(m.deliveryCount) && m.deliveryCount >= 1)) &&
+          (m.leaseLost === undefined || m.leaseLost instanceof AbortSignal) &&
+          (m.writeCallFields === undefined || typeof m.writeCallFields === 'function')
+        );
+      });
+    if (!isValid) {
+      throw new DeveloperError('leyyo.broker.invalid-options', 'Pushed messages are WireMessages', {
+        broker: this.name,
+        group,
+        option: 'messages',
+        hint: 'A host builds each pushed message from the platform: value the JSON body as text, headers a record of strings, key and messageId text, deliveryCount the delivery of this message from 1.',
+        fix: 'listeners.deliver({ topic, messages: batch.messages.map((m) => ({ value: JSON.stringify(m.body), headers: {}, messageId: m.id, deliveryCount: m.attempts })) }).',
+      });
+    }
+  }
+
+  /** The answer for a pushed message no consumer runs now: given back, delivered again later. */
+  private _stoppedOutcome(): DeliveryOutcome {
+    return {
+      isAcked: false,
+      error: new BrokerUnavailableError({ broker: this.name, op: 'stop' }),
+    };
+  }
+
+  /**
+   * The consumer of `mode: 'push'`: runs the messages handed to it one after another; its stop
+   * takes no more and waits for the ones running (their signals are aborted by the stop of the
+   * reader, `_stopTurns`), and the messages not begun are given back at once.
+   */
+  private _push(
+    handle: (
+      topic: string,
+      wire: WireMessage,
+      isSingleTry: boolean,
+    ) => Promise<ConsumeResult | KeptDeadLetter | RetryLater>,
+  ): BrokerPush {
+    const running = new Set<Promise<unknown>>();
+    const state = { isStopped: false };
+    const one = async (
+      topic: string,
+      wire: WireMessage,
+      isSingleTry: boolean,
+    ): Promise<DeliveryOutcome> => {
+      if (state.isStopped) {
+        return this._stoppedOutcome();
+      }
+      const handled = handle(topic, wire, isSingleTry);
+      running.add(handled);
+      try {
+        const result = await handled;
+        if (typeof result === 'string') {
+          return { isAcked: true, result };
+        }
+        return result.kind === 'kept'
+          ? { isAcked: false, result: 'kept', error: result.error }
+          : { isAcked: false, error: result.error, retryDelayMs: result.retryDelayMs };
+      } catch (e) {
+        // Not settled (a stop, a lost lease, an overrun, a dead letter that could not be sent):
+        // the base logged why, the platform delivers it again.
+        return { isAcked: false, error: e };
+      } finally {
+        running.delete(handled);
+      }
+    };
+    return {
+      deliver: async (topic, messages, isSingleTry) => {
+        const outcomes: DeliveryOutcome[] = [];
+        // One after another, as a consumer of the driver keeps the order of a key.
+        for (const wire of messages) {
+          outcomes.push(await one(topic, wire, isSingleTry));
+        }
+        return outcomes;
+      },
+      stop: async () => {
+        state.isStopped = true;
+        await Promise.allSettled([...running]);
+      },
+    };
+  }
+
   private async _ensure(topics: readonly string[]): Promise<void> {
     const missing = topics.filter((t) => !this._brokerTopics.has(t));
     if (missing.length > 0) {
@@ -1917,7 +2254,11 @@ export abstract class BrokerBase<
     };
   }
 
-  /** Runs the handler with retries; at the end the message goes to the dead letters. */
+  /**
+   * Runs the handler with retries; at the end the message goes to the dead letters. Answers how it
+   * ended, counted in the metrics; a failed try of `single-try` given back is not counted, as a
+   * message that comes again is not.
+   */
   private async _handle<D>(
     topic: string,
     group: string,
@@ -1926,16 +2267,17 @@ export abstract class BrokerBase<
     retry: RetryPolicy,
     signal: AbortSignal,
     stopping: AbortSignal,
-  ): Promise<void> {
+    how: ConsumeMode,
+  ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
     const startedAt = performance.now();
-    const result = await this._consume(topic, group, wire, handler, retry, signal, stopping);
+    const result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
     const seconds = (performance.now() - startedAt) / 1000;
-    if (typeof result === 'object') {
-      // A failed dead letter stays: the driver gives it back instead of acknowledging it.
+    if (typeof result === 'string') {
+      brokerMetrics.consumed(this.name, topic, result, seconds);
+    } else if (result.kind === 'kept') {
       brokerMetrics.consumed(this.name, topic, 'kept', seconds);
-      throw result.error;
     }
-    brokerMetrics.consumed(this.name, topic, result, seconds);
+    return result;
   }
 
   /**
@@ -1955,6 +2297,11 @@ export abstract class BrokerBase<
    * between tries (`maxDelayMs`, which paces a reader that keeps failing) it is given back to the
    * driver (`KeptDeadLetter`), so the broker keeps it and gives it again; there is no further
    * place to move it (`nam.9.4`).
+   *
+   * With `isSingleTry` (a pushed message of `single-try`) one try runs per delivery: a failed one
+   * with tries left is given back (`RetryLater`) with the wait the next try would have waited, the
+   * platform's `deliveryCount` counts the tries, and a failed dead letter is given back at once.
+   * A pushed message (`isPushed`) opens the broker for its dead letter, which nothing opened yet.
    */
   private async _consume<D>(
     topic: string,
@@ -1964,7 +2311,8 @@ export abstract class BrokerBase<
     retry: RetryPolicy,
     signal: AbortSignal,
     stopping: AbortSignal,
-  ): Promise<ConsumeResult | KeptDeadLetter> {
+    how: ConsumeMode,
+  ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
     const { retries } = retry;
     const isDeadLetter = topic.endsWith(DLQ);
     // Earlier deliveries of the broker, one try each; dead letters have nowhere further to go.
@@ -2111,18 +2459,28 @@ export abstract class BrokerBase<
         }
         if (attempts <= retries) {
           // Doubled every try, up to the longest wait: a dependency that is down gets time to come back.
-          await retryTool.wait(
-            retryTool.delayOf(
-              {
-                times: retries,
-                delayMs: retry.delayMs,
-                maxDelayMs: retry.maxDelayMs,
-                jitter: 'none',
-              },
-              attempts,
-            ),
-            signal,
+          const delayMs = retryTool.delayOf(
+            {
+              times: retries,
+              delayMs: retry.delayMs,
+              maxDelayMs: retry.maxDelayMs,
+              jitter: 'none',
+            },
+            attempts,
           );
+          if (how.isSingleTry) {
+            // The platform tries it again: given back with the wait, never waited for here.
+            log.warn('a pushed message failed its try; the platform delivers it again', e, {
+              broker: this.name,
+              driver: this.tech,
+              topic,
+              group,
+              attempt,
+              retryDelayMs: delayMs,
+            });
+            return { kind: 'retry', error: e, retryDelayMs: delayMs };
+          }
+          await retryTool.wait(delayMs, signal);
           if (signal.aborted) {
             // The consumer stops: the message is not handled and comes again.
             log.warn('a consumer stops between two tries; the message comes again', e, {
@@ -2153,9 +2511,11 @@ export abstract class BrokerBase<
             topic,
             attempts,
           });
-          // Paces a reader that keeps failing: the broker gives it again only after the wait.
-          await retryTool.wait(retry.maxDelayMs, signal);
-          return { error: lastError };
+          if (!how.isSingleTry) {
+            // Paces a reader that keeps failing: the broker gives it again only after the wait.
+            await retryTool.wait(retry.maxDelayMs, signal);
+          }
+          return { kind: 'kept', error: lastError };
         }
         log.error('a message goes to the dead letters', lastError, {
           driver: this.tech,
@@ -2163,21 +2523,26 @@ export abstract class BrokerBase<
           attempts,
         });
         const name = this.errorNameOf(lastError);
+        const letter: WireMessage = {
+          ...(wire.key === undefined ? {} : { key: wire.key }),
+          value: wire.value,
+          headers: {
+            ...this._storedHeaders(wire.headers),
+            'dlq-error': name,
+            'dlq-attempts': String(attempts),
+            'dlq-topic': topic,
+          },
+        };
         try {
-          await this.bounded('dead-letter', () =>
-            this.send(topic + DLQ, [
-              {
-                ...(wire.key === undefined ? {} : { key: wire.key }),
-                value: wire.value,
-                headers: {
-                  ...this._storedHeaders(wire.headers),
-                  'dlq-error': name,
-                  'dlq-attempts': String(attempts),
-                  'dlq-topic': topic,
-                },
-              },
-            ]),
-          );
+          if (how.isPushed) {
+            // Nothing opened the broker for a pushed consumer, nor made its dead-letter topic.
+            await this._run('dead-letter', async () => {
+              await this._ensure([topic + DLQ]);
+              await this.send(topic + DLQ, [letter]);
+            });
+          } else {
+            await this.bounded('dead-letter', () => this.send(topic + DLQ, [letter]));
+          }
         } catch (e) {
           log.error('a message could not go to the dead letters; it comes again', e, {
             broker: this.name,
