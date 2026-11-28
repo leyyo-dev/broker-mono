@@ -5,7 +5,7 @@ import { BrokerGcp } from '@leyyo/broker-gcp';
 import { pubsub } from '@leyyo/broker-gcp/sdk';
 
 // Runs against the Pub/Sub emulator when BROKER_GCP_EMULATOR_HOST is set (locally
-// `my-pubsub-emulator`, `127.0.0.1:8085`); skipped otherwise. Every run uses topics and subscriptions of its own and deletes them.
+// `ly-pubsub-emulator`, `127.0.0.1:38085`); skipped otherwise. Every run uses topics and subscriptions of its own and deletes them.
 const emulator = testTool.envOf('BROKER_GCP')['emulatorHost'];
 const projectId = 'leyyo-test';
 

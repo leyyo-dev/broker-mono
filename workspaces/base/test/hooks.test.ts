@@ -88,7 +88,7 @@ describe('broker hooks', () => {
     };
     brokers.hook(hook, { digestKey: KEY });
     const broker = SecretMemory.createSecret('events')
-      .configure({ user: 'yelmer', password: 'Fener77!!', retries: 2 })
+      .configure({ user: 'leyyo', password: 'Foobar123!!', retries: 2 })
       .attach();
     await broker.connect();
     await testTool.settle();
@@ -101,11 +101,11 @@ describe('broker hooks', () => {
     assert.equal(event.given, 'options');
     assert.equal(event.hasNative, false);
     testMatch.same(event.fields, {
-      user: 'yelmer',
-      password: sourceHookTool.digest('Fener77!!', KEY),
+      user: 'leyyo',
+      password: sourceHookTool.digest('Foobar123!!', KEY),
       retries: 2,
     });
-    assert.ok(!JSON.stringify(event).includes('Fener77'));
+    assert.ok(!JSON.stringify(event).includes('Foobar123'));
     testMatch.same(event.omitted, []);
     await broker.close();
     await testTool.settle();
@@ -121,7 +121,7 @@ describe('broker hooks', () => {
         opened.push(e);
       },
     });
-    const broker = SecretMemory.createSecret().configure({ password: 'Fener77!!' }).attach();
+    const broker = SecretMemory.createSecret().configure({ password: 'Foobar123!!' }).attach();
     await broker.connect();
     await testTool.settle();
     testMatch.same(opened[0]?.fields, {});

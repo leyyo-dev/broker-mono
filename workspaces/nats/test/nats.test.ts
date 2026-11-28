@@ -6,8 +6,8 @@ import { BrokerNats, natsCall } from '@leyyo/broker-nats';
 import { jetstreamManager } from '@nats-io/jetstream';
 import { connect } from '@nats-io/transport-node';
 
-// Runs against a real server with JetStream when BROKER_NATS_SERVERS is set (locally `my-nats`,
-// `127.0.0.1:14222`); skipped otherwise. Every run uses streams of its own and deletes them (with
+// Runs against a real server with JetStream when BROKER_NATS_SERVERS is set (locally `ly-nats`,
+// `127.0.0.1:44222`); skipped otherwise. Every run uses streams of its own and deletes them (with
 // their consumers).
 const servers = testTool.envOf('BROKER_NATS')['servers'];
 

@@ -206,15 +206,17 @@ to one of them is made in all four:
   closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
   `workspaces/base/test/contract.test.ts`, through the memory broker; the guard tests of every
   package are `guardSuite(...)`. Config sources, thrown errors, waits and the keys of a server
-  suite come from `testTool` of `@leyyo/core/testing`.
+  suite come from `testTool` of `@leyyo/core/testing`. The local containers are the `ly-*` ones of
+  leyyo/docker-compose (`test-containers/README.md`, with their Env blocks), started with
+  `docker compose -f ~/projects/leyyo/docker-compose/test-containers/compose.yaml --profile <name> up -d`.
   | Variable                          | Local container                                               |
   | --------------------------------- | ------------------------------------------------------------- |
-  | `BROKER_KAFKA_BROKERS`            | `my-kafka-test` (`localhost:9095`)                            |
-  | `BROKER_KAFKA_BROKERS` (Redpanda) | `my-redpanda` (`localhost:19092`)                             |
-  | `BROKER_RABBITMQ_URL`             | `my-rabbitmq`                                                 |
-  | `BROKER_NATS_SERVERS`             | `my-nats` (`127.0.0.1:14222`)                                 |
-  | `BROKER_AWS_ENDPOINT`             | `my-localstack`, with `BROKER_AWS_REGION`                     |
-  | `BROKER_GCP_EMULATOR_HOST`        | `my-pubsub-emulator`                                          |
+  | `BROKER_KAFKA_BROKERS`            | `ly-kafka-test` (`localhost:39095`)                           |
+  | `BROKER_KAFKA_BROKERS` (Redpanda) | `ly-redpanda` (`localhost:49092`)                             |
+  | `BROKER_RABBITMQ_URL`             | `ly-rabbitmq` (`127.0.0.1:35672`)                             |
+  | `BROKER_NATS_SERVERS`             | `ly-nats` (`127.0.0.1:44222`)                                 |
+  | `BROKER_AWS_ENDPOINT`             | `ly-localstack` (`127.0.0.1:34566`), with `BROKER_AWS_REGION` |
+  | `BROKER_GCP_EMULATOR_HOST`        | `ly-pubsub-emulator` (`127.0.0.1:38085`)                      |
   | `BROKER_AZURE_CONNECTION_STRING`  | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
 
 ## Notes from the todo (2026-11-09)

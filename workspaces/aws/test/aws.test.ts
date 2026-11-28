@@ -5,7 +5,7 @@ import { BrokerAws } from '@leyyo/broker-aws';
 import { sns, sqs } from '@leyyo/broker-aws/sdk';
 
 // Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.
-// `http://localhost:4566`; skipped otherwise. Every run uses topics and queues of its own and
+// `ly-localstack`, `http://127.0.0.1:34566`; skipped otherwise. Every run uses topics and queues of its own and
 // deletes them at the end.
 const env = testTool.envOf('BROKER_AWS');
 const endpoint = env['endpoint'];

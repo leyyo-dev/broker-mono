@@ -5,8 +5,8 @@ import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker/testing/suite';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
 
-// Runs against a real cluster when BROKER_KAFKA_BROKERS is set (locally `my-kafka-test`,
-// `localhost:9095`); skipped otherwise. Every run uses topics of its own and deletes them at the end.
+// Runs against a real cluster when BROKER_KAFKA_BROKERS is set (locally `ly-kafka-test`,
+// `localhost:39095`); skipped otherwise. Every run uses topics of its own and deletes them at the end.
 const brokers = testTool.envOf('BROKER_KAFKA')['brokers'];
 
 describe.skipIf(brokers === undefined)(

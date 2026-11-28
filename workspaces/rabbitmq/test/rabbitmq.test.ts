@@ -7,8 +7,8 @@ import { brokerSuite } from '@leyyo/broker/testing/suite';
 import { BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
 import { Connection } from 'rabbitmq-client';
 
-// Runs against a real server when BROKER_RABBITMQ_URL is set (locally `my-rabbitmq`, the URL of its
-// Env block in the Docker catalog); skipped otherwise. Every run uses exchanges and queues of its own
+// Runs against a real server when BROKER_RABBITMQ_URL is set (locally `ly-rabbitmq`, the URL of its
+// Env block in the leyyo catalog, leyyo/docker-compose); skipped otherwise. Every run uses exchanges and queues of its own
 // and deletes them at the end.
 const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 

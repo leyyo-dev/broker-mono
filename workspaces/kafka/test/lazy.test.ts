@@ -36,7 +36,7 @@ afterEach(async () => {
 
 describe('a Kafka broker opened on its first use', () => {
   test('[broker-t324] the library loads only when the broker opens; BROKER_KAFKA_EAGER and _LISTENERS are read from its config', async () => {
-    config.load({ sources: [testTool.source({ BROKER_KAFKA_BROKERS: 'localhost:9095' })] });
+    config.load({ sources: [testTool.source({ BROKER_KAFKA_BROKERS: 'localhost:39095' })] });
     const lazy = BrokerKafka.create().configure(BROKER_KAFKA_CONFIG).attach();
     const host = new BrokerHost();
     await host.connect();
@@ -52,7 +52,7 @@ describe('a Kafka broker opened on its first use', () => {
     config.load({
       sources: [
         testTool.source({
-          BROKER_KAFKA_BROKERS: 'localhost:9095',
+          BROKER_KAFKA_BROKERS: 'localhost:39095',
           BROKER_KAFKA_EAGER: 'true',
           BROKER_KAFKA_LISTENERS: 'off',
         }),
