@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/broker-azure",
-  "version": "2.0.23",
+  "version": "2.0.24",
   "description": "The Azure driver of the Leyyo broker: Service Bus topics and subscriptions",
   "keywords": [
     "leyyo",
     "broker",
     "azure",
     "service-bus",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

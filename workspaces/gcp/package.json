@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/broker-gcp",
-  "version": "2.0.25",
+  "version": "2.0.26",
   "description": "The Google Cloud driver of the Leyyo broker: Pub/Sub topics and subscriptions",
   "keywords": [
     "leyyo",
     "broker",
     "gcp",
     "pubsub",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/broker-rabbitmq",
-  "version": "2.0.23",
+  "version": "2.0.24",
   "description": "The RabbitMQ driver of the Leyyo broker, through rabbitmq-client",
   "keywords": [
     "leyyo",
     "broker",
     "rabbitmq",
     "amqp",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"

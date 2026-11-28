@@ -24,11 +24,14 @@
 🟩 broker
 🟩 nats
 🟩 jetstream
+🟩 experimental
 
 🟦 typescript
 
 🟥 x-be-component
 🟥 x-mr-child
+
+Stability: experimental — 0.x, no stability promise yet.
 
 # @leyyo/broker-nats
 

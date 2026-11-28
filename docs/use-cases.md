@@ -493,8 +493,9 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
   its first use, to test the lazy path.
 - `connectionScope` (`process`, `request`) is in the options already, so a driver that opens a
   client per request on an edge runtime comes later without changing the API; the open on the first
-  publish stays as it is. A broker of the `request` scope never opens at start, and a pulled
-  listener on one stops the start; a pushed listener is allowed.
+  publish stays as it is. A broker of the `request` scope never opens at start (also the memory
+  broker, which opens at start by default), a pulled listener on one stops the start, and a direct
+  `subscribe` in pull mode on one throws; a pushed listener or consumer is allowed.
 
 **broker-u327** broker-t319, broker-t320, broker-t321, broker-t322, broker-t324, broker-t325, broker-t330, broker-t331, broker-t332, broker-t333, broker-t334
 
@@ -510,6 +511,12 @@ request, and a broker of that scope still opens on its first publish.
 
 **broker-d366** broker-t362 — A pulled listener on a broker of the request scope: the start fails
 (`leyyo.broker.request-inbound`), also for a listener that is held back or lazy.
+
+**broker-d367** broker-t362 — A direct `subscribe` in pull mode on a broker of the request scope:
+refused (`leyyo.broker.request-inbound`); a consumer in push mode is allowed.
+
+**broker-e368** broker-t362 — A driver that opens at start by default (the memory driver) never
+opens at start under the request scope.
 
 ## Web pods and worker pods from one image
 

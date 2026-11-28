@@ -15,11 +15,14 @@
 🟩 leyyo
 🟩 broker
 🟩 events
+🟩 stable
 
 🟦 typescript
 
 🟥 x-be-component
 🟥 x-mr-child
+
+Stability: stable — follows semantic versioning from 1.0.
 
 # @leyyo/broker
 
@@ -274,7 +277,8 @@ config is loaded for a broker that reads its config.
   runs per request adds `request` to its `connectionScopes`.
 - The scope does not change when a broker opens: a `process` broker without listeners is still left
   for its first publish unless it is eager.
-- A broker of the `request` scope never opens at start: `eager: true` in its options, or
+- A broker of the `request` scope never opens at start, also on a driver that opens at start by
+  default (`BrokerMemory`): `eager: true` in its options, or
   `BROKER_{DRIVER}_EAGER` in its driver's config, is the developer error
   `leyyo.broker.eager-request`, at `.attach()` for options in code or at start for a config, and
   `BROKER_EAGER=true` fails the start with it too while such a broker is attached.
@@ -284,6 +288,9 @@ config is loaded for a broker that reads its config.
   while a client of that scope closes with its request. Pushed listeners
   (`listeners.useMode('push')`) take nothing from the broker and are allowed, so a broker of the
   `request` scope publishes, and takes messages only when a platform pushes them.
+- A direct `broker.subscribe(...)` in pull mode (the default) on a broker of the `request` scope
+  throws the same developer error, `leyyo.broker.request-inbound`, for the same reason; a consumer
+  with `mode: 'push'` is allowed.
 
 ## Listeners and producers
 
@@ -938,6 +945,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                        |
 | `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                       |
 | `leyyo.broker.request-inbound`         | The listener ${entry.name} consumes on ${entry.broker}, which opens a client per request |
+| `leyyo.broker.request-inbound`         | ${driver} (${this.name}) opens a client per request, so subscribe cannot pull on it      |
 | `leyyo.broker.reserved-header`         | The broker writes this header                                                            |
 | `leyyo.broker.unknown-topic`           | The consumer ${group} does not read ${topic}                                             |
 | `leyyo.broker.unsupported-scope`       | ${driver} (${this.name}) does not run with the connection scope ${scope}                 |
