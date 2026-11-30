@@ -876,7 +876,7 @@ export const OrderCreated = {
 ### Domain topics of the hub
 
 `brokerHubTopics(broker)` is where the hub of `@leyyo/core` hears the domain topics that services
-publish to each other (`{entity}.pair-changed`, `{catalog}.i18n-catalog-changed`):
+publish to each other (`{entity}.lookup-changed`, `{catalog}.i18n-catalog-changed`):
 
 ```ts
 import { hub } from '@leyyo/core';
