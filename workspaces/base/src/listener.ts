@@ -7,6 +7,8 @@ import {
   defineEndpoint,
   defineHost,
   DeveloperError,
+  isolated,
+  type IsolatedTarget,
   lazyFqnOf,
   lazyHost,
   lazyRecords,
@@ -76,7 +78,22 @@ interface LazyListener {
   readonly isRecorded: boolean;
   /** The compile options of `prepare`, which the load of the class uses. */
   compile: CompileOptions;
+  /**
+   * The class of a listener of `@Lazy() @Isolated()` (its record says `isolated`): every message
+   * runs in a worker thread of its own (`isolated.run`), which loads the class; this process never
+   * does.
+   */
+  readonly isolated?: IsolatedTarget;
 }
+
+/**
+ * A message of an isolated listener as it crosses into its worker thread: the message without its
+ * signal, which the worker thread takes from its call (`isolated.signal`).
+ */
+type IsolatedMessage = Omit<BrokerMessage, 'signal'>;
+
+/** The name of the invoker that runs a message of an isolated listener in its worker thread. */
+const EVENT_INVOKER = 'leyyo.broker.event';
 
 /** Options of `@Listener`; they hold for every event of the class. */
 export interface ListenerOptions {
@@ -722,6 +739,10 @@ class ListenerPoolImpl implements ListenerPool {
         options.topics,
         options.purpose ?? this._purposeOf(fqn.slice(fqn.lastIndexOf('.') + 1)),
         async (message) => {
+          if (declared.isolated !== undefined) {
+            await this._runIsolated(declared.isolated, message);
+            return;
+          }
           const loaded = await host.load(container === undefined ? {} : { container });
           if (!loaded.plans.has(message.topic)) {
             // Only for a stale record: a topic it subscribed that its class no longer handles. The
@@ -881,7 +902,78 @@ class ListenerPoolImpl implements ListenerPool {
       host: this._lazyHost(record.fqn),
       isRecorded: true,
       compile: {},
+      // The core registers an isolated record only with its URL.
+      ...(record.isolated === true && record.url !== undefined
+        ? { isolated: { fqn: record.fqn, url: record.url } }
+        : {}),
     };
+  }
+
+  /**
+   * Runs a message of an isolated listener in a worker thread of its own (`isolated.run` through
+   * the invoker `leyyo.broker.event`), in the event context the broker opened, which the worker
+   * thread takes over: the message's signal (its timeout, the stop of its consumer) aborts it. Its
+   * error is revived as its class and thrown, so the broker tries the message again or moves it to
+   * the dead letters, as for a listener loaded here.
+   */
+  private async _runIsolated(target: IsolatedTarget, message: BrokerMessage): Promise<void> {
+    const carried: IsolatedMessage = {
+      topic: message.topic,
+      key: message.key,
+      data: message.data,
+      dataVersion: message.dataVersion,
+      headers: message.headers,
+    };
+    await isolated.run(target, message.topic, [carried], {
+      invoker: EVENT_INVOKER,
+      signal: message.signal,
+    });
+  }
+
+  /**
+   * In the worker thread of an isolated listener: compiles the `@OnEvent` method of `topic` of the
+   * class and handles the message, as the main thread handles a message of a listener it loaded.
+   * @throws {DeveloperError} `leyyo.broker.lazy-not-a-listener`, `leyyo.broker.lazy-topics-mismatch`;
+   * the error of the method.
+   */
+  async runIsolated(cls: AnyClass, topic: string, carried: IsolatedMessage): Promise<void> {
+    const fqn = nameOf(cls);
+    if (!registry.has(cls, listenerDef)) {
+      throw new DeveloperError(
+        'leyyo.broker.lazy-not-a-listener',
+        `The isolated listener ${fqn} is not a class of @Listener`,
+        {
+          listener: fqn,
+          hint: 'The record of an isolated listener names its class by FQN; the worker thread loaded a class with that FQN which is no listener.',
+          fix: `@Fqn('${fqn}')\n@Lazy()\n@Isolated()\n@Listener()\nexport class ReportListener { @OnEvent('orders.order-created') async created(data: OrderCreatedDto) { ... } }`,
+        },
+      );
+    }
+    const entry = registry
+      .decoratorsOf(cls, { def: onEventDef })
+      .find((e) =>
+        (e.options as readonly MessagingTarget[]).some(
+          (t) => messagingPolicyTool.nameOf(t) === topic,
+        ),
+      );
+    if (entry === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.lazy-topics-mismatch',
+        `The class of the isolated listener ${fqn} handles no ${topic}`,
+        {
+          listener: fqn,
+          topic,
+          hint: 'The listener subscribed at start to the topics of its record; its class has no @OnEvent method of this one, so leyyo gen was not run after the class changed.',
+          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the messages in the dead letters can be replayed then.',
+        },
+      );
+    }
+    const plan = compileHandler(cls, entry.member ?? '', { joinScope: true });
+    const message: BrokerMessage = {
+      ...carried,
+      signal: isolated.signal ?? new AbortController().signal,
+    };
+    await this._handle(new Map([[topic, plan]]), message);
   }
 
   /**
@@ -993,8 +1085,15 @@ class ListenerPoolImpl implements ListenerPool {
   }
 }
 
+const listenersImpl = new ListenerPoolImpl();
 /** The listeners of the process. */
-export const listeners: ListenerPool = new ListenerPoolImpl();
+export const listeners: ListenerPool = listenersImpl;
+
+// The worker thread of an isolated listener imports this package with the class (its `@Listener`),
+// so the invoker that handles its messages is there.
+isolated.$leyyo.defineInvoker(EVENT_INVOKER, (cls, topic, args) =>
+  listenersImpl.runIsolated(cls, topic, args[0] as IsolatedMessage),
+);
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.broker.listeners', () => {

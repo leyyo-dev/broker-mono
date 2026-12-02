@@ -1308,12 +1308,18 @@ export abstract class BrokerBase<
    * fails again goes back to the dead letters). Each one is sent before it leaves the dead letters:
    * a stop between the two sends it twice, never loses it. Ends after `limit` messages or when
    * none came for `idleMs`. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
-   * once the cause of the failures is fixed; never by a service while it serves.
+   * once the cause of the failures is fixed; never by a service while it serves. In an isolated
+   * worker it runs on the main thread's broker of the same name (`leyyo.broker.replay`), which
+   * answers its result or its error; an abort of the worker's call never stops it there.
    * @throws {DeveloperError} `leyyo.broker.invalid-topic` for a `.dlq` topic or an invalid one,
    * `leyyo.broker.invalid-options` for a limit or wait that is not a positive integer.
    * @throws {BrokerUnavailableError} When the broker does not take them.
    */
   async replay(topic: string, options: ReplayOptions = {}): Promise<ReplayResult> {
+    if (brokerRelay.isActive) {
+      // An isolated worker replays through the main thread's open connection (common-1683).
+      return brokerRelay.replay(this.name, topic, options);
+    }
     this._checkTopic(topic, false, true);
     const limit = options.limit ?? Number.POSITIVE_INFINITY;
     const idleMs = options.idleMs ?? REPLAY_IDLE_MS;
@@ -1421,8 +1427,18 @@ export abstract class BrokerBase<
     return { topic, moved: Math.min(moved, limit) };
   }
 
-  /** Creates topics that are missing; for setup commands and tests. */
+  /**
+   * Creates topics that are missing; for setup commands and tests. In an isolated worker it runs
+   * on the main thread's broker of the same name (`leyyo.broker.ensure-topics`).
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`.
+   * @throws {BrokerUnavailableError} When the broker does not take them.
+   */
   async ensureTopics(topics: readonly string[]): Promise<void> {
+    if (brokerRelay.isActive) {
+      // An isolated worker creates them through the main thread's open connection (common-1683).
+      await brokerRelay.ensureTopics(this.name, topics);
+      return;
+    }
     topics.forEach((t) => {
       this._checkTopic(t, true, false);
     });

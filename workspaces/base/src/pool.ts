@@ -7,7 +7,9 @@ import {
   messagingCommandTool,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
+import { BrokerRelayed } from './broker-relayed.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
+import { brokerRelay } from './relay.ts';
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -25,11 +27,18 @@ if (!stereotypes.has('broker')) {
 /** The brokers of the process, by name. */
 export interface BrokerPool {
   /**
-   * The broker of the name (`main` when none is given).
-   * @throws {DeveloperError} `leyyo.broker.not-found` when there is none.
+   * The broker of the name (`main` when none is given). In an isolated worker of `@leyyo/core` it
+   * is a broker that stands for the main thread's broker of the name, whatever the worker
+   * attached, and opens no connection: its `publish`, `publishMany`, `ensureTopics` and `replay`
+   * run on the main thread (the relay of the broker), which answers `leyyo.broker.not-found` for a
+   * name it has not; `connect`, `subscribe` and `native` throw `leyyo.broker.worker-call`.
+   * @throws {DeveloperError} `leyyo.broker.not-found` when there is none (on the main thread).
    */
   get(name?: string): BrokerBase;
-  /** The broker of the name, or `undefined`. */
+  /**
+   * The broker of the name, or `undefined`. In an isolated worker it is the broker of `get`, which
+   * stands for the main thread's broker of the name.
+   */
   find(name?: string): BrokerBase | undefined;
   /** Every broker, in the order they were attached. */
   list(): BrokerBase[];
@@ -105,8 +114,13 @@ class BrokerPoolImpl implements BrokerPool {
 
   private readonly _brokers = new Map<string, BrokerBase>();
   private readonly _pending = new Set<object>();
+  /** The brokers of an isolated worker that stand for the main thread's, by name. */
+  private readonly _relayed = new Map<string, BrokerBase>();
 
   get(name = BROKER_DEFAULT_NAME): BrokerBase {
+    if (brokerRelay.isActive) {
+      return this._relayedOf(name);
+    }
     const found = this._brokers.get(name);
     if (found === undefined) {
       throw new DeveloperError('leyyo.broker.not-found', 'No broker of this name', {
@@ -120,6 +134,9 @@ class BrokerPoolImpl implements BrokerPool {
   }
 
   find(name = BROKER_DEFAULT_NAME): BrokerBase | undefined {
+    if (brokerRelay.isActive) {
+      return this._relayedOf(name);
+    }
     return this._brokers.get(name);
   }
 
@@ -134,7 +151,22 @@ class BrokerPoolImpl implements BrokerPool {
   $testReset(): void {
     this._brokers.clear();
     this._pending.clear();
+    this._relayed.clear();
     brokerHooks.$testReset();
+  }
+
+  /**
+   * The broker of an isolated worker that stands for the main thread's broker of the name, made
+   * once per name: a worker opens no connection (common-1683).
+   * @throws {DeveloperError} `leyyo.broker.invalid-name` for a name that is not kebab-case.
+   */
+  private _relayedOf(name: string): BrokerBase {
+    let found = this._relayed.get(name);
+    if (found === undefined) {
+      found = new BrokerRelayed(name);
+      this._relayed.set(name, found);
+    }
+    return found;
   }
 
   /** Remembers a setup until it is attached. */

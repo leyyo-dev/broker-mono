@@ -366,10 +366,13 @@ Each driver's README has its options, its mapping and its errors. The choices:
     costs about 30 µs a publish against the tens of milliseconds a worker costs anyway. The data
     crosses as the JSON the connection would send, not as a structured clone, which would drop the
     methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
-    worker, in the context of its call. Only the producers are relayed; the calls that read or
-    manage the server (`ensureTopics`, `replay`) stay on the main thread, and a publish the main
-    thread began is not stopped by an abort of the worker's call, since it may already be on the
-    wire.
+    worker, in the context of its call. A publish the main thread began is not stopped by an
+    abort of the worker's call, since it may already be on the wire. Since 2026-12-02
+    (common-1683, the user's decisions) `ensureTopics` and `replay` are relayed too
+    (`leyyo.broker.ensure-topics`, `leyyo.broker.replay`), and `brokers.get(name)` in a worker
+    answers a broker that stands for the main thread's of the name and opens nothing, so code
+    written for the main thread runs in a worker as it is; the relay handlers never pass the abort
+    of the worker's call into the call they run.
 22. **Messages pushed by a platform** (2026-11-28, broker-30): where a platform hands the
     messages over (an edge queue consumer, a function triggered by a topic, a push subscription),
     a listener of `mode: 'push'` starts no consumer of the driver and opens nothing at start; the
@@ -384,3 +387,10 @@ Each driver's README has its options, its mapping and its errors. The choices:
     read them. A batch runs in order, as a consumer of the driver keeps the order of a key. A
     broadcast is never pushed (a platform hands a message to one place), and Leyyo's own topics
     stay pulled. Queue's `workers.deliver` (leyyo/queue-mono) is the same shape for jobs.
+23. **An isolated listener runs each message in a worker** (2026-12-02, common-1682): a listener
+    marked `@Lazy() @Isolated()` is subscribed from its record on the main thread and runs every
+    message in a worker thread of its own through the invoker `leyyo.broker.event`, as queue's
+    `@Lazy() @Isolated()` workers run their jobs (`leyyo.queue.job`). The main thread keeps the
+    consumer, the retries and the dead letters, so the worker only runs the method; the message's
+    signal aborts the worker. It is opt-in per class: a message costs 80-170 ms of worker start,
+    worth it only for a rare heavy message whose imports should not stay in every pod.

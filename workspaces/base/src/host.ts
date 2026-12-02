@@ -31,7 +31,7 @@ import { brokerRelay } from './relay.ts';
  */
 @Injectable()
 export class BrokerHost {
-  /** Removes the main thread's side of the relay of isolated workers. */
+  /** Removes the main thread's side of the relays of isolated workers. */
   private _unserve: (() => void) | undefined;
 
   /**
@@ -45,9 +45,9 @@ export class BrokerHost {
    * while one of them fails; a developer error drops it; its check is `DOWN` meanwhile). In a task
    * of `leyyo run` the listeners are not mounted (`tasks.isTask`): the producers are declared and
    * the task may publish, but nothing takes messages. It also registers the main thread's side of
-   * the relay that publishes for isolated workers (`isolated.relay` of `@leyyo/core`); in an
-   * isolated worker it does nothing: the worker opens no broker, mounts no listener, and its
-   * publishes go to the main thread.
+   * the relays of isolated workers (`isolated.relay` of `@leyyo/core`): `leyyo.broker.publish`,
+   * `leyyo.broker.ensure-topics` and `leyyo.broker.replay`; in an isolated worker it does nothing:
+   * the worker opens no broker, mounts no listener, and its broker calls go to the main thread.
    * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a broker of
    * the request scope, and the checks of `listeners.prepare` (`leyyo.broker.request-inbound`) and
    * `listeners.mount`.

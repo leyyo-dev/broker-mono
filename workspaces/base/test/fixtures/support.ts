@@ -96,7 +96,11 @@ export class RefusingBroker extends BrokerMemory {
     );
   }
 
+  /** Sends begun, counted before they wait for `sendGate`. */
+  sendsBegun = 0;
+
   protected override async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
+    this.sendsBegun++;
     await this.sendGate;
     if (this.failSend !== undefined) {
       throw this.failSend;
