@@ -117,7 +117,12 @@ describe('brokers opened on their first use', () => {
       assert.equal(open.mock.calls.length, 1);
       assert.equal(main.native.get('orders.order-created')?.length, 3);
       assert.equal(connections.find('broker', 'main')?.isIdle, false);
-      await check.check(new AbortController().signal);
+      // Opened, the broker is checked as usual: its server answers the ping.
+      const answers = vi.spyOn(main, 'answer');
+      const after = await check.check(new AbortController().signal);
+      // A check that ran and found nothing to add answers nothing: `UP`, without `idle`.
+      assert.equal(after, undefined);
+      assert.equal(answers.mock.calls.length, 1);
     } finally {
       await host.close();
     }
@@ -420,5 +425,97 @@ describe('brokers opened on their first use', () => {
       testTool.codeOf(() => lazy.native),
       'leyyo.broker.not-open',
     );
+  });
+  test('[broker-t371] a stop closes only the brokers that opened; one never opened stays closed and fails its calls after the stop', async () => {
+    config.load({ sources: [testTool.source()] });
+    const closed: string[] = [];
+    brokers.hook({
+      closed: (e) => {
+        closed.push(e.name);
+      },
+    });
+    const used = BrokerMemory.create('used').configure({ eager: false }).attach();
+    const unused = BrokerMemory.create('unused').configure({ eager: false }).attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({ eager: false }).attach();
+    const opens = [used, unused].map((b) => vi.spyOn(b, 'connect'));
+    const host = new BrokerHost();
+    await host.connect();
+    await used.publish('orders.order-created', { data: 1 });
+    await host.close();
+    await testTool.settle();
+    // `events` opened at start for its listener; `unused` never opened, so it tells no close.
+    testMatch.same(closed.sort(), ['events', 'used']);
+    testMatch.same([used.isConnected, unused.isConnected], [false, false]);
+    // After the stop a broker never opens again, opened before or not.
+    await assert.rejects(
+      unused.publish('orders.order-created', { data: 2 }),
+      BrokerUnavailableError,
+    );
+    await assert.rejects(used.publish('orders.order-created', { data: 3 }), BrokerUnavailableError);
+    testMatch.same(
+      opens.map((o) => o.mock.calls.length),
+      [1, 0],
+    );
+  });
+
+  test('[broker-t372] a broker opened on its first use is checked like an eager one: a server cut off after it opened makes its check fail', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const main = FlakyBroker.flaky().configure({ eager: false }).attach();
+    // The listener of broker-t321 is still bound to the broker `events`.
+    BrokerMemory.create('events').configure({}).attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      const check = infra.checks.get('broker-main');
+      assert.ok(check !== undefined);
+      // Never opened: UP without asking the server, cut off or not.
+      main.isDropped = true;
+      testMatch.same(await check.check(new AbortController().signal), {
+        status: 'UP',
+        details: { connection: 'idle' },
+      });
+      main.isDropped = false;
+      await main.publish('orders.order-created', { data: 1 });
+      const after = await check.check(new AbortController().signal);
+      // A check that ran and found nothing to add answers nothing: `UP`, without `idle`.
+      assert.equal(after, undefined);
+      main.isDropped = true;
+      await assert.rejects(check.check(new AbortController().signal), BrokerUnavailableError);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t373] a held listener started while its lazy optional broker is down waits, and the restore of the connection subscribes it once the broker is back', async () => {
+    config.load({ sources: [testTool.source()] });
+    vi.useFakeTimers();
+    const events = FlakyBroker.flaky('events')
+      .configure({ listeners: false, eager: false })
+      .optional()
+      .attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      assert.equal(events.isConnected, false);
+      testMatch.same(listeners.held('events'), ['AuditListener']);
+      events.failOpen = new Error('connection refused');
+      await listeners.start('events');
+      // The broker is down: the listener waits for it instead of failing the start.
+      assert.equal(connections.find('broker', 'events')?.isUp, false);
+      testMatch.same(listeners.waiting('events'), ['AuditListener']);
+      testMatch.same(listeners.held('events'), []);
+      events.failOpen = undefined;
+      await vi.advanceTimersByTimeAsync(1000);
+      assert.equal(events.isConnected, true);
+      testMatch.same(listeners.waiting('events'), []);
+      assert.equal(listeners.list().length, 1);
+      await events.publish('audits.entry-written', { data: 'restored' });
+      await events.drain();
+      testMatch.same(got.at(-1), 'restored');
+    } finally {
+      await host.close();
+    }
   });
 });

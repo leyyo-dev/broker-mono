@@ -36,6 +36,22 @@ fails, and goes to `<topic>.dlq` at the end. Where a platform pushes the message
 queue consumer, a push subscription), the listeners run in push mode and take them through
 `listeners.deliver(...)`. Each workspace versions on its own.
 
+**Behaviour change (2026-11-27, broker-308): a start no longer fails when a broker is down.** A
+broker without listeners is not opened at start, so an unreachable server or a wrong secret no
+longer stops the start; its first publish fails instead (`BrokerUnavailableError`, or the
+driver's authentication error). What tells it now:
+
+- the log: `connection left for its first use` (`info`, once per broker at start) and
+  `connection opened on its first use` (`info`, at its first open), both with `area: 'broker'`
+  and the broker's name; a failed open of an optional broker is logged as `connection down`;
+- readiness: the check `broker-<name>` answers `UP` with `{ connection: 'idle' }` until the first
+  use, then pings the server like the check of an eager broker, so a server lost after the first
+  use shows there;
+- `.configure({ eager: true })`, `BROKER_<DRIVER>_EAGER=true` or `BROKER_EAGER=true` bring back the
+  open at start, and with it the failed start, where a late credential error matters more.
+
+The config of every broker is still read at start: a wrong or missing key still stops it.
+
 | Workspace | Folder                | Package                  | What it is                                                            |
 | --------- | --------------------- | ------------------------ | --------------------------------------------------------------------- |
 | base      | `workspaces/base`     | `@leyyo/broker`          | the broker base and a memory broker                                   |

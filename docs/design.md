@@ -321,6 +321,15 @@ Each driver's README has its options, its mapping and its errors. The choices:
     first use and its driver loads its library then, so a publish-only pod that never publishes
     never connects nor loads the client; its config is still checked at start. `eager` and
     `BROKER_EAGER` bring the start-time open back where a late credential error matters more.
+    **A behaviour change**: before it, a broker that was down or refused its credentials stopped
+    the start (a required one) and so failed the rollout; now the start passes and the first
+    publish fails. What replaces that signal: the `info` lines `connection left for its first use`
+    at start and `connection opened on its first use` at the first open (`connections` of
+    `@leyyo/core`), the failed call itself (`BrokerUnavailableError`, logged where it is handled,
+    and `connection down` for an optional broker), and the check `broker-<name>`, which answers
+    `UP` with `{ connection: 'idle' }` before the first use (readiness does not wait for a client
+    the pod may never need) and pings the server afterwards like any other. A service that must
+    not roll out with a broken broker sets `eager: true` (or `BROKER_EAGER=true`).
 13. **The cloud SDKs only from `/sdk`** (2026-11-27): importing a driver loads no SDK. This was
     breaking: a project that imported `sns`, `sqs`, `pubsub` or `serviceBus` from the main entry
     imports it from `/sdk`.
