@@ -83,6 +83,12 @@ this file gathers the reasons.
 - A required broker whose first open fails fails that call with `BrokerUnavailableError` and is not
   marked down, so its next use tries again. An optional one (`.optional()`) is marked down, fails
   its calls at once and is opened again in the background; its listeners subscribe once it is back.
+  The listeners come back through `ConnectionSpec.restore` of `@leyyo/core` (common-1590, 2026-12-02): the
+  core runs the host's restore each time the connection is back, by a background try or by an
+  operation's success, and runs it again with backoff while it fails, whatever the error; before,
+  the probe mounted them and one error other than a 503 dropped them for good while the health
+  check said `UP` (review 2: 10a-01, 10b-02, 10c-01, 10d-03). The check is `DOWN` while one waits
+  (`waiting`, `connection: 'restoring'`); a developer error is dropped and logged.
 - `BrokerBase.connect()` runs the driver's `open()`; drivers implement `open()` and `disconnect()`,
   never `connect()`. The close of the driver is bounded by `callTimeoutMs`, so a half-open socket
   never holds the shutdown until SIGKILL.

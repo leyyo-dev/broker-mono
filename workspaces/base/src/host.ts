@@ -39,13 +39,15 @@ export class BrokerHost {
    * prepares the listeners, opens the brokers a listener uses and the eager ones
    * (`.configure({ eager: true })`, `BROKER_<DRIVER>_EAGER`, `BROKER_EAGER`), declares the
    * producers, then subscribes the listeners. Any other broker opens on its first publish (its
-   * driver loads its library then), and its health check is `UP` until then. A required broker
-   * that fails stops the start; an optional one (`.optional()`) is tried again in the background,
-   * and its listeners subscribe once it is back. In a task of `leyyo run` the listeners are not
-   * mounted (`tasks.isTask`): the producers are declared and the task may publish, but nothing
-   * takes messages. It also registers the main thread's side of the relay that publishes for
-   * isolated workers (`isolated.relay` of `@leyyo/core`); in an isolated worker it does nothing:
-   * the worker opens no broker, mounts no listener, and its publishes go to the main thread.
+   * driver loads its library then), and its health check is `UP` until then. A required broker that
+   * fails stops the start; an optional one (`.optional()`) is tried again in the background, and
+   * its listeners subscribe once it is back (the restore of its connection, run again with backoff
+   * while one of them fails; a developer error drops it; its check is `DOWN` meanwhile). In a task
+   * of `leyyo run` the listeners are not mounted (`tasks.isTask`): the producers are declared and
+   * the task may publish, but nothing takes messages. It also registers the main thread's side of
+   * the relay that publishes for isolated workers (`isolated.relay` of `@leyyo/core`); in an
+   * isolated worker it does nothing: the worker opens no broker, mounts no listener, and its
+   * publishes go to the main thread.
    * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a broker of
    * the request scope, and the checks of `listeners.prepare` (`leyyo.broker.request-inbound`) and
    * `listeners.mount`.
@@ -100,7 +102,8 @@ export class BrokerHost {
       area: 'broker',
       name: broker.name,
       open: () => broker.connect(),
-      probe: () => this._probe(broker),
+      probe: () => connections.probe(broker),
+      restore: () => this._restore(broker.name),
       unavailable: () => new BrokerUnavailableError({ broker: broker.name, op: 'down' }),
       direction: broker.direction,
       isEager: broker.$leyyo.isEager(),
@@ -128,9 +131,10 @@ export class BrokerHost {
   }
 
   /**
-   * The consumers of a broker for its check: `DOWN` when one is down, with every consumer and the
-   * listeners held back (waiting for `listeners.start`, never down) in the details; nothing
-   * (`UP`) when the pod has neither.
+   * The consumers of a broker for its check: `DOWN` when one is down or a listener still waits
+   * for the broker (`waiting`), with every consumer, the listeners held back (waiting for
+   * `listeners.start`, never down) and the waiting ones in the details; nothing (`UP`) when the
+   * pod has none of them.
    */
   private async _consumersOf(
     broker: BrokerBase,
@@ -138,12 +142,18 @@ export class BrokerHost {
   ): Promise<{ status: 'UP' | 'DOWN'; details: Record<string, unknown> } | undefined> {
     const consumers = await broker.consumers(signal);
     const held = this._heldOf(broker.name);
-    if (consumers.length === 0 && held === undefined) {
+    const waiting = listeners.waiting(broker.name);
+    if (consumers.length === 0 && held === undefined && waiting.length === 0) {
       return undefined;
     }
     return {
-      status: consumers.some((c) => c.status === 'down') ? 'DOWN' : 'UP',
-      details: { ...(consumers.length === 0 ? {} : { consumers }), ...held },
+      // A listener still waiting while the broker answers takes nothing: the check is DOWN.
+      status: consumers.some((c) => c.status === 'down') || waiting.length > 0 ? 'DOWN' : 'UP',
+      details: {
+        ...(consumers.length === 0 ? {} : { consumers }),
+        ...held,
+        ...(waiting.length === 0 ? {} : { waiting }),
+      },
     };
   }
 
@@ -154,15 +164,13 @@ export class BrokerHost {
   }
 
   /**
-   * Tells whether a broker known to be down is back; once it is, the listeners that waited for it
-   * subscribe (not in a task of `leyyo run`).
+   * Subscribes the listeners that waited for a broker that was down (not in a task of `leyyo
+   * run`): the restore of its connection, run by the core each time it is back and again with
+   * backoff while one of them fails.
    */
-  private async _probe(broker: BrokerBase): Promise<void> {
-    await connections.probe(broker);
-    // Up before the listeners subscribe, or their calls would fail at once again.
-    connections.find('broker', broker.name)?.report();
+  private async _restore(broker: string): Promise<void> {
     if (!tasks.isTask) {
-      await listeners.mountWaiting(broker.name);
+      await listeners.mountWaiting(broker);
     }
   }
 

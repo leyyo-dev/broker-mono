@@ -277,11 +277,17 @@ export interface ListenerPool {
   /** The listener classes held back at start, of one broker or of all, not started yet. */
   held(broker?: string): readonly string[];
   /**
-   * Subscribes the listeners of an optional broker that was down when they were mounted;
-   * `BrokerHost` calls it once the broker is back. A listener whose broker is still down keeps
-   * waiting.
+   * Subscribes the listeners of an optional broker that was down when they were mounted: the
+   * restore of the broker's connection (`ConnectionSpec.restore` of `@leyyo/core`), run by the core
+   * each time it is back. A listener that cannot subscribe keeps waiting; the first error comes
+   * out, so the core runs it again with backoff (an unavailable error marks the broker down, and
+   * its return runs it again). A developer error (a mistake of the setup) never heals: that
+   * listener is dropped and logged as `error`.
+   * @throws {Error} the first error of a listener that could not subscribe.
    */
   mountWaiting(broker: string): Promise<void>;
+  /** The listener classes waiting for their broker to take them, of one broker or of all. */
+  waiting(broker?: string): readonly string[];
   /**
    * Sets how the next `mount` subscribes the listeners when its options say nothing: `push` where
    * a platform hands the messages over (an edge queue consumer, a function triggered by a topic, a
@@ -522,6 +528,7 @@ class ListenerPoolImpl implements ListenerPool {
   }
 
   async mountWaiting(broker: string): Promise<void> {
+    let failure: { readonly error: unknown } | undefined;
     for (const entry of this._waiting.filter((w) => w.broker === broker)) {
       try {
         const subscription = await brokers.get(broker).subscribe(entry.options);
@@ -529,13 +536,29 @@ class ListenerPoolImpl implements ListenerPool {
         this._add(entry, subscription);
       } catch (e) {
         if (this._isDown(broker, e)) {
-          // Down again: the broker is tried again in the background and comes back here.
-          return;
+          // Down again: the core marks it down and runs this again once it is back.
+          throw e;
         }
-        this._waiting.splice(this._waiting.indexOf(entry), 1);
-        log.error('a listener could not subscribe', e, { broker, listener: entry.name });
+        if (e instanceof DeveloperError) {
+          // A mistake of the setup never heals by trying again: dropped, loudly.
+          this._waiting.splice(this._waiting.indexOf(entry), 1);
+          log.error('a listener could not subscribe', e, { broker, listener: entry.name });
+          continue;
+        }
+        // Kept waiting, never dropped: the core runs this again with backoff.
+        log.debug('a listener could not subscribe', e, { broker, listener: entry.name });
+        failure ??= { error: e };
       }
     }
+    if (failure !== undefined) {
+      throw failure.error;
+    }
+  }
+
+  waiting(broker?: string): readonly string[] {
+    return this._waiting
+      .filter((w) => broker === undefined || w.broker === broker)
+      .map((w) => w.name);
   }
 
   async deliver(options: ListenerDeliverOptions): Promise<DeliveryOutcome[]> {

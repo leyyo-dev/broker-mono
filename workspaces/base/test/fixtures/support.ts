@@ -31,6 +31,8 @@ export async function openMemory(
 export class FlakyBroker extends BrokerMemory {
   failOpen: Error | undefined;
   isDropped = false;
+  /** The error its consumers fail to start with while set (another than `isDropped`'s). */
+  failConsume: Error | undefined;
 
   /** The setup of a flaky broker. */
   static flaky(name?: string): BrokerSetup<FlakyBroker, BrokerMemoryOptions> {
@@ -54,6 +56,9 @@ export class FlakyBroker extends BrokerMemory {
   }
 
   protected override consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    if (this.failConsume !== undefined) {
+      return Promise.reject(this.failConsume);
+    }
     return this.isDropped ? this._dropped('subscribe') : super.consume(options);
   }
 
