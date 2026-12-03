@@ -1,4 +1,10 @@
-import { DeveloperError, logger, systemInfo } from '@leyyo/core';
+import {
+  DeveloperError,
+  logger,
+  systemInfo,
+  transportPolicy,
+  type TransportTls,
+} from '@leyyo/core';
 import {
   BrokerAuthenticationError,
   BrokerBase,
@@ -124,6 +130,19 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   ) {
     super('kafka', name, settings, library);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: BrokerKafkaOptions): BrokerKafkaOptions {
+    this._checkTransport(values);
+    return values;
   }
 
   /**
@@ -157,7 +176,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         fix: `Set BROKER_KAFKA_BROKERS=h1:9092;h2:9092 (BROKER_KAFKA_<NAME>_BROKERS for "${this.name}"), or .configure({ brokers: ['localhost:9092'] }).`,
       });
     }
-    const own = { brokers, clientId, ssl };
+    const own = { brokers, clientId, ...(ssl === undefined ? {} : { ssl }) };
     this.warnOverridden(own, this._library);
     // Loaded on the first open: an application whose broker never opens never loads librdkafka.
     const { default: confluent } = await import('@confluentinc/kafka-javascript');
@@ -167,7 +186,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         ...this._library,
         clientId: clientId ?? this._library.clientId ?? systemInfo.serviceName ?? 'leyyo',
         brokers: [...brokers],
-        ...(ssl === undefined ? {} : { ssl }),
+        ...this._sslOf(brokers, ssl),
       },
     });
     const producer = kafka.producer({ kafkaJS: { ...PRODUCER_SETTINGS } });
@@ -182,6 +201,50 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       throw e;
     }
     this._connected = { kafka, producer, admin };
+  }
+
+  /**
+   * The `ssl` of the client: the one of the options; when missing, `true` when a broker is off
+   * loopback, else the `ssl` of `.native(...)` (plain text without one). The library takes `ssl`
+   * as a boolean only, and librdkafka verifies the certificate with it.
+   */
+  private _sslOf(
+    brokers: readonly string[],
+    ssl: boolean | undefined,
+  ): Pick<BrokerKafkaNative, 'ssl'> {
+    if (ssl !== undefined) {
+      return { ssl };
+    }
+    if (brokers.some((b) => !transportPolicy.isLoopback(b))) {
+      return { ssl: true };
+    }
+    const own = this._library.ssl;
+    return own === undefined ? {} : { ssl: own };
+  }
+
+  /**
+   * Reports every bootstrap broker to the transport policy of `@leyyo/core` (common-1660): off
+   * loopback the connection goes with TLS and the certificate verified (SASL sends its
+   * credentials over it), unless it has an exception (`insecure`). The brokers the cluster
+   * announces later are reached with the same `ssl`, but their addresses are not checked.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: BrokerKafkaOptions): void {
+    const { ssl } = this._sslOf(options.brokers, options.ssl);
+    // The kafkaJS block takes no TLS object, so the check of the certificate cannot be turned
+    // off there: `ssl: true` is always verified.
+    const tls: TransportTls = ssl === true ? 'verified' : 'none';
+    for (const broker of options.brokers) {
+      transportPolicy.check({
+        kind: 'kafka',
+        name: this.name,
+        address: broker,
+        tls,
+        hasCredentials: this._library.sasl !== undefined,
+        insecure: options.insecure,
+        setting: 'BROKER_KAFKA_SSL, or BROKER_KAFKA_INSECURE_REASON',
+      });
+    }
   }
 
   protected async disconnect(): Promise<void> {

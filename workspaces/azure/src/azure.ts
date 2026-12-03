@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { connections, DeveloperError, logger } from '@leyyo/core';
+import { connections, DeveloperError, logger, transportPolicy } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -143,6 +143,82 @@ export class BrokerAzure extends BrokerBase<
   ) {
     super('azure-servicebus', name, settings, library);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: BrokerAzureConf): BrokerAzureOptions {
+    const options = super.toOptions(values);
+    this._checkTransport(options);
+    return options;
+  }
+
+  /**
+   * Reports the clients to the transport policy of `@leyyo/core` (common-1660). The Service Bus
+   * library always uses TLS with the certificate verified (AMQP on 5671, the administration over
+   * https), whatever the scheme of `Endpoint` (`sb://`), except for a connection string with
+   * `UseDevelopmentEmulator` (any value, as the library reads it), which goes in plain text (AMQP
+   * on 5672, http). Such a string goes to loopback only, unless the broker has an exception
+   * (`insecure`). The messages and the administration are each reported, by the host of
+   * `Endpoint` (or the namespace).
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: BrokerAzureOptions): void {
+    const { connectionString, adminConnectionString, namespace } = options;
+    const main =
+      connectionString !== undefined && connectionString !== '' ? connectionString : undefined;
+    const admin =
+      adminConnectionString !== undefined && adminConnectionString !== ''
+        ? adminConnectionString
+        : main;
+    for (const [kind, given] of [
+      ['servicebus', main],
+      ['servicebus-admin', admin],
+    ] as const) {
+      const parts = given === undefined ? undefined : this._partsOf(given);
+      const address = parts?.endpoint ?? namespace;
+      if (address === undefined || address.trim() === '') {
+        continue;
+      }
+      transportPolicy.check({
+        kind,
+        name: this.name,
+        address,
+        tls: parts?.isEmulator === true ? 'none' : 'verified',
+        hasCredentials: true,
+        insecure: options.insecure,
+        setting:
+          'BROKER_AZURE_CONNECTION_STRING (without UseDevelopmentEmulator), or BROKER_AZURE_INSECURE_REASON',
+      });
+    }
+  }
+
+  /**
+   * `Endpoint` of a connection string and whether it has `UseDevelopmentEmulator`, read as the
+   * library reads them (`key=value` pairs separated by `;`, the keys as written).
+   */
+  private _partsOf(connectionString: string): {
+    endpoint: string | undefined;
+    isEmulator: boolean;
+  } {
+    const values = new Map<string, string>();
+    for (const pair of connectionString.split(';')) {
+      const at = pair.indexOf('=');
+      if (at > 0) {
+        values.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+      }
+    }
+    const emulator = values.get('UseDevelopmentEmulator');
+    return {
+      endpoint: values.get('Endpoint'),
+      isEmulator: emulator !== undefined && emulator !== '',
+    };
   }
 
   /** The subscription of a group: its name, or within 50 characters with a hash at the end. */

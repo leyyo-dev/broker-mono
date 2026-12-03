@@ -1,4 +1,11 @@
-import { Alias, Config, Field, Sealed } from '@leyyo/core';
+import {
+  Alias,
+  Config,
+  Field,
+  Sealed,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import { gcpCredentials, type GcpCredentialsOptions } from '@leyyo/cloud-gcp';
 
@@ -12,7 +19,10 @@ export const BROKER_GCP_CONFIG = 'leyyo.broker.gcp.BrokerGcpConfig';
  * authClient, ... })` win.
  */
 export interface BrokerGcpOptions extends BrokerOptions, GcpCredentialsOptions {
-  /** `host:port` of the Pub/Sub emulator, for local runs. */
+  /**
+   * `host:port` of the Pub/Sub emulator, for local runs; plain text, so on loopback only, or with
+   * `insecure`.
+   */
   readonly emulatorHost?: string | undefined;
   /** Messages a consumer handles at once; 1 when missing, one after the other. */
   readonly concurrency?: number | undefined;
@@ -22,6 +32,13 @@ export interface BrokerGcpOptions extends BrokerOptions, GcpCredentialsOptions {
    * throughput, no order.
    */
   readonly ordering?: boolean | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): the emulator (the
+   * `emulatorHost`, or an `apiEndpoint` of `.native(...)` the library takes for one) speaks plain
+   * text, so off loopback it needs `insecure: { reason }`. The reason is required in `staging` and
+   * `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -70,4 +87,6 @@ export class BrokerGcpConfig extends gcpCredentials.fieldsOf(Object) implements 
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_GCP_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

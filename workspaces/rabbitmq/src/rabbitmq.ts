@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { closing, connections, DeveloperError, logger, systemInfo } from '@leyyo/core';
+import {
+  closing,
+  connections,
+  DeveloperError,
+  logger,
+  systemInfo,
+  transportPolicy,
+  type TransportTls,
+} from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -102,6 +110,51 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   ) {
     super('rabbitmq', name, settings, library);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: BrokerRabbitmqOptions): BrokerRabbitmqOptions {
+    this._checkTransport(values);
+    return values;
+  }
+
+  /**
+   * Reports the connection to the transport policy of `@leyyo/core` (common-1660): off loopback it
+   * goes over `amqps://` (or the `tls` of `.native(...)`) with the certificate verified (AMQP sends
+   * the user and the password in plain text otherwise, `guest` when none is given), unless it has
+   * an exception (`insecure`). The `hosts` of `.native(...)`, which rabbitmq-client connects to
+   * instead of the host of the URL, are each checked.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: BrokerRabbitmqOptions): void {
+    const own = this._library.tls;
+    const isTls = /^amqps:/i.test(options.url.trim()) || (own !== undefined && own !== false);
+    const tls: TransportTls = !isTls
+      ? 'none'
+      : typeof own === 'object' && own.rejectUnauthorized === false
+        ? 'unverified'
+        : 'verified';
+    const hosts = this._library.hosts;
+    for (const address of hosts === undefined || hosts.length === 0 ? [options.url] : hosts) {
+      transportPolicy.check({
+        kind: 'rabbitmq',
+        name: this.name,
+        address,
+        tls,
+        // AMQP always signs in: the user of the URL or of .native(...), else guest.
+        hasCredentials: true,
+        insecure: options.insecure,
+        setting:
+          'BROKER_RABBITMQ_URL (amqps://; a private CA: .native({ tls: { ca } })), or BROKER_RABBITMQ_INSECURE_REASON',
+      });
+    }
   }
 
   /**

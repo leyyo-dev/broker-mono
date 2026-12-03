@@ -104,6 +104,28 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
   `DEADLINE_EXCEEDED` `BrokerTimeoutError` (504), an `INVALID_ARGUMENT` for a message over the
   size Pub/Sub takes `BrokerMessageTooLargeError` (413); none of them marks the broker down.
 
+**Behaviour change (2026-12-03, common-1660):** the emulator is reported to the transport policy of
+`@leyyo/core` (`transportPolicy`), in every environment. Without an emulator the client goes to
+Google over TLS, as before.
+
+- The emulator speaks plain text: `emulatorHost` (`BROKER_GCP_EMULATOR_HOST`, or
+  `PUBSUB_EMULATOR_HOST` through the config), or an `apiEndpoint` of `.native(...)` that the
+  library takes for one (not `*.googleapis.com`, no `universeDomain`, `emulatorMode` not `false`;
+  always with `emulatorMode: true`). Off loopback it is refused at attach (or when the config is
+  read, at start) with `leyyo.core.transport.refused`. On loopback (`localhost:8085`) nothing
+  changes.
+- The library also reads `PUBSUB_EMULATOR_HOST` (and `CLOUDSDK_API_ENDPOINT_OVERRIDES_PUBSUB`) from
+  the environment itself when no endpoint is given; the driver reads no environment variable, so
+  with options given in code such a variable is not checked. Configure the broker with
+  `BROKER_GCP_CONFIG` (which reads `PUBSUB_EMULATOR_HOST` as an alias) to have it checked.
+- Fix: run the emulator on loopback. Only when something else protects the path (the emulator on a
+  closed network), give the broker an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'the emulator on the CI network' } })` or
+  `BROKER_GCP_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -114,6 +136,7 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
 | `BROKER_GCP_CREDENTIALS_JSON`            | text \| undefined    | (optional) | secret |                        |
 | `BROKER_GCP_IMPERSONATE_SERVICE_ACCOUNT` | text \| undefined    | (optional) |        |                        |
 | `BROKER_GCP_EMULATOR_HOST`               | text \| undefined    | (optional) |        | `PUBSUB_EMULATOR_HOST` |
+| `BROKER_GCP_INSECURE_REASON`             | text \| undefined    | (optional) |        |                        |
 | `BROKER_GCP_CONCURRENCY`                 | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_ORDERING`                    | boolean \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRIES`                     | integer \| undefined | (optional) |        |                        |

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { connections, DeveloperError, logger } from '@leyyo/core';
+import { connections, DeveloperError, logger, transportPolicy } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -174,6 +174,49 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       () => this._broadcastSettings(),
       (policy) => this._sourcesOf(policy),
     );
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: BrokerAwsOptions): BrokerAwsOptions {
+    this._checkTransport(values);
+    return values;
+  }
+
+  /**
+   * Reports the clients to the transport policy of `@leyyo/core` (common-1660): an endpoint of
+   * SNS or SQS (the `endpoint` of the options, else a string `endpoint` of `.native({ sns, sqs })`)
+   * off loopback is `https://`, unless the broker has an exception (`insecure`). Requests are signed
+   * (SigV4), so the secret never travels; the messages would. Without an endpoint the SDK goes to
+   * AWS over https. An endpoint given as a provider or an object, or a request handler of
+   * `.native(...)` that skips the certificate check, cannot be read and is not reported.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: BrokerAwsOptions): void {
+    for (const [kind, native] of [
+      ['sns', this._library.sns?.endpoint],
+      ['sqs', this._library.sqs?.endpoint],
+    ] as const) {
+      const endpoint = options.endpoint ?? (typeof native === 'string' ? native : undefined);
+      if (endpoint === undefined || endpoint.trim() === '') {
+        continue;
+      }
+      transportPolicy.check({
+        kind,
+        name: this.name,
+        address: endpoint,
+        tls: /^https:/i.test(endpoint.trim()) ? 'verified' : 'none',
+        hasCredentials: false,
+        insecure: options.insecure,
+        setting: 'BROKER_AWS_ENDPOINT (https://), or BROKER_AWS_INSECURE_REASON',
+      });
+    }
   }
 
   /** The SNS name of a topic: dots become `_`, which topics never have; FIFO ones end with `.fifo`. */

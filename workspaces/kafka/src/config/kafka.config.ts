@@ -1,4 +1,10 @@
-import { Config, Field, Sealed } from '@leyyo/core';
+import {
+  Config,
+  Field,
+  Sealed,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerKafkaConfig`, its token in `.configure(...)`. */
@@ -13,7 +19,12 @@ export interface BrokerKafkaOptions extends BrokerOptions {
   readonly brokers: readonly string[];
   /** The client id; the service name when missing. */
   readonly clientId?: string | undefined;
-  /** TLS with the system's certificates; off when missing. */
+  /**
+   * TLS with the certificate verified (the system's CAs, or the `ssl` object of `.native(...)`
+   * for a private CA). When missing: on when a broker is off loopback, else the `ssl` of
+   * `.native(...)` (plain text without one). `false` is plain text, which off loopback needs
+   * `insecure`.
+   */
   readonly ssl?: boolean | undefined;
   /** Partitions of a topic the broker creates; 3 when missing. */
   readonly partitions?: number | undefined;
@@ -24,6 +35,13 @@ export interface BrokerKafkaOptions extends BrokerOptions {
    * partition. Fewer partitions assigned run fewer at once.
    */
   readonly concurrency?: number | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
+   * connection must use TLS with the certificate verified unless it has `insecure: { reason }`,
+   * which lets `ssl: false` or `rejectUnauthorized: false` through. The reason is required in
+   * `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -37,7 +55,10 @@ export class BrokerKafkaConfig implements BrokerKafkaOptions {
   @Field('List<leyyo.core.PlainText>') @Sealed() brokers!: string[];
   /** `BROKER_KAFKA_CLIENT_ID`: the client id; the service name when missing. */
   @Field('leyyo.core.PlainText | undefined') @Sealed() clientId: string | undefined;
-  /** `BROKER_KAFKA_SSL`: TLS with the system's certificates. */
+  /**
+   * `BROKER_KAFKA_SSL`: TLS with the certificate verified; on when missing and a broker is off
+   * loopback.
+   */
   @Field('boolean | undefined') @Sealed() ssl: boolean | undefined;
   /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
   @Field('leyyo.core.Integer | undefined') partitions: number | undefined;
@@ -73,4 +94,6 @@ export class BrokerKafkaConfig implements BrokerKafkaOptions {
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_KAFKA_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

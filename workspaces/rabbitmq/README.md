@@ -91,6 +91,25 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
   here. rabbitmq-client tells a consumer of no closed channel; the driver watches the consumer's
   current channel (`_ch`, not public) for its `'close'`.
 
+**Behaviour change (2026-12-03, common-1660):** off loopback the connection must be protected by
+TLS with the server's certificate verified, in every environment, through the transport policy of
+`@leyyo/core` (`transportPolicy`). Before, `amqp://` addresses (with the user and the password in
+plain text) went as they were.
+
+- Off loopback, an `amqp://` URL (without a `tls` of `.native(...)`), or `amqps://` with
+  `.native({ tls: { rejectUnauthorized: false } })`, is refused at attach (or when the config is
+  read, at start) with `leyyo.core.transport.refused`. The `hosts` of `.native(...)`, which the
+  client connects to instead of the host of the URL, are each checked. On loopback (`localhost`,
+  `127.0.0.1`, `::1`) nothing changes.
+- Fix: use `amqps://` and give a private CA as `.native({ tls: { ca } })`, never
+  `rejectUnauthorized: false`. Only when something else protects the path (a service mesh doing
+  mTLS, a server on a closed network), give the connection an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'mTLS by the mesh' } })` or
+  `BROKER_RABBITMQ_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -98,6 +117,7 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
 | Key                                  | Type                 | Default    | Secret | Aliases |
 | ------------------------------------ | -------------------- | ---------- | ------ | ------- |
 | `BROKER_RABBITMQ_URL`                | text                 | (required) | secret |         |
+| `BROKER_RABBITMQ_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
 | `BROKER_RABBITMQ_CONCURRENCY`        | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |

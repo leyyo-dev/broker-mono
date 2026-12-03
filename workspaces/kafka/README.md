@@ -58,7 +58,7 @@ BrokerKafka.create('events')
 ```
 
 - `BROKER_KAFKA_*` (`BrokerKafkaConfig`) is read at bootstrap when the broker is configured with
-  it; SASL, TLS objects and the client's timeouts go to `.native(...)`.
+  it; SASL and the client's timeouts go to `.native(...)`.
 - The broker opens at bootstrap when a listener uses it or it is eager (`eager: true`,
   `BROKER_KAFKA_EAGER`, or `BROKER_EAGER` for every broker), else on its first publish; the client is
   loaded and the connection made then. `listeners: false` (`BROKER_KAFKA_LISTENERS=off`, or
@@ -87,6 +87,28 @@ BrokerKafka.create('events')
   KafkaJS layer of the Confluent client keeps that client private and puts no listener on it (it
   does for the producer and the consumers), so the driver cannot catch it and the process ends. A
   token callback must catch its own errors and return a token or reject; never throw.
+
+**Behaviour change (2026-12-03, common-1660):** TLS is on by default off loopback, with the
+server's certificate verified, in every environment, through the transport policy of `@leyyo/core`
+(`transportPolicy`). Before, the connection was plain text (and SASL sent its credentials in it)
+unless `ssl` was set.
+
+- Without `ssl` (`BROKER_KAFKA_SSL`), a broker list with a host off loopback gets `ssl: true`; a
+  cluster without TLS then fails the connect. On loopback (`localhost`, `127.0.0.1`, `::1`) nothing
+  changes: the `ssl` of `.native(...)`, plain text without one.
+- `ssl: false` off loopback is refused at attach (or when the config is read, at start) with
+  `leyyo.core.transport.refused`. Every bootstrap broker is checked; the brokers the cluster
+  announces later are reached with the same `ssl` but not checked by address.
+- The KafkaJS layer of the Confluent client takes `ssl` as a boolean only (a TLS object is refused
+  by the library), so `ssl: true` always verifies the certificate against librdkafka's CA store; a
+  private CA is not given through `.native(...)`.
+- Fix: turn TLS on at the cluster. Only when something else protects the path (a service mesh
+  doing mTLS, a cluster on a closed network), give the connection an exception with its reason,
+  `.configure({ ..., ssl: false, insecure: { reason: 'mTLS by the mesh' } })` or
+  `BROKER_KAFKA_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
 
 ### The partition reader
 
@@ -121,6 +143,7 @@ the few messages already fetched were done. The driver reads with a reader of it
 | `BROKER_KAFKA_BROKERS`            | List<text>           | (required) |        |         |
 | `BROKER_KAFKA_CLIENT_ID`          | text \| undefined    | (optional) |        |         |
 | `BROKER_KAFKA_SSL`                | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
 | `BROKER_KAFKA_PARTITIONS`         | integer \| undefined | (optional) |        |         |
 | `BROKER_KAFKA_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_KAFKA_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |

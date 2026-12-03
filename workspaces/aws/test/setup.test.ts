@@ -82,14 +82,14 @@ describe('config', () => {
     // The key itself would win over its alias.
     vi.stubEnv('BROKER_AWS_ENDPOINT', undefined);
     vi.stubEnv('AWS_REGION', 'eu-west-1');
-    vi.stubEnv('AWS_ENDPOINT_URL', 'http://aws:4566');
+    vi.stubEnv('AWS_ENDPOINT_URL', 'http://localhost:4566');
     vi.stubEnv('BROKER_AWS_REGION', 'eu-central-1');
     vi.stubEnv('BROKER_AWS_FIFO', 'false');
     const main = BrokerAws.create().configure(BROKER_AWS_CONFIG).attach();
     config.load({ sources: [envSource()] });
     testMatch.like(main.$leyyo.options(), {
       region: 'eu-central-1',
-      endpoint: 'http://aws:4566',
+      endpoint: 'http://localhost:4566',
       fifo: false,
     });
   });
@@ -193,6 +193,7 @@ describe('sealed fields', () => {
       'endpoint',
       'externalId',
       'fifo',
+      'insecure',
       'profile',
       'region',
       'roleArn',

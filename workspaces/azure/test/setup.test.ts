@@ -363,6 +363,7 @@ describe('sealed fields', () => {
       'clientSecret',
       'connectionString',
       'federatedTokenFile',
+      'insecure',
       'managedIdentityClientId',
       'namespace',
       'sessions',

@@ -1,4 +1,11 @@
-import { Alias, Config, Field, Sealed } from '@leyyo/core';
+import {
+  Alias,
+  Config,
+  Field,
+  Sealed,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
 
@@ -12,7 +19,10 @@ export const BROKER_AWS_CONFIG = 'leyyo.broker.aws.BrokerAwsConfig';
  * options name none.
  */
 export interface BrokerAwsOptions extends BrokerOptions, AwsCredentialsOptions {
-  /** Another endpoint of SNS and SQS, e.g. LocalStack's `http://localhost:4566`. */
+  /**
+   * Another endpoint of SNS and SQS, e.g. LocalStack's `http://localhost:4566` (`http://` on
+   * loopback only, or with `insecure`).
+   */
   readonly endpoint?: string | undefined;
   /** Messages a consumer receives at once, 1 to 10; 1 when missing. They are handled in order. */
   readonly concurrency?: number | undefined;
@@ -45,6 +55,12 @@ export interface BrokerAwsOptions extends BrokerOptions, AwsCredentialsOptions {
   readonly broadcastReapMax?: number | undefined;
   /** How long a broadcast queue keeps a message, in seconds (60 at least); 3600 when missing. */
   readonly broadcastRetentionSeconds?: number | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback an
+   * `endpoint` must be `https://` unless the broker has `insecure: { reason }`, which lets
+   * `http://` through. The reason is required in `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -105,4 +121,6 @@ export class BrokerAwsConfig extends awsCredentials.fieldsOf(Object) implements 
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_AWS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

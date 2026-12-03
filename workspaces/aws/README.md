@@ -170,6 +170,25 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
   `BrokerTimeoutError` (504), a message over 256 KiB `BrokerMessageTooLargeError` (413); none of
   them marks the broker down. A consumer loop that ends with an error is logged.
 
+**Behaviour change (2026-12-03, common-1660):** an `endpoint` off loopback must be `https://`, in
+every environment, through the transport policy of `@leyyo/core` (`transportPolicy`). Before, any
+`endpoint` went as it was. Without an `endpoint` the SDK goes to AWS over https, as before.
+
+- Off loopback, an `http://` endpoint (`BROKER_AWS_ENDPOINT`, `AWS_ENDPOINT_URL`, or a string
+  `endpoint` of `.native({ sns, sqs })`) is refused at attach (or when the config is read, at
+  start) with `leyyo.core.transport.refused`; SNS and SQS are each checked (kinds `sns`, `sqs`).
+  LocalStack on loopback (`http://localhost:4566`) goes as before. Requests are signed (SigV4), so
+  the secret key never travels; the messages would.
+- Not read: an endpoint given as a provider or an object, and a request handler of `.native(...)`
+  that skips the certificate check.
+- Fix: use `https://`. Only when something else protects the path (LocalStack on a closed network,
+  a service mesh doing mTLS), give the broker an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'LocalStack on the CI network' } })` or
+  `BROKER_AWS_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -186,6 +205,7 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
 | `BROKER_AWS_EXTERNAL_ID`             | text \| undefined    | (optional) |        |                    |
 | `BROKER_AWS_WEB_IDENTITY_TOKEN_FILE` | text \| undefined    | (optional) |        |                    |
 | `BROKER_AWS_ENDPOINT`                | text \| undefined    | (optional) |        | `AWS_ENDPOINT_URL` |
+| `BROKER_AWS_INSECURE_REASON`         | text \| undefined    | (optional) |        |                    |
 | `BROKER_AWS_CONCURRENCY`             | integer \| undefined | (optional) |        |                    |
 | `BROKER_AWS_VISIBILITY_SECONDS`      | integer \| undefined | (optional) |        |                    |
 | `BROKER_AWS_FIFO`                    | boolean \| undefined | (optional) |        |                    |

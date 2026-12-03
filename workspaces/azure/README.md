@@ -104,6 +104,25 @@ BrokerAzure.create('audit')
   `BrokerMessageTooLargeError` (413); none of them marks the broker down, also when a receive
   fails with them. A worker that ends with an error is logged.
 
+**Behaviour change (2026-12-03, common-1660):** the connections are reported to the transport
+policy of `@leyyo/core` (`transportPolicy`), in every environment. The Service Bus library always
+uses TLS with the certificate verified (AMQP on 5671, the administration over https), whatever the
+scheme of `Endpoint` (`sb://`), so a namespace or an ordinary connection string changes nothing.
+
+- A connection string with `UseDevelopmentEmulator` (any value: the library reads `false` as on
+  too) goes in plain text (AMQP on 5672, http), with the shared access key. Off loopback it is
+  refused at attach (or when the config is read, at start) with `leyyo.core.transport.refused`;
+  the messages (`servicebus`) and the administration (`servicebus-admin`, the
+  `adminConnectionString` when given) are each checked, by the host of `Endpoint`. The emulator on
+  loopback (`Endpoint=sb://localhost`) goes as before.
+- Fix: run the emulator on loopback, or use a namespace. Only when something else protects the
+  path (the emulator on a closed network), give the broker an exception with its reason,
+  `.configure({ ..., insecure: { reason: 'the emulator on the CI network' } })` or
+  `BROKER_AZURE_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -121,6 +140,7 @@ BrokerAzure.create('audit')
 | `BROKER_AZURE_MANAGED_IDENTITY_CLIENT_ID`  | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_AUTHORITY_HOST`              | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_ADMIN_CONNECTION_STRING`     | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_INSECURE_REASON`             | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_CONCURRENCY`                 | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_SESSIONS`                    | boolean \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRIES`                     | integer \| undefined | (optional) |        |         |

@@ -1,4 +1,11 @@
-import { Config, Field, Sealed, Secret } from '@leyyo/core';
+import {
+  Config,
+  Field,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerNatsConfig`, its token in `.configure(...)`. */
@@ -9,7 +16,10 @@ export const BROKER_NATS_CONFIG = 'leyyo.broker.nats.BrokerNatsConfig';
  * `.native(...)`.
  */
 export interface BrokerNatsOptions extends BrokerOptions {
-  /** `host:port` of the servers. */
+  /**
+   * `host:port` of the servers; `tls://host:port` asks for TLS with the certificate verified (a
+   * plain one on loopback only, or with `insecure`).
+   */
   readonly servers: readonly string[];
   /** The user, with `password`. */
   readonly user?: string | undefined;
@@ -43,6 +53,13 @@ export interface BrokerNatsOptions extends BrokerOptions {
    * limit when missing, at least 1048576. The oldest messages go first when it is full.
    */
   readonly streamMaxBytes?: number | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
+   * connection must use TLS with the certificate verified (a `tls://` server or the `tls` of
+   * `.native(...)`) unless it has `insecure: { reason }`, which lets plain text or
+   * `rejectUnauthorized: false` through. The reason is required in `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -52,7 +69,7 @@ export interface BrokerNatsOptions extends BrokerOptions {
  */
 @Config(BROKER_NATS_CONFIG, { prefix: 'BROKER_NATS', onDemand: true })
 export class BrokerNatsConfig implements BrokerNatsOptions {
-  /** `BROKER_NATS_SERVERS`: `host:port` of the servers, separated by `;`. */
+  /** `BROKER_NATS_SERVERS`: `host:port` (or `tls://host:port`) of the servers, separated by `;`. */
   @Field('List<leyyo.core.PlainText>') @Sealed() servers!: string[];
   /** `BROKER_NATS_USER`: the user, with `BROKER_NATS_PASSWORD`. */
   @Field('leyyo.core.PlainText | undefined') @Sealed() user: string | undefined;
@@ -100,4 +117,6 @@ export class BrokerNatsConfig implements BrokerNatsOptions {
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_NATS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

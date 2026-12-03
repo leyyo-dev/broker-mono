@@ -69,16 +69,16 @@ describe('config', () => {
       sources: [
         testTool.source(
           {
-            BROKER_RABBITMQ_URL: 'amqp://a',
-            BROKER_RABBITMQ_JOBS_URL: 'amqp://b',
+            BROKER_RABBITMQ_URL: 'amqp://localhost:5672',
+            BROKER_RABBITMQ_JOBS_URL: 'amqp://127.0.0.1:5673',
             BROKER_RABBITMQ_JOBS_CONCURRENCY: '4',
           },
           'env',
         ),
       ],
     });
-    assert.equal(main.$leyyo.options().url, 'amqp://a');
-    testMatch.like(jobs.$leyyo.options(), { url: 'amqp://b', concurrency: 4 });
+    assert.equal(main.$leyyo.options().url, 'amqp://localhost:5672');
+    testMatch.like(jobs.$leyyo.options(), { url: 'amqp://127.0.0.1:5673', concurrency: 4 });
   });
 });
 
@@ -148,7 +148,7 @@ describe('sealed fields', () => {
       .decoratorsOf(BrokerRabbitmqConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['url']);
+    testMatch.same(sealed, ['insecure', 'url']);
   });
 });
 

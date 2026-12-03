@@ -270,6 +270,7 @@ describe('sealed fields', () => {
       'credentialsJson',
       'emulatorHost',
       'impersonateServiceAccount',
+      'insecure',
       'ordering',
       'projectId',
     ]);

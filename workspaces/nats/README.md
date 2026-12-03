@@ -95,6 +95,27 @@ BrokerNats.create('events')
 - A received message also has `natsCall.stream` and `natsCall.sequence` in its context, next to
   the `messaging` fields of `@leyyo/core`.
 
+**Behaviour change (2026-12-03, common-1660):** off loopback the connection must be protected by
+TLS with the server's certificate verified, in every environment, through the transport policy of
+`@leyyo/core` (`transportPolicy`). Before, a server without TLS took the user, the password or the
+token in plain text.
+
+- A `tls://` server (`BROKER_NATS_SERVERS=tls://nats.example:4222`) now requires TLS with the
+  certificate verified (nats.js drops the scheme, so the driver passes `tls: {}` for it); a `tls`
+  of `.native(...)` goes as it is (a private CA: `.native({ tls: { ca } })`).
+- Off loopback, a server without `tls://` or a `tls` of `.native(...)` (nats.js then upgrades only
+  when the server offers it, reported as `opportunistic`), `tls: null`, or
+  `tls: { rejectUnauthorized: false }` is refused at attach (or when the config is read, at start)
+  with `leyyo.core.transport.refused`. Every server of the list is checked; the servers the
+  cluster announces later are not. On loopback (`localhost`, `127.0.0.1`, `::1`) nothing changes.
+- Fix: use `tls://` (or the `tls` of `.native(...)`). Only when something else protects the path (a
+  service mesh doing mTLS, a server on a closed network), give the connection an exception with
+  its reason, `.configure({ ..., insecure: { reason: 'mTLS by the mesh' } })` or
+  `BROKER_NATS_INSECURE_REASON`, or trust the network of the deployment
+  (`TRANSPORT_TRUSTED_HOSTS`). The reason is required in
+  `staging` and `production`; every exception is warned about once and listed in the health output
+  (`transport-exceptions`).
+
 <!-- lists:start -->
 
 ## Environment variables
@@ -102,6 +123,7 @@ BrokerNats.create('events')
 | Key                              | Type                 | Default    | Secret | Aliases |
 | -------------------------------- | -------------------- | ---------- | ------ | ------- |
 | `BROKER_NATS_SERVERS`            | List<text>           | (required) |        |         |
+| `BROKER_NATS_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
 | `BROKER_NATS_USER`               | text \| undefined    | (optional) |        |         |
 | `BROKER_NATS_PASSWORD`           | text \| undefined    | (optional) | secret |         |
 | `BROKER_NATS_TOKEN`              | text \| undefined    | (optional) | secret |         |

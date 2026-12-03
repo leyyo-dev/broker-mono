@@ -1,4 +1,11 @@
-import { Config, Field, Sealed, Secret } from '@leyyo/core';
+import {
+  Config,
+  Field,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 
 /** The FQN of `BrokerRabbitmqConfig`, its token in `.configure(...)`. */
@@ -6,7 +13,10 @@ export const BROKER_RABBITMQ_CONFIG = 'leyyo.broker.rabbitmq.BrokerRabbitmqConfi
 
 /** The options of a RabbitMQ broker. TLS and the timeouts of the connection go to `.native(...)`. */
 export interface BrokerRabbitmqOptions extends BrokerOptions {
-  /** The AMQP address, e.g. `amqp://user:password@localhost:5672`. */
+  /**
+   * The AMQP address, e.g. `amqps://user:password@rabbit.example:5671` (`amqp://` on loopback
+   * only, or with `insecure`).
+   */
   readonly url: string;
   /**
    * Messages a consumer handles at once; 1 when missing, which keeps the order of a queue. More is
@@ -19,6 +29,13 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
    * letters of its topic, where the queue would drop it.
    */
   readonly deliveryLimit?: number | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
+   * `url` must be `amqps://` with the certificate verified unless the connection has
+   * `insecure: { reason }`, which lets `amqp://` or `rejectUnauthorized: false` through. The
+   * reason is required in `staging` and `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /**
@@ -28,7 +45,7 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
  */
 @Config(BROKER_RABBITMQ_CONFIG, { prefix: 'BROKER_RABBITMQ', onDemand: true })
 export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
-  /** `BROKER_RABBITMQ_URL`: `amqp://user:password@localhost:5672`. */
+  /** `BROKER_RABBITMQ_URL`: `amqps://user:password@rabbit.example:5671`. */
   @Field('leyyo.core.PlainText') @Secret() @Sealed() url!: string;
   /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
   @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
@@ -64,4 +81,6 @@ export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_RABBITMQ_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }

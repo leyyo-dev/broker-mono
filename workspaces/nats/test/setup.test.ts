@@ -104,16 +104,16 @@ describe('config', () => {
       sources: [
         testTool.source(
           {
-            BROKER_NATS_SERVERS: 'a:1;b:2',
-            BROKER_NATS_EVENTS_SERVERS: 'c:3',
+            BROKER_NATS_SERVERS: 'localhost:1;127.0.0.1:2',
+            BROKER_NATS_EVENTS_SERVERS: 'localhost:3',
             BROKER_NATS_EVENTS_ACK_WAIT_MS: '5000',
           },
           'env',
         ),
       ],
     });
-    testMatch.same(main.$leyyo.options().servers, ['a:1', 'b:2']);
-    testMatch.like(events.$leyyo.options(), { servers: ['c:3'], ackWaitMs: 5000 });
+    testMatch.same(main.$leyyo.options().servers, ['localhost:1', '127.0.0.1:2']);
+    testMatch.like(events.$leyyo.options(), { servers: ['localhost:3'], ackWaitMs: 5000 });
   });
 
   test('[broker-t232] an empty list of servers is a developer error', async () => {
@@ -133,7 +133,7 @@ describe('sealed fields', () => {
       .decoratorsOf(BrokerNatsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['password', 'servers', 'token', 'user']);
+    testMatch.same(sealed, ['insecure', 'password', 'servers', 'token', 'user']);
   });
 });
 

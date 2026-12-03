@@ -1,4 +1,4 @@
-import { connections, logger } from '@leyyo/core';
+import { connections, logger, transportPolicy } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -109,6 +109,59 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
   ) {
     super('gcp-pubsub', name, settings, library);
     this._library = library ?? {};
+    // Options given in code are checked at attach; a config section when it is read.
+    if ('options' in settings) {
+      this._checkTransport(settings.options);
+    }
+  }
+
+  /**
+   * The options of the config, checked by the transport policy when they are read.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  protected override toOptions(values: BrokerGcpOptions): BrokerGcpOptions {
+    this._checkTransport(values);
+    return values;
+  }
+
+  /**
+   * Reports the client to the transport policy of `@leyyo/core` (common-1660), as the library
+   * decides: the `emulatorHost` of the options (emulator mode), else an `apiEndpoint` of
+   * `.native(...)`, which is the emulator in plain text unless it ends with `.googleapis.com`, a
+   * `universeDomain` is given or `emulatorMode` is `false` (and always with `emulatorMode: true`).
+   * The emulator goes to loopback only, unless the broker has an exception (`insecure`). Without
+   * an endpoint the client goes to Google over TLS and nothing is reported. The library also reads
+   * `PUBSUB_EMULATOR_HOST` itself when no endpoint is given; the config reads it as an alias of
+   * `BROKER_GCP_EMULATOR_HOST`, so it is checked when the options come from the config.
+   * @throws {DeveloperError} `leyyo.core.transport.refused`, `leyyo.core.transport.no-reason`.
+   */
+  private _checkTransport(options: BrokerGcpOptions): void {
+    const native = this._library;
+    const endpoint = options.emulatorHost ?? native.apiEndpoint;
+    if (endpoint === undefined || endpoint.trim() === '') {
+      return;
+    }
+    const servicePath = endpoint
+      .trim()
+      .replace(/^https?:\/\//, '')
+      .replace(/(?<!\/)\/+$/, '')
+      .split(':')[0];
+    const isEmulator =
+      options.emulatorHost !== undefined ||
+      native.emulatorMode === true ||
+      (native.emulatorMode !== false &&
+        servicePath?.endsWith('.googleapis.com') !== true &&
+        native.universeDomain === undefined);
+    transportPolicy.check({
+      kind: 'gcp-pubsub',
+      name: this.name,
+      address: endpoint,
+      tls: isEmulator ? 'none' : 'verified',
+      // The emulator takes no credentials.
+      hasCredentials: !isEmulator,
+      insecure: options.insecure,
+      setting: 'BROKER_GCP_EMULATOR_HOST (or PUBSUB_EMULATOR_HOST), or BROKER_GCP_INSECURE_REASON',
+    });
   }
 
   /** The subscription of a group on a topic: `<group>--<topic>`; a long one ends with a hash. */

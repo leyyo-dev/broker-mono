@@ -1,4 +1,11 @@
-import { Config, Field, Sealed, Secret } from '@leyyo/core';
+import {
+  Config,
+  Field,
+  Sealed,
+  Secret,
+  TransportInsecureConfig,
+  type TransportInsecure,
+} from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import type { TokenCredential } from '@azure/service-bus';
 import { azureCredentials, type AzureCredentialsOptions } from '@leyyo/cloud-azure';
@@ -31,6 +38,13 @@ export interface BrokerAzureConf extends BrokerOptions, AzureCredentialsOptions 
    * their order, as the broker promises; true when missing. `false` gives more throughput, no order.
    */
   readonly sessions?: boolean | undefined;
+  /**
+   * The exception from the transport policy of `@leyyo/core` (common-1660): a connection string
+   * with `UseDevelopmentEmulator` (the emulator: AMQP and HTTP without TLS) goes to loopback only,
+   * unless the broker has `insecure: { reason }`. The reason is required in `staging` and
+   * `production`.
+   */
+  readonly insecure?: TransportInsecure | undefined;
 }
 
 /** The options of an Azure Service Bus broker: those of the config and a credential object. */
@@ -94,4 +108,6 @@ export class BrokerAzureConfig
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
   @Field('boolean | undefined') listeners: boolean | undefined;
+  /** `BROKER_AZURE_INSECURE_REASON`: the exception from the transport policy, with its reason. */
+  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
 }
