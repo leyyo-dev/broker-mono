@@ -12,3 +12,8 @@ export {
   type AzureServiceBusClient,
   type BrokerAzureNative,
 } from './azure.ts';
+export {
+  functionsServiceBus,
+  type ServiceBusFunctionContext,
+  type ServiceBusHandlerOptions,
+} from './functions-service-bus.ts';

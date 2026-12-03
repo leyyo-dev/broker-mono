@@ -191,20 +191,7 @@ class LambdaSqs {
 
   /** Waits for the deferred work, at most `limitMs`. */
   private async _settle(limitMs: number): Promise<void> {
-    if (limitMs <= 0 || backgroundWork.pending === 0) {
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const isSettled = await Promise.race([
-      backgroundWork.settle().then(() => true),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(false);
-        }, limitMs);
-      }),
-    ]);
-    clearTimeout(timer);
-    if (!isSettled) {
+    if (!(await backgroundWork.settleWithin(limitMs))) {
       log.warn('deferred work is still running when the function answers; it is left', {
         pending: backgroundWork.pending,
       });
