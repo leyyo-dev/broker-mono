@@ -23,7 +23,8 @@ import { awsCredentials } from '@leyyo/cloud-aws';
 import { awsSdk } from './aws-sdk.ts';
 import { BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
 import { BroadcastQueues, type BroadcastSettings } from './broadcast-queues.ts';
-import { BrokerEnvelopeInvalidError } from './errors/broker-envelope-invalid.error.ts';
+import type { BrokerEnvelopeInvalidError } from './errors/broker-envelope-invalid.error.ts';
+import { SNS_HEADERS_ATTRIBUTE, snsEnvelope } from './sns-envelope.ts';
 
 /** The clients of the AWS SDK: SNS for the topics, SQS for the queues of the groups. */
 export interface AwsSnsClient {
@@ -48,27 +49,12 @@ export class BrokerAwsSetup extends BrokerSetup<
   BrokerAwsNative
 > {}
 
-/** The body of an SQS message an SNS topic delivered (not raw). */
-interface SnsEnvelope {
-  readonly MessageId?: string;
-  readonly TopicArn?: string;
-  readonly Message?: string;
-  readonly MessageAttributes?: Readonly<Record<string, { readonly Value?: string }>>;
-}
-
-/** A received message as the base takes it, or why it is not an SNS envelope. */
-type Unwrapped =
-  | { readonly topic: string; readonly wire: WireMessage }
-  | { readonly topic: string; readonly error: BrokerEnvelopeInvalidError };
-
 /** A queue of a group with its subscriptions. */
 interface BoundQueue {
   readonly url: string;
   readonly subscriptions: readonly string[];
 }
 
-/** SNS takes at most ten message attributes; the headers travel as one, in JSON. */
-const HEADERS_ATTRIBUTE = 'headers';
 const MAX_QUEUE_NAME = 80;
 const FIFO = '.fifo';
 const WAIT_SECONDS = 20;
@@ -226,7 +212,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
 
   /** The topic of an SNS name, the other way round. */
   static topicOf(name: string): string {
-    return (name.endsWith(FIFO) ? name.slice(0, -FIFO.length) : name).replaceAll('_', '.');
+    return snsEnvelope.topicOf(name);
   }
 
   /**
@@ -369,7 +355,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
             ? { MessageGroupId: m.key ?? topic, MessageDeduplicationId: randomUUID() }
             : {}),
           MessageAttributes: {
-            [HEADERS_ATTRIBUTE]: { DataType: 'String', StringValue: JSON.stringify(headers) },
+            [SNS_HEADERS_ATTRIBUTE]: { DataType: 'String', StringValue: JSON.stringify(headers) },
           },
         }),
       );
@@ -766,7 +752,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     const { DeleteMessageCommand } = await awsSdk.sqs();
     const receipt = message.ReceiptHandle ?? '';
     try {
-      const unwrapped = this._unwrap(message, options);
+      const unwrapped = snsEnvelope.unwrap(message, options.group, options.topics[0] ?? '');
       if ('error' in unwrapped) {
         await this._deadLetter(url, message, unwrapped.topic, unwrapped.error, options);
         return true;
@@ -811,74 +797,6 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         { abortSignal: this._limitOf(0) },
       )
       .catch(() => undefined);
-  }
-
-  /**
-   * The topic and the message of an SNS envelope, or why the body is not one. The topic of a
-   * body that names none is the group's first (its only one, unless the group reads several).
-   */
-  private _unwrap(message: Message, options: WireConsumerOptions): Unwrapped {
-    const fallback = options.topics[0] ?? '';
-    const invalid = (reason: string, cause?: unknown): Unwrapped => {
-      const params = { group: options.group, reason };
-      return {
-        topic: fallback,
-        error:
-          cause === undefined
-            ? new BrokerEnvelopeInvalidError(params)
-            : BrokerEnvelopeInvalidError.from(cause, params),
-      };
-    };
-    let envelope: unknown;
-    try {
-      envelope = JSON.parse(message.Body ?? '');
-    } catch (e) {
-      return invalid('the body is not JSON', e);
-    }
-    const {
-      TopicArn,
-      Message: value,
-      MessageId,
-      MessageAttributes,
-    } = (typeof envelope === 'object' && envelope !== null ? envelope : {}) as SnsEnvelope;
-    if (typeof TopicArn !== 'string' || typeof value !== 'string') {
-      return invalid('no TopicArn or Message');
-    }
-    const topic = BrokerAws.topicOf(TopicArn.split(':').pop() ?? '');
-    let all: unknown;
-    try {
-      all = JSON.parse(MessageAttributes?.[HEADERS_ATTRIBUTE]?.Value ?? '{}');
-    } catch (e) {
-      const failed = invalid('the headers attribute is not JSON', e);
-      return { ...failed, topic };
-    }
-    if (typeof all !== 'object' || all === null || Array.isArray(all)) {
-      return { ...invalid('the headers attribute is not an object'), topic };
-    }
-    const headers: Record<string, string> = {};
-    let key: string | undefined;
-    for (const [name, header] of Object.entries(all)) {
-      if (typeof header !== 'string') {
-        continue;
-      }
-      if (name === BROKER_KEY_HEADER) {
-        key = header;
-      } else {
-        headers[name] = header;
-      }
-    }
-    // Counted by SQS, the first receive included.
-    const received = Number(message.Attributes?.ApproximateReceiveCount);
-    return {
-      topic,
-      wire: {
-        ...(key === undefined ? {} : { key }),
-        value,
-        headers,
-        ...(typeof MessageId === 'string' ? { messageId: MessageId } : {}),
-        ...(Number.isSafeInteger(received) && received > 0 ? { deliveryCount: received } : {}),
-      },
-    };
   }
 
   /**
