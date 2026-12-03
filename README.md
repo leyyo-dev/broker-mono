@@ -43,7 +43,7 @@ driver's authentication error). What tells it now:
 
 - the log: `connection left for its first use` (`info`, once per broker at start) and
   `connection opened on its first use` (`info`, at its first open), both with `area: 'broker'`
-  and the broker's name; a failed open of an optional broker is logged as `connection down`;
+  and the broker's name (common-t1668); a failed open of an optional broker is logged as `connection down`;
 - readiness: the check `broker-<name>` answers `UP` with `{ connection: 'idle' }` until the first
   use, then pings the server like the check of an eager broker, so a server lost after the first
   use shows there;

@@ -18,7 +18,7 @@ export interface BrokerSuiteTarget {
   readonly dispose?: (topics: readonly string[], groups: readonly string[]) => Promise<void>;
 }
 
-/** Opens a broker; `prefix` is unique per call, so suites never share topics. */
+/** Opens a broker; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get topics of their own. */
 export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */

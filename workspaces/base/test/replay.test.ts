@@ -6,6 +6,7 @@ import {
   brokerReplayTask,
   brokers,
   BrokerReplayEndedError,
+  BrokerUnavailableError,
   type BrokerMessage,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
@@ -149,5 +150,55 @@ describe('credentials', () => {
       assert.equal(message.headers['authorization'], undefined);
       assert.equal(message.headers['Authorization'], undefined);
     }
+  });
+});
+
+describe('a replay whose send fails', () => {
+  test('[broker-t406] a dead letter is sent before it leaves the dead letters: one whose send fails stays and the next replay moves it', async () => {
+    const own = BrokerMemory.create('replay-send').configure({ retries: 0 }).attach();
+    await own.connect();
+    const got: unknown[] = [];
+    let isFixed = false;
+    await own.subscribe({
+      topics: 'orders.order-paid',
+      purpose: 'billing',
+      handler: (m) => {
+        if (!isFixed) {
+          return Promise.reject(new Error('broken'));
+        }
+        got.push(m.data);
+        return Promise.resolve();
+      },
+    });
+    await own.publish('orders.order-paid', { data: 1 });
+    await own.drain();
+    isFixed = true;
+    const inner = own as unknown as {
+      send(topic: string, messages: readonly unknown[]): Promise<void>;
+    };
+    const send = inner.send.bind(own);
+    const refused = vi
+      .spyOn(inner, 'send')
+      .mockImplementation((topic, messages) =>
+        topic === 'orders.order-paid'
+          ? Promise.reject(new BrokerUnavailableError({ broker: 'replay-send', op: 'publish' }))
+          : send(topic, messages),
+      );
+    const failed = await own
+      .replay('orders.order-paid', { idleMs: 50 })
+      .then((r) => r.moved)
+      .catch((e: unknown) => e);
+    refused.mockRestore();
+    await own.drain();
+    testMatch.same(got, []);
+    assert.notEqual(failed, 1);
+    // Not lost: the next replay finds it among the dead letters and moves it once.
+    testMatch.same(await own.replay('orders.order-paid', { idleMs: 50 }), {
+      topic: 'orders.order-paid',
+      moved: 1,
+    });
+    await own.drain();
+    testMatch.same(got, [1]);
+    await own.close();
   });
 });

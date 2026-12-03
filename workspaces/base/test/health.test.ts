@@ -379,6 +379,50 @@ describe('the consumers in the health check', () => {
     }
   });
 
+  test('[broker-t407] a lag that cannot be read is left out of the check, never a failure', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const broker = BrokerMemory.create('events').configure({}).attach();
+    const inner = broker as unknown as {
+      consume(options: unknown): Promise<object>;
+    };
+    const consume = inner.consume.bind(broker);
+    vi.spyOn(inner, 'consume').mockImplementation(async (options) => ({
+      ...(await consume(options)),
+      lag: () => Promise.reject(new Error('the lag cannot be read')),
+    }));
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      const sub = await broker.subscribe({
+        topics: 'stocks.stock-lagged',
+        purpose: 'lagless',
+        handler: () => Promise.resolve(),
+      });
+      const result = (await infra.checks
+        .get('broker-events')
+        ?.check(new AbortController().signal)) as {
+        status: string;
+        details: { consumers: { group: string }[] };
+      };
+      assert.equal(result.status, 'UP');
+      testMatch.same(
+        result.details.consumers.filter((c) => c.group === sub.group),
+        [
+          {
+            group: sub.group,
+            topics: ['stocks.stock-lagged'],
+            status: 'running',
+            handling: 0,
+          },
+        ],
+      );
+      await sub.stop();
+    } finally {
+      await host.close();
+    }
+  });
+
   test('[broker-t302] the lag read at a check goes to broker_consumer_lag_messages by the group without its instance', async () => {
     const infra = testTool.infra();
     const broker = BrokerMemory.create('lagging').configure({}).attach();

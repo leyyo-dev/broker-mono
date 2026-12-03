@@ -42,7 +42,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-azure
 ```
 
 The library comes from the `/sdk` entry, never from the main entry: importing the driver loads no
-library, and the driver loads it when the broker opens.
+library, and the driver loads it when the broker opens (broker-t403).
 
 ```ts
 import { serviceBus } from '@leyyo/broker-azure/sdk';
@@ -85,7 +85,7 @@ BrokerAzure.create('audit')
   minutes after its instance is gone.
 - A receive that fails (a lost link, a namespace that went away) never ends a consumer: it is
   logged, the broker is reported down, and the consumer tries again with a new receiver after a
-  growing wait (1 s doubled up to 30 s); the first receive that works reports it up again.
+  growing wait (1 s doubled up to 30 s); the first receive that works reports it up again (broker-t74).
 - `<topic>.dlq` has a `dead-letters` subscription, so dead letters are kept until they are read
   (the namespace's own message lifetime).
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to
@@ -93,9 +93,9 @@ BrokerAzure.create('audit')
 - `concurrency` (1 by default) is how many sessions a consumer works on at once. Message locks are
   renewed while a handler runs: 30 minutes at least, longer when the tries of one message
   (`retries`, `handlerTimeoutMs`, `handlerGraceMs` and the waits) may take longer, so Service Bus
-  never hands a message to another consumer while the tries in the process go on.
+  never hands a message to another consumer while the tries in the process go on (broker-t402).
 - A consumer that stops ends its batch at the next message: the messages not begun yet are
-  abandoned at once (given back), so the stop never waits for them.
+  abandoned at once (given back), so the stop never waits for them (broker-t288).
 - The headers travel as application properties, the key as `message-key`; every message gets a
   `messageId`, which is `messaging.messageId`.
 - The emulator answers management calls on another port: give it as `adminConnectionString`.
@@ -107,7 +107,7 @@ BrokerAzure.create('audit')
 **Behaviour change (2026-12-03, common-1660):** the connections are reported to the transport
 policy of `@leyyo/core` (`transportPolicy`), in every environment. The Service Bus library always
 uses TLS with the certificate verified (AMQP on 5671, the administration over https), whatever the
-scheme of `Endpoint` (`sb://`), so a namespace or an ordinary connection string changes nothing.
+scheme of `Endpoint` (`sb://`), so a namespace or an ordinary connection string changes nothing (broker-t395).
 
 - A connection string with `UseDevelopmentEmulator` (any value: the library reads `false` as on
   too) goes in plain text (AMQP on 5672, http), with the shared access key. Off loopback it is

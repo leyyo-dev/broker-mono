@@ -621,3 +621,86 @@ describe('endpoints', () => {
     await broker.close();
   });
 });
+
+describe('what hooks never get or do', () => {
+  test('[broker-t410] .native(...) is never sent, and a hook that throws or never answers neither delays nor fails the broker', async () => {
+    const opened: SourceOpened[] = [];
+    brokers.hook({ opened: (e) => void opened.push(e) });
+    brokers.hook({
+      opened: () => {
+        throw new Error('hook down');
+      },
+      closed: () => Promise.reject(new Error('hook down')),
+    });
+    brokers.hook({ opened: () => new Promise<void>(() => undefined) });
+    const broker = SecretMemory.createSecret('native').configure({ user: 'leyyo' }).attach();
+    // The memory driver takes no library options; set them as a driver's constructor does with
+    // what `.native(...)` gave.
+    (broker as unknown as { _libraryGiven: unknown })._libraryGiven = {
+      password: 'native-only-secret',
+    };
+    const started = Date.now();
+    await broker.connect();
+    assert.equal(broker.isConnected, true);
+    await broker.publish('orders.order-created', { data: 1 });
+    await broker.close();
+    assert.ok(Date.now() - started < 1000);
+    await testTool.settle();
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0]?.hasNative, true);
+    assert.ok(!JSON.stringify(opened[0]).includes('native-only-secret'));
+  });
+
+  test('[broker-t411] the replier answers on leyyo.{channel}.reply, never on the reply-to of the request', async () => {
+    const broker = await openMemory();
+    let calls = 0;
+    await brokerHookReplier(broker, { group: 'scheduler-server' }).answer('scheduler.jobs', () => {
+      calls += 1;
+      return Promise.resolve({ jobs: [] });
+    });
+    const inner = broker as unknown as {
+      send(topic: string, messages: readonly unknown[]): Promise<void>;
+    };
+    await inner.send('leyyo.scheduler.jobs', [
+      {
+        value: JSON.stringify({}),
+        headers: {
+          [HOOK_REQUEST_ID_HEADER]: 'r-1',
+          [HOOK_REPLY_TO_HEADER]: 'leyyo.billing.redirected',
+        },
+      },
+    ]);
+    await broker.drain();
+    await testTool.settle();
+    assert.equal(calls, 1);
+    const reply = broker.native
+      .get('leyyo.scheduler.jobs.reply')
+      ?.filter((m) => m.headers[HOOK_REQUEST_ID_HEADER] === 'r-1');
+    assert.equal(reply?.length, 1);
+    assert.equal(broker.native.get('leyyo.billing.redirected')?.length ?? 0, 0);
+  });
+
+  test('[broker-t412] the leyyo.* topics of Leyyo itself are never reported as endpoints, and their consumers are never paused', async () => {
+    const endpoints: string[] = [];
+    brokers.hook({
+      endpointDeclared: (e) => void endpoints.push(`declared ${e.target}`),
+      endpointObserved: (e) => void endpoints.push(`observed ${e.target}`),
+    });
+    const broker = await openMemory('own-topics');
+    const got: unknown[] = [];
+    const transport = brokerHookTransport(broker);
+    const stop = await transport.consume('sql.opened', (data) => {
+      got.push(data);
+      return Promise.resolve();
+    });
+    await broker.$leyyo.pauseReaders({ source: 'own-topics' });
+    await broker.$leyyo.pauseReaders({ target: 'leyyo.sql.opened' });
+    await transport.send('sql.opened', { id: 1 });
+    await broker.drain();
+    await testTool.settle();
+    testMatch.same(got, [{ id: 1 }]);
+    testMatch.same(endpoints, []);
+    await stop();
+    await broker.close();
+  });
+});

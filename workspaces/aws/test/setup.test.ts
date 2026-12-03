@@ -727,6 +727,58 @@ describe('broadcast queues of gone instances', () => {
     assert.equal(tags(), closed);
   });
 
+  test('[broker-t401] on Node.js the timers of the heartbeat and the reaper never keep the process alive', async () => {
+    fakeAccount();
+    const timers: unknown[] = [];
+    const realInterval = globalThis.setInterval;
+    const realTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+      ...args: Parameters<typeof setInterval>
+    ) => {
+      const timer = realInterval(...args);
+      timers.push(timer);
+      return timer;
+    }) as typeof setInterval);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      ...args: Parameters<typeof setTimeout>
+    ) => {
+      const timer = realTimeout(...args);
+      timers.push(timer);
+      return timer;
+    }) as typeof setTimeout);
+    // The timers each run of backgroundWork made, by the name of the run.
+    const made = new Map<string, unknown[]>();
+    for (const method of ['every', 'retryLater'] as const) {
+      const original = backgroundWork[method].bind(backgroundWork);
+      vi.spyOn(backgroundWork, method).mockImplementation(((
+        name: string,
+        delayMs: number,
+        run: () => Promise<void>,
+      ) => {
+        const before = timers.length;
+        const stop = original(name, delayMs, run);
+        made.set(name, timers.slice(before));
+        return stop;
+      }) as never);
+    }
+    const broker = BrokerAws.create('unref').configure({ region: 'eu-central-1' }).attach();
+    await broker.connect();
+    const consumer = await broadcastOf(broker);
+    try {
+      testMatch.same([...made.keys()].filter((n) => n.startsWith('leyyo.broker.aws.')).sort(), [
+        'leyyo.broker.aws.BroadcastQueues.heartbeat',
+        'leyyo.broker.aws.BroadcastQueues.reap',
+      ]);
+      for (const [name, own] of made) {
+        assert.equal(own.length, 1, name);
+        assert.equal((own[0] as { hasRef(): boolean }).hasRef(), false, name);
+      }
+    } finally {
+      await consumer.stop();
+      await broker.close();
+    }
+  });
+
   test('[broker-t48] missing permissions are logged and never break the consumer', async () => {
     vi.useFakeTimers();
     const aws = fakeAccount(

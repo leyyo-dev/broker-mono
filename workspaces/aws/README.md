@@ -43,7 +43,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-aws
 ```
 
 The SDK comes from the `/sdk` entry, never from the main entry: importing the driver loads no
-SDK, and the driver loads it when the broker opens.
+SDK, and the driver loads it when the broker opens (broker-t325).
 
 ```ts
 import { sns, sqs } from '@leyyo/broker-aws/sdk';
@@ -95,14 +95,14 @@ BrokerAws.create('local')
   settled, so a longer handler, or a long wait for its turn, keeps it hidden. It is extended every
   third of `visibilitySeconds`; when no extension worked for two thirds of it, the message would
   show up for another instance before the next one, so the handler's signal is aborted and the
-  message is not tried again here (it is handled once, by the other instance).
+  message is not tried again here (it is handled once, by the other instance; broker-t61, broker-t108).
 - A consumer that stops ends its batch at the next message: the messages not begun yet are given
-  back at once (shown again), so the stop never waits for them and another instance takes them.
+  back at once (shown again), so the stop never waits for them and another instance takes them (broker-t286).
 - A message that is not the SNS envelope the broker publishes (not JSON, no `TopicArn` or
   `Message`, a broken `headers` attribute: a raw delivery or a body someone else wrote) goes to
   `<topic>.dlq` at once, with its body as it came and `dlq-error` set to the FQN of
   `BrokerEnvelopeInvalidError` (`leyyo.broker.aws.BrokerEnvelopeInvalidError`), and
-  is deleted; trying it again would never help. Its topic is the one of its `TopicArn`, else the
+  is deleted; trying it again would never help (broker-t41, broker-t42). Its topic is the one of its `TopicArn`, else the
   group's first. On a `.dlq` topic it is dropped, like a dead letter the base cannot handle. The
   queues have no `RedrivePolicy`: the retries run in the process, and the dead letters go to the
   `.dlq` topic, not to an SQS queue of the group.
@@ -131,11 +131,11 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
 - One run looks at `broadcastReapMax` (100) queues at most; the next run goes on from there.
 - The heartbeat and the reaper run on `backgroundWork` of `@leyyo/core`: they never keep the
   process alive, and on an edge isolate they run only when its due work runs
-  (`backgroundWork.runDue`, at a call or a tick of `scheduledRounds`). They stop with the broker
+  (`backgroundWork.runDue`, at a call or a tick of `scheduledRounds`; broker-t401, broker-t369). They stop with the broker
   and are not deferred work: the stop of the application does not wait for them (`close` aborts a
   reaper run on its way, and a liveness mark left unfinished matters to nobody).
 - Queues without the tags are never touched: shared groups, dead letter queues, and broadcast
-  queues of versions before the tags (remove those by hand once).
+  queues of versions before the tags (remove those by hand once; broker-t47).
 - A broadcast queue keeps a message `broadcastRetentionSeconds` (1 hour) instead of 14 days: a
   broadcast message is worth nothing to a pod that is gone, and a running pod reads it at once.
 - A queue that exists with other attributes (a pod that comes back under the same name after an
@@ -145,7 +145,7 @@ message for ever, and its subscription would hold one of the 100 a FIFO topic ta
   `leyyo.broker.aws.invalid-broadcast-limits`. `broadcastReapIntervalMs: 0` turns the reaper off
   (another tool cleans up).
 - A missing permission is logged at `warn` and never stops a consumer; the queues of dead pods
-  stay until the role has it. Beside what the broker needs anyway (`sqs:CreateQueue`,
+  stay until the role has it (broker-t48). Beside what the broker needs anyway (`sqs:CreateQueue`,
   `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`, `sqs:DeleteQueue`, `sns:Subscribe`,
   `sns:Unsubscribe`, ...), the role needs:
 

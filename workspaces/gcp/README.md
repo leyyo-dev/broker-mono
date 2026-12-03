@@ -44,7 +44,7 @@ npm install @leyyo/core @leyyo/broker @leyyo/broker-gcp
 ```
 
 The library comes from the `/sdk` entry, never from the main entry: importing the driver loads no
-library, and the driver loads it when the broker opens.
+library, and the driver loads it when the broker opens (broker-t404).
 
 ```ts
 import { pubsub } from '@leyyo/broker-gcp/sdk';
@@ -79,9 +79,9 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
   after its instance is gone.
 - A consumer that stops lets the message in hand finish (its handler's signal is aborted) and
   settles it as it ended (`closeOptions` `WAIT` of the library, not the library's default `NACK` of
-  everything), so a message handled to its end is never given back because of a stop. The
+  everything), so a message handled to its end is never given back because of a stop (broker-t194). The
   messages queued behind it are not begun: they are given back at once (`NACK`), so the stop never
-  waits for them.
+  waits for them (broker-t290).
 - `<topic>.dlq` has a subscription of its own, so dead letters are kept (7 days, the most Pub/Sub
   allows).
 - A subscription gets the messages published after it was created: `fromBeginning` has nothing to
@@ -96,7 +96,7 @@ BrokerGcp.named('events').configure({ projectId: 'velo', concurrency: 10 });
   hands every message over at once, and they wait in the driver and are handled one after the
   other. A message held in the library would never be handed over once the subscription closes,
   yet would stay leased, and a stop that waits for the messages in hand (`WAIT`) would wait for it
-  until the end of its extension; so a stop never waits for such a message. The library extends the deadline of a message while its handler runs:
+  until the end of its extension; so a stop never waits for such a message (broker-t405). The library extends the deadline of a message while its handler runs:
   60 minutes at least, longer when the tries of one message may take longer.
 - The headers travel as attributes, the key as `message-key`; the Pub/Sub message id is
   `messaging.messageId`. `emulatorHost` points the client at the emulator.
@@ -111,7 +111,7 @@ Google over TLS, as before.
 - The emulator speaks plain text: `emulatorHost` (`BROKER_GCP_EMULATOR_HOST`, or
   `PUBSUB_EMULATOR_HOST` through the config), or an `apiEndpoint` of `.native(...)` that the
   library takes for one (not `*.googleapis.com`, no `universeDomain`, `emulatorMode` not `false`;
-  always with `emulatorMode: true`). Off loopback it is refused at attach (or when the config is
+  always with `emulatorMode: true`; broker-t398). Off loopback it is refused at attach (or when the config is
   read, at start) with `leyyo.core.transport.refused`. On loopback (`localhost:8085`) nothing
   changes.
 - The library also reads `PUBSUB_EMULATOR_HOST` (and `CLOUDSDK_API_ENDPOINT_OVERRIDES_PUBSUB`) from

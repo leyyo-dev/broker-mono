@@ -258,6 +258,37 @@ describe('stopping', () => {
     assert.equal(handled, 1);
     testMatch.same(settled, ['ack-1', 'nack-2', 'nack-3']);
   });
+
+  test('[broker-t405] the library holds no message back: every one is handed over at once, so a stop never waits for one held there', async () => {
+    const broker = BrokerGcp.create('no-excess')
+      .configure({ projectId: 'local', concurrency: 4 })
+      .attach();
+    let flowControl: { maxMessages?: number; allowExcessMessages?: boolean } | undefined;
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      createSubscription: () => Promise.resolve(),
+      subscription: (_name: string, options: { flowControl?: typeof flowControl }) => {
+        flowControl = options.flowControl;
+        return { on: () => undefined, close: () => Promise.resolve() };
+      },
+    };
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        onMessage: () => Promise.resolve(),
+      });
+      await consumer.stop();
+    } finally {
+      inner._client = undefined;
+    }
+    testMatch.same(flowControl, { maxMessages: 4, allowExcessMessages: true });
+  });
 });
 
 describe('sealed fields', () => {

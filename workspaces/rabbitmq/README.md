@@ -41,7 +41,7 @@ The RabbitMQ driver of the Leyyo broker, through `rabbitmq-client`, which reconn
 declares its queues again after a reconnect. It is the only package that installs the client.
 The errors the client emits (a lost connection, a restart of the server, a failed ack, a cancel
 by the server) are logged and never end the process; a lost connection marks the broker down
-(`ping` fails) until the client is connected again.
+(`ping` fails) until the client is connected again (broker-t251, broker-t252).
 
 ```bash
 npm install @leyyo/core @leyyo/broker @leyyo/broker-rabbitmq

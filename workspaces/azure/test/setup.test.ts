@@ -210,6 +210,63 @@ describe('receiving', () => {
     testMatch.same(unhandled, []);
   });
 
+  test('[broker-t402] message locks are renewed 30 minutes at least, longer when the tries of a message may take longer', async () => {
+    const broker = BrokerAzure.create('locks')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
+      .attach();
+    const renewals: number[] = [];
+    const receiver = {
+      receiveMessages: () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            resolve([]);
+          }, 20),
+        ),
+      completeMessage: () => Promise.resolve(),
+      abandonMessage: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      messages: {
+        createReceiver: (
+          _topic: string,
+          _subscription: string,
+          options: { maxAutoLockRenewalDurationInMs: number },
+        ) => {
+          renewals.push(options.maxAutoLockRenewalDurationInMs);
+          return receiver;
+        },
+        close: () => Promise.resolve(),
+      },
+      admin: { subscriptionExists: () => Promise.resolve(true) },
+    };
+    try {
+      for (const maxHandlingMs of [undefined, 60_000, 2 * 3_600_000]) {
+        const consumer = await inner.consume({
+          group: 'billing.invoices',
+          topics: ['orders.order-created'],
+          fromBeginning: false,
+          isBroadcast: false,
+          ...(maxHandlingMs === undefined ? {} : { maxHandlingMs }),
+          onMessage: () => Promise.resolve(),
+        });
+        await vi.waitFor(() => {
+          assert.equal(renewals.length > 0, true);
+        });
+        await consumer.stop();
+        const renewal = renewals.splice(0).at(-1) ?? 0;
+        assert.ok(renewal >= 30 * 60_000, String(renewal));
+        assert.ok(renewal > (maxHandlingMs ?? 0), String(renewal));
+      }
+    } finally {
+      inner._client = undefined;
+    }
+  });
+
   test('[broker-t75] a broadcast subscription Service Bus deleted on idle is created again', async () => {
     const broker = BrokerAzure.create('idle')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })

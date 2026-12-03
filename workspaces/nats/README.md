@@ -72,7 +72,7 @@ BrokerNats.create('events')
   Leyyo's own topics (`leyyo.*`, the hook transport) keep a message a day, the answers of hook
   requests (`leyyo.*.reply`) an hour (`BrokerNats.maxAgeOf`). A stream made before with other
   limits (or none) gets these on its next use, so an upgrade bounds the streams of a running
-  system; a stream that should keep more is given a larger `streamMaxAgeMs`, never left unbounded.
+  system; a stream that should keep more is given a larger `streamMaxAgeMs`, never left unbounded (broker-t237).
 - The client reconnects without end (`maxReconnectAttempts: -1`; `.native(...)` may set another
   value). When the connection closes for good anyway (e.g. refused credentials), the broker is
   reported down, so its health check fails, and a new connection is opened with a growing wait
@@ -83,7 +83,7 @@ BrokerNats.create('events')
   the client's buffer. `ackWaitMs` (60000 by default) is how long the server waits for an
   acknowledgement; every message in hand sends progress signals, so it is not sent twice.
   A consumer that stops begins no message that waits for a free slot: it is given back at once
-  (`nak`), so the stop never waits for it; the messages in hand still finish.
+  (`nak`), so the stop never waits for it; the messages in hand still finish (broker-t289).
 - A timeout of the client is `BrokerTimeoutError` (504), a message over the server's
   `max_payload` or a stream's `max_msg_size` `BrokerMessageTooLargeError` (413), a full stream
   (`discard: new`) or a used-up limit of JetStream `BrokerQuotaError` (429); none of them marks the

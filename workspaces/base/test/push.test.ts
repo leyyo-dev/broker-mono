@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   asl,
@@ -27,6 +27,7 @@ import {
   type WireMessage,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+import { FlakyBroker } from './fixtures/support.ts';
 
 afterEach(async () => {
   await listeners.stop();
@@ -203,6 +204,34 @@ describe('push delivery', () => {
         ),
         'leyyo.broker.invalid-options',
       );
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t408] a pushed listener is never held back and never waits for an optional broker that is down: subscribing it calls nothing of its broker', async () => {
+    config.load({ sources: [testTool.source()] });
+    listeners.useMode('push');
+    const main = FlakyBroker.flaky()
+      .configure({ eager: false, listeners: false })
+      .optional()
+      .attach();
+    main.failOpen = new Error('connection refused');
+    const open = vi.spyOn(main, 'connect');
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      testMatch.same(listeners.held(), []);
+      assert.equal(listeners.list().length, PUSHED.length);
+      assert.equal(open.mock.calls.length, 0);
+      assert.equal(main.isConnected, false);
+      const outcomes = await listeners.deliver({
+        topic: 'orders.push-created',
+        messages: [wire('down')],
+      });
+      testMatch.same(outcomes, [{ isAcked: true, result: 'ok' }]);
+      assert.match(got.at(-1) ?? '', /^down:/);
+      assert.equal(open.mock.calls.length, 0);
     } finally {
       await host.close();
     }
