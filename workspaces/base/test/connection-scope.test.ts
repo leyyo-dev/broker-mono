@@ -32,7 +32,8 @@ async function reset(): Promise<void> {
 
 @Config('broker.test.ScopedMemoryConfig', { prefix: 'BROKER_SCOPED_MEMORY', onDemand: true })
 class ScopedMemoryConfig implements BrokerMemoryOptions {
-  @Field('boolean') eager!: boolean;
+  @Field('boolean')
+  eager!: boolean;
 }
 
 /**

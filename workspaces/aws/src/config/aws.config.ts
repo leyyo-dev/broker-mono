@@ -73,54 +73,77 @@ export interface BrokerAwsOptions extends BrokerOptions, AwsCredentialsOptions {
 @Config(BROKER_AWS_CONFIG, { prefix: 'BROKER_AWS', onDemand: true })
 export class BrokerAwsConfig extends awsCredentials.fieldsOf(Object) implements BrokerAwsOptions {
   /** `BROKER_AWS_ENDPOINT`, or `AWS_ENDPOINT_URL`. */
-  @Field('leyyo.core.PlainText | undefined') @Alias('AWS_ENDPOINT_URL') @Sealed() endpoint:
-    string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Alias('AWS_ENDPOINT_URL')
+  @Sealed()
+  endpoint: string | undefined;
   /** `BROKER_AWS_CONCURRENCY`: messages a consumer receives at once, 1 to 10; 1 when missing. */
-  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  concurrency: number | undefined;
   /** `BROKER_AWS_VISIBILITY_SECONDS`: how long a received message stays hidden; 60 when missing. */
-  @Field('leyyo.core.Integer | undefined') visibilitySeconds: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  visibilitySeconds: number | undefined;
   /** `BROKER_AWS_FIFO`: FIFO topics and queues; true when missing. */
-  @Field('boolean | undefined') @Sealed() fifo: boolean | undefined;
+  @Field('boolean | undefined')
+  @Sealed()
+  fifo: boolean | undefined;
   /** `BROKER_AWS_BROADCAST_HEARTBEAT_MS`: how often a broadcast queue is marked alive; 300000 when missing. */
-  @Field('leyyo.core.Integer | undefined') broadcastHeartbeatMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  broadcastHeartbeatMs: number | undefined;
   /** `BROKER_AWS_BROADCAST_STALE_MS`: when a broadcast queue not seen is removed; 3600000 when missing. */
-  @Field('leyyo.core.Integer | undefined') broadcastStaleMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  broadcastStaleMs: number | undefined;
   /** `BROKER_AWS_BROADCAST_REAP_INTERVAL_MS`: how often gone queues are looked for; 1800000 when missing, 0 off. */
-  @Field('leyyo.core.Integer | undefined') broadcastReapIntervalMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  broadcastReapIntervalMs: number | undefined;
   /** `BROKER_AWS_BROADCAST_REAP_MAX`: the most queues one look takes; 100 when missing. */
-  @Field('leyyo.core.Integer | undefined') broadcastReapMax: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  broadcastReapMax: number | undefined;
   /** `BROKER_AWS_BROADCAST_RETENTION_SECONDS`: how long a broadcast queue keeps a message; 3600 when missing. */
-  @Field('leyyo.core.Integer | undefined') broadcastRetentionSeconds: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  broadcastRetentionSeconds: number | undefined;
   /** `BROKER_AWS_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retries: number | undefined;
   /** `BROKER_AWS_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryDelayMs: number | undefined;
   /** `BROKER_AWS_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryMaxDelayMs: number | undefined;
   /** `BROKER_AWS_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerTimeoutMs: number | undefined;
   /** `BROKER_AWS_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerGraceMs: number | undefined;
   /** `BROKER_AWS_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  callTimeoutMs: number | undefined;
   /** `BROKER_AWS_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxTopics: number | undefined;
   /**
    * `BROKER_AWS_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header. The connection's own
    * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
    * default).
    */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined')
+  isBaggageTrusted: boolean | undefined;
   /**
    * `BROKER_AWS_EAGER`: the broker opens at start also without listeners; off when missing (it
    * opens on its first publish). `BROKER_EAGER` wins over it.
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `BROKER_AWS_LISTENERS`: `off` holds its listeners back at start until `listeners.start(...)`;
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
   /** `BROKER_AWS_INSECURE_REASON`: the exception from the transport policy, with its reason. */
-  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
+  @Field(TransportInsecureConfig)
+  @Sealed()
+  insecure!: TransportInsecureConfig;
 }

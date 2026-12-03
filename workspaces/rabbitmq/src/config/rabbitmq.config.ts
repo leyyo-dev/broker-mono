@@ -46,41 +46,58 @@ export interface BrokerRabbitmqOptions extends BrokerOptions {
 @Config(BROKER_RABBITMQ_CONFIG, { prefix: 'BROKER_RABBITMQ', onDemand: true })
 export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   /** `BROKER_RABBITMQ_URL`: `amqps://user:password@rabbit.example:5671`. */
-  @Field('leyyo.core.PlainText') @Secret() @Sealed() url!: string;
+  @Field('leyyo.core.PlainText')
+  @Secret()
+  @Sealed()
+  url!: string;
   /** `BROKER_RABBITMQ_CONCURRENCY`: messages a consumer handles at once; 1 when missing. */
-  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  concurrency: number | undefined;
   /** `BROKER_RABBITMQ_DELIVERY_LIMIT`: the delivery-limit of the quorum queues; 20 when missing. */
-  @Field('leyyo.core.Integer | undefined') deliveryLimit: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  deliveryLimit: number | undefined;
   /** `BROKER_RABBITMQ_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retries: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryMaxDelayMs: number | undefined;
   /** `BROKER_RABBITMQ_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerTimeoutMs: number | undefined;
   /** `BROKER_RABBITMQ_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerGraceMs: number | undefined;
   /** `BROKER_RABBITMQ_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  callTimeoutMs: number | undefined;
   /** `BROKER_RABBITMQ_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxTopics: number | undefined;
   /**
    * `BROKER_RABBITMQ_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header. The connection's own
    * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
    * default).
    */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined')
+  isBaggageTrusted: boolean | undefined;
   /**
    * `BROKER_RABBITMQ_EAGER`: the broker opens at start also without listeners; off when missing (it
    * opens on its first publish). `BROKER_EAGER` wins over it.
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `BROKER_RABBITMQ_LISTENERS`: `off` holds its listeners back at start until `listeners.start(...)`;
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
   /** `BROKER_RABBITMQ_INSECURE_REASON`: the exception from the transport policy, with its reason. */
-  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
+  @Field(TransportInsecureConfig)
+  @Sealed()
+  insecure!: TransportInsecureConfig;
 }

@@ -52,48 +52,68 @@ export interface BrokerKafkaOptions extends BrokerOptions {
 @Config(BROKER_KAFKA_CONFIG, { prefix: 'BROKER_KAFKA', onDemand: true })
 export class BrokerKafkaConfig implements BrokerKafkaOptions {
   /** `BROKER_KAFKA_BROKERS`: `host:port` of the brokers, separated by `;`. */
-  @Field('List<leyyo.core.PlainText>') @Sealed() brokers!: string[];
+  @Field('List<leyyo.core.PlainText>')
+  @Sealed()
+  brokers!: string[];
   /** `BROKER_KAFKA_CLIENT_ID`: the client id; the service name when missing. */
-  @Field('leyyo.core.PlainText | undefined') @Sealed() clientId: string | undefined;
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  clientId: string | undefined;
   /**
    * `BROKER_KAFKA_SSL`: TLS with the certificate verified; on when missing and a broker is off
    * loopback.
    */
-  @Field('boolean | undefined') @Sealed() ssl: boolean | undefined;
+  @Field('boolean | undefined')
+  @Sealed()
+  ssl: boolean | undefined;
   /** `BROKER_KAFKA_PARTITIONS`: partitions of a topic the broker creates; 3 when missing. */
-  @Field('leyyo.core.Integer | undefined') partitions: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  partitions: number | undefined;
   /** `BROKER_KAFKA_CONCURRENCY`: partitions a consumer handles at once; `partitions` (3) when missing. */
-  @Field('leyyo.core.Integer | undefined') concurrency: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  concurrency: number | undefined;
   /** `BROKER_KAFKA_RETRIES`: tries of a failed message before the dead letters; 3 when missing. */
-  @Field('leyyo.core.Integer | undefined') retries: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retries: number | undefined;
   /** `BROKER_KAFKA_RETRY_DELAY_MS`: the wait before the first new try; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryDelayMs: number | undefined;
   /** `BROKER_KAFKA_RETRY_MAX_DELAY_MS`: the longest wait between two tries; 30000 when missing. */
-  @Field('leyyo.core.Integer | undefined') retryMaxDelayMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  retryMaxDelayMs: number | undefined;
   /** `BROKER_KAFKA_HANDLER_TIMEOUT_MS`: how long one try of a handler may take; 60000 when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerTimeoutMs: number | undefined;
   /** `BROKER_KAFKA_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
-  @Field('leyyo.core.Integer | undefined') handlerGraceMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  handlerGraceMs: number | undefined;
   /** `BROKER_KAFKA_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
-  @Field('leyyo.core.Integer | undefined') callTimeoutMs: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  callTimeoutMs: number | undefined;
   /** `BROKER_KAFKA_MAX_TOPICS`: the most topics the broker keeps clients and markers for; 1000 when missing. */
-  @Field('leyyo.core.Integer | undefined') maxTopics: number | undefined;
+  @Field('leyyo.core.Integer | undefined')
+  maxTopics: number | undefined;
   /**
    * `BROKER_KAFKA_IS_BAGGAGE_TRUSTED`: listeners read the `baggage` header. The connection's own
    * setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by
    * default).
    */
-  @Field('boolean | undefined') isBaggageTrusted: boolean | undefined;
+  @Field('boolean | undefined')
+  isBaggageTrusted: boolean | undefined;
   /**
    * `BROKER_KAFKA_EAGER`: the broker opens at start also without listeners; off when missing (it
    * opens on its first publish). `BROKER_EAGER` wins over it.
    */
-  @Field('boolean | undefined') eager: boolean | undefined;
+  @Field('boolean | undefined')
+  eager: boolean | undefined;
   /**
    * `BROKER_KAFKA_LISTENERS`: `off` holds its listeners back at start until `listeners.start(...)`;
    * on when missing. `BROKER_LISTENERS` wins over it.
    */
-  @Field('boolean | undefined') listeners: boolean | undefined;
+  @Field('boolean | undefined')
+  listeners: boolean | undefined;
   /** `BROKER_KAFKA_INSECURE_REASON`: the exception from the transport policy, with its reason. */
-  @Field(TransportInsecureConfig) @Sealed() insecure!: TransportInsecureConfig;
+  @Field(TransportInsecureConfig)
+  @Sealed()
+  insecure!: TransportInsecureConfig;
 }

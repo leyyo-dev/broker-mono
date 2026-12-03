@@ -47,7 +47,8 @@ const got: string[] = [];
 
 @Config('broker.test.LazyMemoryConfig', { prefix: 'BROKER_LAZY_MEMORY', onDemand: true })
 class LazyMemoryConfig implements BrokerOptions {
-  @Field('leyyo.core.Integer') retries!: number;
+  @Field('leyyo.core.Integer')
+  retries!: number;
 }
 
 /** A memory broker that reads `BROKER_LAZY_MEMORY_*`, like a driver with a config class. */

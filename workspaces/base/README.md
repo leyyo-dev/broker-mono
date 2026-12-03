@@ -307,7 +307,8 @@ import {
   type ProduceOptions,
 } from '@leyyo/broker';
 
-@Listener({ purpose: 'billing' }) // group: <service>.billing; OrderListener → order without it
+@Listener({ purpose: 'billing' })
+// group: <service>.billing; OrderListener → order without it
 export class OrderListener {
   @OnEvent('orders.order-created')
   @Input(OrderCreatedDto)
@@ -317,7 +318,8 @@ export class OrderListener {
   }
 }
 
-@Producer() // broker: `main`, or `@Producer({ broker: 'events' })`
+@Producer()
+// broker: `main`, or `@Producer({ broker: 'events' })`
 export class OrderProducer {
   @Publish('orders.order-created', { dataVersion: 2 })
   @Input(OrderCreatedDto)
