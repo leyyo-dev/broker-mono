@@ -65,12 +65,16 @@ class BrokerMetricsImpl implements BrokerMetrics {
       labelNames: ['connection', 'group'],
     });
     const key = `${connection}\u0000${group}`;
-    const delta = messages - (this._lagValues.get(key) ?? 0);
+    const before = this._lagValues.get(key);
+    const delta = messages - (before ?? 0);
     this._lagValues.set(key, messages);
     if (delta > 0) {
       this._lag.inc({ connection, group }, delta);
     } else if (delta < 0) {
       this._lag.dec({ connection, group }, -delta);
+    } else if (before === undefined) {
+      // The first read of 0 writes the sample too, so the series exists (nvl-t767).
+      this._lag.inc({ connection, group }, 0);
     }
   }
 

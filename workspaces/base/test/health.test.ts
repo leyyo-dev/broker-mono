@@ -26,6 +26,7 @@ import {
   Producer,
   Publish,
   published,
+  brokerMetrics,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { FlakyBroker, RefusingBroker } from './fixtures/support.ts';
@@ -456,5 +457,14 @@ describe('the consumers in the health check', () => {
       await sub.stop();
       await broker.close();
     }
+  });
+
+  test('[broker-t418] a first read of 0 writes a sample, so the series exists', () => {
+    const infra = testTool.infra();
+    brokerMetrics.lag('main', 'stocks.audit', 0);
+    brokerMetrics.lag('main', 'stocks.audit', 0);
+    testMatch.same(infra.metrics.get('broker_consumer_lag_messages')?.calls, [
+      { op: 'inc', labels: { connection: 'main', group: 'stocks.audit' }, value: 0 },
+    ]);
   });
 });
