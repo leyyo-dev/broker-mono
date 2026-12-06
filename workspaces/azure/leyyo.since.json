@@ -1,0 +1,19 @@
+{
+  "leyyo.broker.azure.BrokerAzureConfig": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.adminConnectionString": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.callTimeoutMs": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.concurrency": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.connectionString": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.eager": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.handlerGraceMs": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.handlerTimeoutMs": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.insecure": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.listeners": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.maxTopics": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.namespace": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.retries": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.retryDelayMs": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.retryMaxDelayMs": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.sessions": "2.0.0"
+}

@@ -295,6 +295,8 @@ export interface BrokerMessage<D = unknown> {
 
 /** A consumer: the topics, what it is for, and what it does with each message. */
 export interface SubscribeOptions<D = unknown> {
+  /** Serve outcome used by drivers that support deferred pull admission. */
+  readonly activationOutcome?: Promise<boolean>;
   /**
    * The topics, by name or by their policy (`MessagingPolicy` of `@leyyo/core`); a service outside
    * a policy's readers is refused.
@@ -449,6 +451,8 @@ export interface WireMessage {
 
 /** What the driver needs to run a consumer. */
 export interface WireConsumerOptions {
+  /** Prepare during subscribe and defer the first pull when the driver supports it. */
+  readonly activationOutcome?: Promise<boolean>;
   readonly group: string;
   readonly topics: readonly string[];
   readonly fromBeginning: boolean;
@@ -921,6 +925,24 @@ export abstract class BrokerBase<
     }
   }
 
+  /** Waits for the serve outcome or stops promptly when the consumer is cancelled. */
+  protected async whenActivated(outcome: Promise<boolean>, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) {
+      return false;
+    }
+    const stopped = Promise.withResolvers<boolean>();
+    const cancel = (): void => {
+      stopped.resolve(false);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const allowed = await Promise.race([outcome.catch(() => false), stopped.promise]);
+      return allowed && !signal.aborted;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
   /** Waits `ms`, or less when `signal` aborts meanwhile; never rejects (`retryTool.wait`). */
   protected wait(ms: number, signal: AbortSignal): Promise<void> {
     return retryTool.wait(ms, signal);
@@ -1120,14 +1142,19 @@ export abstract class BrokerBase<
    * handler's own consumer to stop (that would wait for itself). The driver's close of the
    * connection is given up after `callTimeoutMs`, with a warning.
    */
-  async close(): Promise<void> {
+  async close(timeoutMs?: number): Promise<void> {
+    const phaseMs = timeoutMs === undefined ? undefined : Math.floor(timeoutMs / 3);
     this._brokerEpoch++;
     this._brokerIsClosed = true;
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
     this._brokerReaders.clear();
     readers.forEach((r) => r.resuming?.abort());
-    await Promise.allSettled(readers.map((r) => r.queue));
+    await this._waitForClosePhase(
+      Promise.allSettled(readers.map((r) => r.queue)),
+      phaseMs,
+      'readers',
+    );
     const consumers = [...this._brokerConsumers];
     this._brokerConsumers.clear();
     consumers.forEach(([, { controller, turns }]) => {
@@ -1136,8 +1163,12 @@ export abstract class BrokerBase<
     });
     // From a handler, its own consumer's stop waits for that handler: it is not waited for.
     const isFromHandler = consumers.some(([, { turns }]) => this._isOwnTurn(turns));
-    await Promise.allSettled(
-      consumers.map(([c, { turns }]) => this._stopWire(c, this._isOwnTurn(turns))),
+    await this._waitForClosePhase(
+      Promise.allSettled(
+        consumers.map(([c, { turns }]) => this._stopWire(c, this._isOwnTurn(turns))),
+      ),
+      phaseMs,
+      'consumers',
     );
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
@@ -1553,6 +1584,23 @@ export abstract class BrokerBase<
     return config.isLoaded ? config.get(BrokerConfig) : undefined;
   }
 
+  /** Gives the pending readers or consumers part of the host budget before disconnecting. */
+  private async _waitForClosePhase(
+    work: Promise<unknown>,
+    timeoutMs: number | undefined,
+    phase: string,
+  ): Promise<void> {
+    if (timeoutMs === undefined) {
+      await work;
+    } else if (await timeLimits.outlasts(work, timeoutMs)) {
+      log.warn('broker cleanup outlasted the close budget', {
+        broker: this.name,
+        phase,
+        timeoutMs,
+      });
+    }
+  }
+
   private async _disconnectWithin(): Promise<void> {
     if (this._resolved === undefined) {
       await this.disconnect();
@@ -1824,6 +1872,9 @@ export abstract class BrokerBase<
             fromBeginning: options.fromBeginning === true,
             isBroadcast: options.isBroadcast === true,
             maxHandlingMs,
+            ...(options.activationOutcome === undefined
+              ? {}
+              : { activationOutcome: options.activationOutcome }),
             signal: callSignal,
             onMessage: async (topic, wire) => {
               const result = await run(topic, wire, signal, PULLED);
@@ -1844,12 +1895,28 @@ export abstract class BrokerBase<
         // A consumer that started after its call timed out must not keep reading.
         (late) => late.stop(),
       );
+    const outcome = options.activationOutcome;
+    let pushActive = outcome === undefined;
+    if (mode === 'push' && outcome !== undefined) {
+      void outcome.then(
+        (started) => {
+          pushActive = started;
+        },
+        () => {
+          pushActive = false;
+        },
+      );
+    }
     // A pushed consumer starts nothing of the driver: the platform's messages run in the process.
     const start =
       mode === 'push'
         ? (signal: AbortSignal): Promise<WireConsumer> => {
             const push = this._push((topic, wire, isSingleTry) =>
-              run(topic, wire, signal, { isPushed: true, isSingleTry }),
+              pushActive
+                ? run(topic, wire, signal, { isPushed: true, isSingleTry })
+                : Promise.reject(
+                    new BrokerUnavailableError({ broker: this.name, op: 'activation' }),
+                  ),
             );
             this._brokerPushes.set(push, push);
             return Promise.resolve(push);

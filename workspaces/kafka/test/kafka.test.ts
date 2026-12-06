@@ -1,4 +1,4 @@
-import { describe, test } from 'vitest';
+import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
@@ -12,6 +12,55 @@ const brokers = testTool.envOf('BROKER_KAFKA')['brokers'];
 describe.skipIf(brokers === undefined)(
   'kafka',
   () => {
+    test('[broker-t428] a replacement consumer reads an uncommitted record after deferred poll startup fails', async () => {
+      const prefix = 'recover' + String(process.pid) + 'x' + String(Date.now());
+      const topic = prefix + '.work';
+      const broker = BrokerKafka.create(prefix)
+        .configure({ brokers: (brokers ?? '').split(';'), partitions: 1 })
+        .attach();
+      await broker.connect();
+      const driver = broker as unknown as { _startReading(...args: unknown[]): Promise<void> };
+      const start = vi
+        .spyOn(driver, '_startReading')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('injected native state failure'), { code: -172 }),
+        );
+      const activation = Promise.withResolvers<boolean>();
+      const seen: unknown[] = [];
+      const admin = broker.native.admin();
+      await admin.connect();
+      const sub = await broker.subscribe({
+        topics: topic,
+        purpose: prefix,
+        fromBeginning: true,
+        activationOutcome: activation.promise,
+        handler: (message) => {
+          seen.push(message.data);
+          return Promise.resolve();
+        },
+      });
+      try {
+        await broker.publish(topic, { data: 1 });
+        assert.equal(start.mock.calls.length, 0);
+        activation.resolve(true);
+        await vi.waitFor(
+          () => {
+            assert.deepEqual(seen, [1]);
+          },
+          { timeout: 15_000 },
+        );
+        assert.equal(start.mock.calls.length, 2);
+      } finally {
+        activation.resolve(false);
+        start.mockRestore();
+        await sub.stop();
+        await broker.close();
+        await admin.deleteTopics({ topics: [topic, topic + '.dlq'] });
+        await admin.deleteGroups([sub.group]);
+        await admin.disconnect();
+      }
+    }, 25_000);
+
     brokerSuite(
       2,
       async (prefix) => {

@@ -201,6 +201,104 @@ describe('tries that outlast the poll interval', () => {
 });
 
 describe('failures of the cluster', () => {
+  test('[broker-t429] stopping during Kafka recovery backoff prevents a replacement from joining', async () => {
+    const broker = BrokerKafka.create('cancel-recovery')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const disconnect = vi.fn(() => Promise.resolve());
+    const create = vi.fn(() => ({
+      connect: () => Promise.resolve(),
+      subscribe: () => Promise.resolve(),
+      run: () => Promise.reject(Object.assign(new Error('native state lost'), { code: -172 })),
+      disconnect,
+    }));
+    const inner = broker as unknown as {
+      _connected: unknown;
+      wait(ms: number, signal: AbortSignal): Promise<void>;
+      consume(options: object): Promise<{ isRunning(): boolean; stop(): Promise<void> }>;
+    };
+    inner._connected = { kafka: { consumer: create } };
+    const enteredBackoff = Promise.withResolvers<undefined>();
+    const wait = vi.spyOn(inner, 'wait').mockImplementation(
+      (_ms, signal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+          enteredBackoff.resolve(undefined);
+        }),
+    );
+    const consumer = await inner.consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      activationOutcome: Promise.resolve(true),
+      onMessage: () => Promise.resolve(),
+    });
+    try {
+      await enteredBackoff.promise;
+      assert.equal(consumer.isRunning(), false);
+      assert.equal(disconnect.mock.calls.length, 1);
+    } finally {
+      await consumer.stop();
+      wait.mockRestore();
+      inner._connected = undefined;
+    }
+    assert.equal(create.mock.calls.length, 1);
+  });
+
+  test('[broker-t427] a deferred Kafka poller failure leaves the consumer down and stoppable', async () => {
+    const broker = BrokerKafka.create('activation')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    const run = vi.fn(() => Promise.reject(new Error('injected run failure')));
+    const disconnect = vi.fn(() => Promise.resolve());
+    const inner = broker as unknown as {
+      _connected: unknown;
+      consume(options: object): Promise<{ isRunning(): boolean; stop(): Promise<void> }>;
+    };
+    inner._connected = {
+      kafka: {
+        consumer: () => ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.resolve(),
+          run,
+          disconnect,
+        }),
+      },
+    };
+    const outcome = Promise.withResolvers<boolean>();
+    try {
+      const consumer = await inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        activationOutcome: outcome.promise,
+        onMessage: () => Promise.resolve(),
+      });
+      try {
+        assert.equal(run.mock.calls.length, 0);
+        outcome.resolve(true);
+        await vi.waitFor(() => {
+          assert.equal(run.mock.calls.length, 1);
+          assert.equal(consumer.isRunning(), false);
+        });
+      } finally {
+        await consumer.stop();
+      }
+      assert.equal(disconnect.mock.calls.length, 1);
+    } finally {
+      outcome.resolve(false);
+      inner._connected = undefined;
+    }
+  });
+
   test('[broker-t216] a message too large, a full queue or a quota, and a timeout fail the call only, by the code of librdkafka', () => {
     const broker = BrokerKafka.create('limits')
       .configure({ brokers: ['localhost:1'] })

@@ -326,27 +326,78 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     }
     // A replay reads the queue that keeps the dead letters of the .dlq topic.
     const queue = options.isKept === true ? (options.topics[0] ?? options.group) : options.group;
-    const consumer = client.createConsumer(
-      {
-        queue,
-        queueOptions: options.isBroadcast
-          ? { exclusive: true, durable: false }
-          : { durable: true, arguments: QUORUM },
-        queueBindings: options.topics.map((exchange) => ({ queue, exchange })),
-        qos: { prefetchCount: concurrency },
-        concurrency,
-        // A message the base could not handle (nor move to its dead letters) comes again.
-        requeue: true,
-      },
-      (message) => this._handleMessage(queue, message, options, leases.take()),
+    const queueOptions = options.isBroadcast
+      ? { exclusive: true, durable: false }
+      : { durable: true, arguments: QUORUM };
+    const queueBindings = options.topics.map((exchange) => ({ queue, exchange }));
+    const outcome = options.activationOutcome;
+    const settings: Parameters<Connection['createConsumer']>[0] = {
+      queue,
+      queueOptions,
+      queueBindings,
+      ...(outcome === undefined ? {} : { lazy: true }),
+      qos: { prefetchCount: concurrency },
+      concurrency,
+      // A message the base could not handle (nor move to its dead letters) comes again.
+      requeue: true,
+    };
+    if (outcome === undefined) {
+      return this._openConsumer(client, queue, settings, options);
+    }
+    const prepare = async (): Promise<void> => {
+      options.signal?.throwIfAborted();
+      await client.queueDeclare({ queue, ...queueOptions });
+      for (const binding of queueBindings) {
+        options.signal?.throwIfAborted();
+        await client.queueBind(binding);
+      }
+      options.signal?.throwIfAborted();
+    };
+    return prepare().then(() => this._openConsumer(client, queue, settings, options, outcome));
+  }
+
+  private _openConsumer(
+    client: Connection,
+    queue: string,
+    settings: Parameters<Connection['createConsumer']>[0],
+    options: WireConsumerOptions,
+    outcome?: Promise<boolean>,
+  ): Promise<WireConsumer> {
+    const consumer = client.createConsumer(settings, (message) =>
+      this._handleMessage(queue, message, options, leases.take()),
     );
     const leases = new ChannelLeases(consumer, this.name, options.group);
     // Kept for the consumer's life: a failed handler, ack or channel setup and a cancel by the
     // server are emitted as 'error', which would end the process without a listener. The client
     // sets the consumer up again on its own.
+    let ready = false;
     consumer.on('error', (e: unknown) => {
+      ready = false;
       log.error('a RabbitMQ consumer failed', e, { broker: this.name, group: options.group });
     });
+    if (outcome !== undefined) {
+      consumer.on('ready', () => {
+        ready = true;
+      });
+      const stopping = new AbortController();
+      const starting = this.whenActivated(outcome, stopping.signal)
+        .then((active) => {
+          if (active) {
+            consumer.start();
+          }
+        })
+        .catch((error: unknown) => {
+          log.error('the prepared consumer did not start', error, { group: options.group });
+        });
+      return Promise.resolve({
+        isRunning: () => ready && !stopping.signal.aborted,
+        stop: async () => {
+          stopping.abort();
+          await starting;
+          await consumer.close();
+        },
+      });
+    }
     return new Promise((resolve, reject) => {
       const signal = options.signal;
       const settle = (): void => {

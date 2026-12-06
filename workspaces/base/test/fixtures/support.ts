@@ -82,6 +82,8 @@ export class RefusingBroker extends BrokerMemory {
   consumeGate: Promise<void> | undefined;
   /** When set, closing the connection waits for it (the broker counts as closed meanwhile). */
   closeGate: Promise<void> | undefined;
+  /** When set, stopping a wire subscription waits for it. */
+  stopGate: Promise<undefined> | undefined;
   /** Consumers started and not stopped. */
   running = 0;
   /** The answer of the server to the health check's question; resolves by default. */
@@ -138,6 +140,7 @@ export class RefusingBroker extends BrokerMemory {
     this.running++;
     return {
       stop: async () => {
+        await this.stopGate;
         this.running--;
         await consumer.stop();
       },

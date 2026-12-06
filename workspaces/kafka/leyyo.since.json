@@ -1,0 +1,19 @@
+{
+  "leyyo.broker.kafka.BrokerKafkaConfig": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.brokers": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.callTimeoutMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.clientId": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.concurrency": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.eager": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.handlerGraceMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.handlerTimeoutMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.insecure": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.listeners": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.maxTopics": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.partitions": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.retries": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.retryDelayMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.retryMaxDelayMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.ssl": "2.0.0"
+}

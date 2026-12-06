@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.35 (2026-12-07)
+
+Bound messaging disconnect, gate readers on a successful start, recover a failed Kafka poller
+
+- the host closes in phases within its budget; a subscription stop that hangs no longer holds the shutdown
+- listeners take messages only after the whole start succeeded (activationOutcome); a failed start never handled one
+- a Kafka consumer whose poller fails after activation is replaced
+- core floor ^2.0.168
+
 ## 2.0.34 (2026-12-03)
 
 azure, gcp: Service Bus and Pub/Sub push triggers into pushed listeners (server-464)

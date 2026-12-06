@@ -96,6 +96,34 @@ class PushAuditListener {
 const PUSHED = [PushOrderListener, PushFlakyListener, PushAuditListener];
 
 describe('push delivery', () => {
+  test('[broker-t422] Broker push does not invoke the handler before activation', async () => {
+    const connection = BrokerMemory.create().configure({}).attach();
+    const activation = Promise.withResolvers<boolean>();
+    let handled = 0;
+    const subscription = await connection.subscribe({
+      topics: 'orders.push-created',
+      purpose: 'activation',
+      mode: 'push',
+      activationOutcome: activation.promise,
+      handler: () => {
+        handled++;
+        return Promise.resolve();
+      },
+    });
+    const deliver = () => subscription.deliver('orders.push-created', [wire(1)]);
+    try {
+      assert.equal((await deliver())[0]?.isAcked, false);
+      assert.equal(handled, 0);
+      activation.resolve(true);
+      await activation.promise;
+      assert.equal((await deliver())[0]?.isAcked, true);
+      assert.equal(handled, 1);
+    } finally {
+      activation.resolve(false);
+      await subscription.stop();
+    }
+  });
+
   test('[broker-t357] a pushed listener opens nothing at start; its messages run in their context and are acknowledged, bad data and data that breaks the input go to the dead letters, and wrong deliveries are refused', async () => {
     config.load({ sources: [testTool.source()] });
     listeners.useMode('push');

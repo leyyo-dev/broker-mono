@@ -143,6 +143,48 @@ describe('config', () => {
   });
 });
 
+test('[broker-t425] Google Pub/Sub prepares subscriptions before opening a message stream', async () => {
+  const broker = BrokerGcp.create('activation').configure({ projectId: 'local' }).attach();
+  const subscription = new EventEmitter();
+  Object.assign(subscription, { close: () => Promise.resolve() });
+  const createSubscription = vi.fn(() => Promise.resolve());
+  const inner = broker as unknown as {
+    _client: unknown;
+    consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+  };
+  inner._client = { createSubscription, subscription: () => subscription };
+  const outcome = Promise.withResolvers<boolean>();
+  const subscribe = (activationOutcome: Promise<boolean>) =>
+    inner.consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      activationOutcome,
+      onMessage: () => Promise.resolve(),
+    });
+  try {
+    const rejected = await subscribe(Promise.resolve(false));
+    assert.equal(createSubscription.mock.calls.length, 1);
+    await rejected.stop();
+    assert.equal(subscription.listenerCount('message'), 0);
+
+    const consumer = await subscribe(outcome.promise);
+    try {
+      assert.equal(subscription.listenerCount('message'), 0);
+      outcome.resolve(true);
+      await vi.waitFor(() => {
+        assert.equal(subscription.listenerCount('message'), 1);
+      });
+    } finally {
+      await consumer.stop();
+    }
+  } finally {
+    outcome.resolve(false);
+    inner._client = undefined;
+  }
+});
+
 describe('stopping', () => {
   test('[broker-t194] a stop lets the message in hand finish and acknowledges it, never hands it out again', async () => {
     const broker = BrokerGcp.create('stopping').configure({ projectId: 'local' }).attach();

@@ -151,6 +151,51 @@ describe('config', () => {
 });
 
 describe('receiving', () => {
+  test('[broker-t424] Service Bus prepares the subscription before activation and acquires sessions only after success', async () => {
+    const broker = BrokerAzure.create('activation')
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: true })
+      .attach();
+    const subscriptionExists = vi.fn(() => Promise.resolve(true));
+    const holdSession = Promise.withResolvers<{ close(): Promise<void> }>();
+    const acceptNextSession = vi.fn(() => holdSession.promise);
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = { messages: { acceptNextSession }, admin: { subscriptionExists } };
+    const subscribe = (activationOutcome: Promise<boolean>) =>
+      inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        activationOutcome,
+        onMessage: () => Promise.resolve(),
+      });
+    const approved = Promise.withResolvers<boolean>();
+    try {
+      const rejected = await subscribe(Promise.resolve(false));
+      assert.equal(subscriptionExists.mock.calls.length, 1);
+      await rejected.stop();
+      assert.equal(acceptNextSession.mock.calls.length, 0);
+
+      const consumer = await subscribe(approved.promise);
+      try {
+        assert.equal(acceptNextSession.mock.calls.length, 0);
+        approved.resolve(true);
+        await vi.waitFor(() => {
+          assert.equal(acceptNextSession.mock.calls.length, 1);
+        });
+      } finally {
+        await consumer.stop();
+      }
+    } finally {
+      approved.resolve(false);
+      holdSession.resolve({ close: () => Promise.resolve() });
+      inner._client = undefined;
+    }
+  });
+
   test('[broker-t74] a receive that fails is logged and tried again; the worker goes on', async () => {
     const broker = BrokerAzure.create('failing')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })

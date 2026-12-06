@@ -422,7 +422,7 @@ describe('consumers', () => {
           _startStream(
             topic: string,
             options: object,
-          ): Promise<{ messages: { close(): Promise<void> }; done: Promise<void> }>;
+          ): Promise<{ messages: Promise<{ close(): Promise<void> }>; done: Promise<void> }>;
         }
       )._startStream('orders.order-placed', {
         group: 'billing.invoices',
@@ -454,7 +454,7 @@ describe('consumers', () => {
       releases.shift()?.();
       releases.shift()?.();
       await vi.advanceTimersByTimeAsync(0);
-      await run.messages.close();
+      await (await run.messages).close();
       await run.done;
       assert.equal(most, 2);
       testMatch.same(acks.sort(), [0, 1, 2]);
@@ -615,7 +615,7 @@ describe('a consumer whose loop ends', () => {
     // A run whose loop ended at once (its connection went), and a restart that fails.
     inner._startStream = () =>
       Promise.resolve({
-        messages: { close: () => Promise.resolve() },
+        messages: Promise.resolve({ close: () => Promise.resolve() }),
         done: Promise.resolve(),
         stream: 'orders_order-placed',
         name: 'billing_invoices',

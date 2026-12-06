@@ -335,16 +335,30 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       }),
     );
     const stopping = new AbortController();
-    const chains = subscriptions.map((s, index) =>
-      this._listen(s, names[index] ?? '', options.topics[index] ?? '', options, stopping.signal),
-    );
+    const listen = () =>
+      subscriptions.map((s, index) =>
+        this._listen(s, names[index] ?? '', options.topics[index] ?? '', options, stopping.signal),
+      );
+    const outcome = options.activationOutcome;
+    let failed = false;
+    const chains =
+      outcome === undefined
+        ? Promise.resolve(listen())
+        : this.whenActivated(outcome, stopping.signal)
+            .then((active) => (active ? listen() : []))
+            .catch((error: unknown) => {
+              failed = true;
+              log.error('the prepared subscriber did not start', error, { group: options.group });
+              return [];
+            });
     return {
+      isRunning: () => !failed,
       stop: async () => {
         // A close from here on is the stop's own: no subscription opens again.
         stopping.abort();
         // The stream stops at once; the close waits until the messages in hand are acknowledged.
         await Promise.all(subscriptions.map((s) => s.close()));
-        await Promise.all(chains.map((c) => c.drain()));
+        await Promise.all((await chains).map((c) => c.drain()));
         if (options.isBroadcast) {
           await Promise.allSettled(subscriptions.map((s) => s.delete()));
         }

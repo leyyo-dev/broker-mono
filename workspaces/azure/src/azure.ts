@@ -403,25 +403,37 @@ export class BrokerAzure extends BrokerBase<
     const abort = new AbortController();
     const workers = Math.max(1, this.resolved().concurrency ?? 1);
     let ended = 0;
-    const loops = options.topics.flatMap((topic) =>
-      Array.from({ length: this._hasSessions() ? workers : 1 }, () =>
-        // Observed at once: a worker that ends with an error (its client went away under it) is
-        // logged, never an unhandled rejection while the consumer runs.
-        this._work(topic, subscription, options, abort.signal)
-          .catch((e: unknown) => {
-            log.error('a consumer stopped', e, { topic, group: options.group });
-          })
-          .finally(() => {
-            ended++;
-          }),
-      ),
-    );
+    const start = () =>
+      Promise.all(
+        options.topics.flatMap((topic) =>
+          Array.from({ length: this._hasSessions() ? workers : 1 }, () =>
+            // Observed at once: a worker that ends with an error (its client went away under it) is
+            // logged, never an unhandled rejection while the consumer runs.
+            this._work(topic, subscription, options, abort.signal)
+              .catch((e: unknown) => {
+                log.error('a consumer stopped', e, { topic, group: options.group });
+              })
+              .finally(() => {
+                ended++;
+              }),
+          ),
+        ),
+      );
+    const outcome = options.activationOutcome;
+    const done =
+      outcome === undefined
+        ? start()
+        : this.whenActivated(outcome, abort.signal).then(async (active) => {
+            if (active) {
+              await start();
+            }
+          });
     return {
       // A worker ends only on a stop or a failure: one ended without a stop takes nothing.
       isRunning: () => ended === 0 || abort.signal.aborted,
       stop: async () => {
         abort.abort();
-        await Promise.all(loops);
+        await done;
         if (options.isBroadcast) {
           await Promise.allSettled(
             options.topics.map((t) => admin.deleteSubscription(t, subscription)),

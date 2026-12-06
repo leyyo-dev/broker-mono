@@ -70,6 +70,51 @@ describe.skipIf(servers === undefined)(
       }, 30_000);
     });
 
+    test('[broker-t421] a prepared consumer pulls only after activation succeeds', async () => {
+      const prefix = 'activate' + String(process.pid) + 'x' + String(Date.now());
+      const topic = prefix + '.work';
+      const broker = BrokerNats.create(prefix)
+        .configure({ servers: (servers ?? '').split(';') })
+        .attach();
+      await broker.connect();
+      const inspector = await connect({ servers: (servers ?? '').split(';') });
+      const manager = await jetstreamManager(inspector);
+      const rejected = Promise.withResolvers<boolean>();
+      const approved = Promise.withResolvers<boolean>();
+      const received: unknown[] = [];
+      const options = {
+        topics: topic,
+        purpose: 'activation',
+        fromBeginning: true,
+        handler: (message: { data: unknown }) => {
+          received.push(message.data);
+          return Promise.resolve();
+        },
+      };
+      try {
+        const first = await broker.subscribe({ ...options, activationOutcome: rejected.promise });
+        await broker.publish(topic, { data: 1 });
+        const stream = BrokerNats.streamOf(topic);
+        const [prepared] = await manager.consumers.list(stream).next();
+        assert.equal(prepared?.delivered.stream_seq, 0);
+        // Rollback can stop a prepared consumer without waiting for admission.
+        await first.stop();
+        rejected.resolve(false);
+        const second = await broker.subscribe({ ...options, activationOutcome: approved.promise });
+        approved.resolve(true);
+        await vi.waitFor(() => {
+          assert.deepEqual(received, [1]);
+        });
+        await second.stop();
+      } finally {
+        rejected.resolve(false);
+        approved.resolve(false);
+        await inspector.close();
+        await broker.close();
+        await dropStreams([topic, topic + '.dlq']);
+      }
+    });
+
     describe('connection', () => {
       test('[broker-t222] the client reconnects without end, and a connection that closed is opened again with its consumers', async () => {
         const prefix = `r${String(process.pid)}x${String(Date.now())}`;

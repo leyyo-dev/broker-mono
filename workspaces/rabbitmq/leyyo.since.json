@@ -1,0 +1,17 @@
+{
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.callTimeoutMs": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.concurrency": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.deliveryLimit": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.eager": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.handlerGraceMs": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.handlerTimeoutMs": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.insecure": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.listeners": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.maxTopics": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.retries": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.retryDelayMs": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.retryMaxDelayMs": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.url": "2.0.0"
+}

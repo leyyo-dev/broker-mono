@@ -1,0 +1,23 @@
+{
+  "leyyo.broker.nats.BrokerNatsConfig": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.ackWaitMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.callTimeoutMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.concurrency": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.dlqMaxAgeMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.eager": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.handlerGraceMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.handlerTimeoutMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.insecure": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.listeners": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.maxTopics": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.password": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.retries": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.retryDelayMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.retryMaxDelayMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.servers": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.streamMaxAgeMs": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.streamMaxBytes": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.token": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.user": "2.0.0"
+}

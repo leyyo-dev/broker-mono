@@ -69,7 +69,7 @@ type WithName<T extends { name: string }> = Partial<T> & Pick<T, 'name'>;
 
 /** One run of a consumer's loop, on one connection. */
 interface StreamRun {
-  readonly messages: ConsumerMessages;
+  readonly messages: Promise<ConsumerMessages | undefined>;
   /** Ends when the loop ends: stopped, or its connection or consumer went away. */
   readonly done: Promise<void>;
   readonly stream: string;
@@ -527,7 +527,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     let restarting: Promise<void> | undefined;
     const watch = (current: StreamRun): void => {
       void current.done.then(() => {
-        if (!stopping.signal.aborted && !this._closing.signal.aborted) {
+        if (
+          !current.stopping.signal.aborted &&
+          !stopping.signal.aborted &&
+          !this._closing.signal.aborted
+        ) {
           // Observed at once: a restart that fails (a run stopped while it started could not
           // close) is logged, never an unhandled rejection that ends the process.
           restarting = this._restartStream(topic, options, stopping.signal)
@@ -588,7 +592,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   /** Stops one run of a loop; a broadcast consumer is removed with it. */
   private async _stopRun(run: StreamRun, options: WireConsumerOptions): Promise<void> {
     run.stopping.abort();
-    await run.messages.close();
+    const messages = await run.messages.catch(() => undefined);
+    await messages?.close();
     await run.done;
     if (options.isBroadcast && this._connected !== undefined) {
       await this._connected.jsm.consumers.delete(run.stream, run.name).catch(() => false);
@@ -622,12 +627,22 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     // A consumer or stream removed on the server (the server removes a broadcast consumer after
     // `BROADCAST_INACTIVE_MS` offline) ends the loop instead of waiting for it forever: the loop is
     // reported down and starts again with a growing wait, creating its consumer again.
-    const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
     const stopping = new AbortController();
+    const pull = (): Promise<ConsumerMessages> =>
+      consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
+    const outcome = options.activationOutcome;
+    const messages =
+      outcome === undefined
+        ? Promise.resolve(await pull())
+        : this._pullAfterActivation(outcome, stopping, pull);
     const done = (async () => {
       const running = new Set<Promise<void>>();
       try {
-        for await (const message of messages) {
+        const active = await messages;
+        if (active === undefined) {
+          return;
+        }
+        for await (const message of active) {
           // A taken message keeps its place on the server while it waits for a free slot; its
           // lease is lost once a progress signal cannot go (fencing).
           const lease = new AbortController();
@@ -658,6 +673,20 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       log.error('a consumer stopped', e, { stream, group: options.group });
     });
     return { messages, done, stream, name, stopping };
+  }
+
+  /** Waits for admission without holding up subscribe or a concurrent stop. */
+  private async _pullAfterActivation(
+    outcome: Promise<boolean>,
+    stopping: AbortController,
+    pull: () => Promise<ConsumerMessages>,
+  ): Promise<ConsumerMessages | undefined> {
+    const signal = AbortSignal.any([stopping.signal, this._closing.signal]);
+    if (!(await this.whenActivated(outcome, signal)) || signal.aborted) {
+      stopping.abort();
+      return undefined;
+    }
+    return pull();
   }
 
   /** The consumer's name: the durable one of a group, or the one the server gave a broadcast. */

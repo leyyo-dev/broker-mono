@@ -1,7 +1,7 @@
-import { afterEach, describe, onTestFinished, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { systemInfo, type AnyClass } from '@leyyo/core';
+import { Injectable, OnVerify, systemInfo, type AnyClass } from '@leyyo/core';
 import {
   BrokerHost,
   brokers,
@@ -13,6 +13,8 @@ import {
   published,
 } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+
+import { RefusingBroker } from './fixtures/support.ts';
 
 const heard: string[] = [];
 
@@ -71,6 +73,66 @@ async function start(...classes: AnyClass[]) {
 }
 
 describe('handlers of the application', () => {
+  test('[broker-t420] a failed verification never starts decorated message delivery', async () => {
+    const connection = BrokerMemory.create().configure({}).attach();
+    let deliveries = 0;
+    let verified = false;
+
+    @Listener({ purpose: 'startup' })
+    class EarlyConsumer {
+      @OnEvent('scopes.early-startup')
+      receive(): void {
+        deliveries++;
+      }
+    }
+
+    @Injectable()
+    class FailingVerification {
+      @OnVerify()
+      async verify(): Promise<void> {
+        await connection.publish('scopes.early-startup', { data: {} });
+        await connection.drain();
+        verified = true;
+        throw new Error('injected verification failure');
+      }
+    }
+
+    await assert.rejects(
+      testTool.lifecycle([BrokerHost, EarlyConsumer, FailingVerification]).start(),
+    );
+    assert.equal(verified, true);
+    assert.equal(deliveries, 0);
+    assert.equal(connection.isConnected, false);
+  });
+
+  test('[broker-t419] stuck subscriptions and wire stops do not hold shutdown open', async () => {
+    const connection = RefusingBroker.refusing().configure({}).attach();
+    const lifecycle = testTool.lifecycle([BrokerHost, FirstListener]);
+    const stopGate = Promise.withResolvers<undefined>();
+    try {
+      await lifecycle.start();
+      await connection.subscribe({
+        topics: 'scopes.manual',
+        purpose: 'manual',
+        handler: () => Promise.resolve(),
+      });
+      assert.equal(connection.running, 2);
+      connection.stopGate = stopGate.promise;
+      vi.useFakeTimers();
+
+      const shutdown = lifecycle.stop({ deadlineMs: 180 });
+      await vi.advanceTimersByTimeAsync(180);
+      await shutdown;
+      assert.equal(connection.isConnected, false);
+      assert.equal(connection.running, 2);
+    } finally {
+      stopGate.resolve(undefined);
+      vi.useRealTimers();
+      await lifecycle.stop();
+      await testTool.until(() => connection.running === 0);
+    }
+  });
+
   test('[broker-t93] listeners and producers loaded but not in the application are never started', async () => {
     assert.ok(StrayListener.name !== '' && StrayProducer.name !== '');
     await start(FirstListener);

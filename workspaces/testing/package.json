@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-testing",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "The shared tests of the broker packages of the Leyyo platform, on Vitest (brokerSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
@@ -33,7 +33,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=24"
@@ -56,12 +57,12 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^2.0.56",
-    "@leyyo/core": "^2.0.147",
+    "@leyyo/core": "^2.0.168",
     "vitest": "^5.0.0"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
-    "@leyyo/core": "^2.0.147",
+    "@leyyo/core": "^2.0.168",
     "@leyyo/test": "^2.0.0"
   }
 }

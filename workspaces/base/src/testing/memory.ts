@@ -10,6 +10,7 @@ import {
 } from '@leyyo/broker';
 
 interface Group {
+  isActive: boolean;
   readonly options: WireConsumerOptions;
   offset: Map<string, number>;
   chain: Promise<void>;
@@ -141,7 +142,10 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
           options.fromBeginning ? 0 : (this._topics.get(t)?.length ?? 0),
         ]),
       );
+    const outcome = options.activationOutcome;
+    const stopping = new AbortController();
     const group: Group = {
+      isActive: outcome === undefined,
       options,
       offset,
       chain: Promise.resolve(),
@@ -149,7 +153,16 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
       deliveries: new Map(),
     };
     this._groups.set(options.group, group);
-    this._deliver(group);
+    if (outcome === undefined) {
+      this._deliver(group);
+    } else {
+      void this.whenActivated(outcome, stopping.signal).then((active) => {
+        if (active && !group.isStopped && this._groups.get(options.group) === group) {
+          group.isActive = true;
+          this._deliver(group);
+        }
+      });
+    }
     return Promise.resolve({
       isRunning: () => group.hasEnded !== true,
       // The messages after the group's offset on each topic; nothing to ask in memory.
@@ -162,6 +175,7 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
           ),
         ),
       stop: async () => {
+        stopping.abort();
         group.isStopped = true;
         if (this._groups.get(options.group) === group) {
           this._groups.delete(options.group);
@@ -176,6 +190,9 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
   }
 
   private _deliver(group: Group): void {
+    if (!group.isActive) {
+      return;
+    }
     group.chain = group.chain.then(async () => {
       for (const topic of group.options.topics) {
         const list = this._topics.get(topic) ?? [];

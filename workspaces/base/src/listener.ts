@@ -205,6 +205,8 @@ export const OnEvent = onEventDef.factory((topic: MessagingTarget, ...more: Mess
 
 /** Options of `listeners.mount`. */
 export interface ListenerMountOptions extends CompileOptions {
+  /** Outcome of the serve phase for drivers that defer delivery. */
+  readonly activationOutcome?: Promise<boolean>;
   /**
    * The listener classes; by default every `@Listener` class of `container` (the global one by
    * default), so an application with its own `classes` mounts only its own listeners.
@@ -280,7 +282,7 @@ export interface ListenerPool {
   /**
    * Subscribes each prepared class with its topics (`prepare` runs first, with these options, when
    * nothing was prepared); the class becomes a user of its broker. A listener of an optional
-   * broker that is down waits for it (`mountWaiting`). `BrokerHost` calls it at bootstrap.
+   * broker that is down waits for it (`mountWaiting`). `BrokerHost` calls it during serve.
    * @throws {DeveloperError} the checks of `prepare` and of `subscribe`.
    */
   mount(options?: ListenerMountOptions): Promise<void>;
@@ -509,7 +511,14 @@ class ListenerPoolImpl implements ListenerPool {
     this._prepared = undefined;
     this._isStopped = false;
     for (const entry of prepared) {
-      await this._mountOne(entry);
+      await this._mountOne(
+        options.activationOutcome === undefined
+          ? entry
+          : {
+              ...entry,
+              options: { ...entry.options, activationOutcome: options.activationOutcome },
+            },
+      );
     }
   }
 

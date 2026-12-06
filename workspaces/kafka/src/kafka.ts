@@ -13,6 +13,7 @@ import {
   BrokerQuotaError,
   BrokerSetup,
   BrokerTimeoutError,
+  BrokerUnavailableError,
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
@@ -38,6 +39,11 @@ export class BrokerKafkaSetup extends BrokerSetup<
   BrokerKafkaOptions,
   BrokerKafkaNative
 > {}
+
+interface PreparedConsumer {
+  readonly consumer: KafkaJS.Consumer;
+  readonly reader: PartitionReader;
+}
 
 interface Connected {
   readonly kafka: KafkaClient;
@@ -73,6 +79,8 @@ const PRODUCER_SETTINGS: KafkaJS.ProducerConfig = {
 };
 /** librdkafka's code of a rebalance that revokes partitions (`ERR__REVOKE_PARTITIONS`). */
 const REVOKE_PARTITIONS = -174;
+/** librdkafka rejected run because this consumer is no longer in the connected state. */
+const INVALID_CONSUMER_STATE = -172;
 /** Partitions a consumer handles at once when neither `concurrency` nor `partitions` is given. */
 const DEFAULT_CONCURRENCY = 3;
 
@@ -346,6 +354,101 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   protected async consume(options: WireConsumerOptions): Promise<WireConsumer> {
+    let current: PreparedConsumer | undefined = await this._prepareConsumer(options);
+    const outcome = options.activationOutcome;
+    const stopping = new AbortController();
+    const signal = stopping.signal;
+    let running = false;
+    const close = async (): Promise<void> => {
+      if (current !== undefined) {
+        try {
+          await current.reader.stop();
+        } finally {
+          await current.consumer.disconnect();
+        }
+        current = undefined;
+      }
+    };
+    if (outcome === undefined) {
+      try {
+        await this._startReading(current.consumer, current.reader);
+        running = true;
+      } catch (error) {
+        await close().catch((cleanup: unknown) => {
+          log.warn('a consumer that could not start did not close', cleanup, {
+            group: options.group,
+          });
+        });
+        throw error;
+      }
+    }
+    const start = async (): Promise<void> => {
+      if (outcome === undefined || !(await this.whenActivated(outcome, signal))) {
+        return;
+      }
+      const isStopped = (): boolean => signal.aborted;
+      for (let failures = 0; !isStopped(); failures++) {
+        try {
+          current ??= await this._prepareConsumer(options, signal);
+          if (!isStopped()) {
+            await this._startReading(current.consumer, current.reader);
+            running = !isStopped();
+          }
+          return;
+        } catch (error) {
+          running = false;
+          if (isStopped()) {
+            return;
+          }
+          if (!this._canRetryStart(error)) {
+            log.error('the prepared consumer did not start', error, { group: options.group });
+            await close();
+            return;
+          }
+          log.warn('the prepared consumer did not start; replacing it', error, {
+            group: options.group,
+          });
+          // Never join the group again while the old native consumer might still be active.
+          await close();
+          await this.wait(this.retryDelayOf(failures + 1), signal);
+        }
+      }
+    };
+    const starting = start().catch((error: unknown) => {
+      log.error('the Kafka consumer could not recover', error, { group: options.group });
+    });
+    return {
+      lag: () => this._lagOf(options),
+      isRunning: () => running,
+      stop: async () => {
+        running = false;
+        stopping.abort();
+        await starting;
+        await close();
+      },
+    };
+  }
+
+  private _canRetryStart(error: unknown): boolean {
+    if (
+      error instanceof DeveloperError ||
+      this.mapError(error, 'consume') instanceof BrokerAuthenticationError
+    ) {
+      return false;
+    }
+    if (typeof error !== 'object' || error === null) {
+      return false;
+    }
+    // ERR__STATE requires a fresh native consumer. The SDK classifies other temporary failures.
+    const { code, retriable } = error as { readonly code?: unknown; readonly retriable?: unknown };
+    return code === INVALID_CONSUMER_STATE || retriable === true;
+  }
+
+  private async _prepareConsumer(
+    options: WireConsumerOptions,
+    signal?: AbortSignal,
+  ): Promise<PreparedConsumer> {
+    signal?.throwIfAborted();
     const pollIntervalMs = this._pollIntervalOf(options);
     // Set once the consumer runs; a rebalance before it has no messages in hand.
     let reader: PartitionReader | undefined;
@@ -383,31 +486,27 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     });
     try {
       await consumer.connect();
+      signal?.throwIfAborted();
       await consumer.subscribe({ topics: [...options.topics] });
+      signal?.throwIfAborted();
       reader = new PartitionReader(consumer, options, this._concurrencyOf(), (v) =>
         BrokerKafka.headerTextOf(v),
       );
-      await this._startReading(consumer, reader);
+      return { consumer, reader };
     } catch (e) {
       // A consumer that cannot start is closed, so a failed subscribe (tried again on every probe
       // of an optional broker) leaves no client of librdkafka behind (threads, sockets).
-      await consumer.disconnect().catch((again: unknown) => {
-        log.warn('a consumer that could not start did not close', again, {
+      try {
+        await consumer.disconnect();
+      } catch (cleanup) {
+        log.warn('a consumer that could not start did not close', cleanup, {
           broker: this.name,
           group: options.group,
         });
-      });
+        throw BrokerUnavailableError.from(cleanup, { broker: this.name, op: 'consumer-cleanup' });
+      }
       throw e;
     }
-    const started = reader;
-    return {
-      lag: () => this._lagOf(options),
-      stop: async () => {
-        // The messages in hand end and are committed before the consumer leaves its group.
-        await started.stop();
-        await consumer.disconnect();
-      },
-    };
   }
 
   /**

@@ -61,6 +61,42 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
   });
 
   describe(`publish and consume`, () => {
+    test('[broker-t426] a message remains available after a prepared consumer fails activation', async () => {
+      const name = topic('activation');
+      used.push(name);
+      const rejected = Promise.withResolvers<boolean>();
+      const approved = Promise.withResolvers<boolean>();
+      const handled: number[] = [];
+      const subscribe = (activationOutcome: Promise<boolean>) =>
+        broker.subscribe<number>({
+          topics: name,
+          purpose: purpose('activation'),
+          fromBeginning: true,
+          activationOutcome,
+          handler: (message) => {
+            handled.push(message.data);
+            return Promise.resolve();
+          },
+        });
+      const first = await subscribe(rejected.promise);
+      try {
+        await broker.publish(name, { data: 1 });
+        await testTool.settle(100);
+        assert.deepEqual(handled, []);
+      } finally {
+        rejected.resolve(false);
+        await first.stop();
+      }
+      const second = await subscribe(approved.promise);
+      try {
+        approved.resolve(true);
+        await testTool.until(() => handled.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
+        assert.deepEqual(handled, [1]);
+      } finally {
+        await second.stop();
+      }
+    });
+
     test(`[broker-t81] delivers the data, key, version and correlation id`, async () => {
       const name = topic('order-created');
       used.push(name);

@@ -1,0 +1,18 @@
+{
+  "leyyo.broker.gcp.BrokerGcpConfig": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.callTimeoutMs": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.concurrency": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.eager": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.emulatorHost": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.emulatorHost#PUBSUB_EMULATOR_HOST": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.handlerGraceMs": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.handlerTimeoutMs": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.insecure": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.isBaggageTrusted": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.listeners": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.maxTopics": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.ordering": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.retries": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.retryDelayMs": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.retryMaxDelayMs": "2.0.0"
+}

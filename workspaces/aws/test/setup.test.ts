@@ -258,6 +258,49 @@ interface Consuming {
   consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
 }
 
+test('[broker-t423] SQS binds the queue before activation and only polls after success', async () => {
+  const aws = fakeAws([]);
+  const broker = BrokerAws.create('activation').configure({ region: 'eu-central-1' }).attach();
+  await broker.connect();
+  const outcome = Promise.withResolvers<boolean>();
+  const abandoned = Promise.withResolvers<boolean>();
+  const subscribe = (activationOutcome: Promise<boolean>) =>
+    (broker as unknown as Consuming).consume({
+      group: 'billing.invoices',
+      topics: ['orders.order-created'],
+      fromBeginning: false,
+      isBroadcast: false,
+      activationOutcome,
+      onMessage: () => Promise.resolve(),
+    });
+  const hasPolled = () =>
+    aws.sqsCommands.some((command) => command instanceof sqs.ReceiveMessageCommand);
+  try {
+    const stopped = await subscribe(abandoned.promise);
+    assert.ok(aws.sqsCommands.some((command) => command instanceof sqs.CreateQueueCommand));
+    assert.equal(hasPolled(), false);
+    await stopped.stop();
+    abandoned.resolve(true);
+    await abandoned.promise;
+    assert.equal(hasPolled(), false);
+
+    const consumer = await subscribe(outcome.promise);
+    try {
+      assert.equal(hasPolled(), false);
+      outcome.resolve(true);
+      await vi.waitFor(() => {
+        assert.equal(hasPolled(), true);
+      });
+    } finally {
+      await consumer.stop();
+    }
+  } finally {
+    abandoned.resolve(false);
+    outcome.resolve(false);
+    await broker.close();
+  }
+});
+
 describe('a body that is not an SNS envelope', () => {
   test('[broker-t41] a body that is not JSON goes to the dead letters of the topic at once and is deleted', async () => {
     const aws = fakeAws([{ Body: 'not json', ReceiptHandle: 'r1', MessageId: 'm1' }]);
