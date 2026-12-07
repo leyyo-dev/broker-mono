@@ -350,6 +350,29 @@ export class OrderProducer {
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
 
+### A publish that follows a database write
+
+A publish is not part of a database transaction: a message published before the commit is sent
+even when the transaction rolls back, and one published after it is lost when the pod dies
+between the two. `@leyyo/broker` never connects to a database, so it cannot close this gap
+itself. When a message must go out if and only if the write commits, write it with the outbox
+(`@leyyo/outbox`) in the same transaction; its relay publishes it through
+`brokers.get(connection).publish(...)` after the commit:
+
+```ts
+import { outboxes } from '@leyyo/outbox';
+
+await sqls.get('main').transaction(async (tx) => {
+  await tx.execute('INSERT INTO orders (id, total) VALUES ($1, $2)', [id, total]);
+  await outboxes.get().in(tx).publish('orders.order-created', { id, total }, { key: id });
+});
+```
+
+- Delivery is at least once: the message's id travels as the `event-id` header, so a listener
+  drops a second copy.
+- A publish that need not follow a write (a notification, a metric) stays a plain `publish` or a
+  producer method; the outbox costs a row and a relay round per message.
+
 ### Producers in an isolated worker
 
 A class marked `@Isolated()` of `@leyyo/core` runs its calls in a worker of their own (the README

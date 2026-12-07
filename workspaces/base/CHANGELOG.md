@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.68 (2026-12-07)
+
+Point the broker README to the outbox for a publish that follows a database write
+
 ## 2.0.67 (2026-12-07)
 
 Bound messaging disconnect, gate readers on a successful start, recover a failed Kafka poller
