@@ -133,6 +133,12 @@ the few messages already fetched were done. The driver reads with a reader of it
   them and drops the messages still queued there; the next reader of a partition begins at the
   committed offset. A stop takes no new message, waits for those in hand and commits them before
   the consumer leaves its group.
+- A listener reads only after the start succeeds, while the service may already answer calls. A
+  group without committed offsets would then begin at the end of that later moment and skip what
+  was published in between, so the reader takes the end offsets when it subscribes and its first
+  assignment begins there for every partition still without a committed offset (`fromBeginning`
+  begins at the start as before). When the offsets cannot be read, a warning is logged and Kafka's
+  own start applies.
 
 <!-- lists:start -->
 

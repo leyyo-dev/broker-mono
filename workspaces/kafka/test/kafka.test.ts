@@ -61,6 +61,51 @@ describe.skipIf(brokers === undefined)(
       }
     }, 25_000);
 
+    test('[broker-t435] a new group gated on the start reads what was published after it subscribed', async () => {
+      const prefix = 'gated' + String(process.pid) + 'x' + String(Date.now());
+      const topic = prefix + '.work';
+      const broker = BrokerKafka.create(prefix)
+        .configure({ brokers: (brokers ?? '').split(';'), partitions: 1 })
+        .attach();
+      await broker.connect();
+      const activation = Promise.withResolvers<boolean>();
+      const seen: unknown[] = [];
+      const admin = broker.native.admin();
+      await admin.connect();
+      await broker.publish(topic, { data: 'before' });
+      const sub = await broker.subscribe({
+        topics: topic,
+        purpose: prefix,
+        activationOutcome: activation.promise,
+        handler: (message) => {
+          seen.push(message.data);
+          return Promise.resolve();
+        },
+      });
+      try {
+        await broker.publish(topic, { data: 'between' });
+        await testTool.settle(500);
+        activation.resolve(true);
+        await broker.publish(topic, { data: 'after' });
+        await vi.waitFor(
+          () => {
+            assert.deepEqual(seen, ['between', 'after']);
+          },
+          { timeout: 20_000 },
+        );
+      } finally {
+        activation.resolve(false);
+        await sub.stop();
+        await broker.close();
+        await admin.deleteTopics({ topics: [topic, topic + '.dlq'] });
+        const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+        if (known.has(sub.group)) {
+          await admin.deleteGroups([sub.group]);
+        }
+        await admin.disconnect();
+      }
+    }, 30_000);
+
     brokerSuite(
       2,
       async (prefix) => {

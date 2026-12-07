@@ -217,7 +217,13 @@ describe('failures of the cluster', () => {
       wait(ms: number, signal: AbortSignal): Promise<void>;
       consume(options: object): Promise<{ isRunning(): boolean; stop(): Promise<void> }>;
     };
-    inner._connected = { kafka: { consumer: create } };
+    inner._connected = {
+      kafka: { consumer: create },
+      admin: {
+        fetchOffsets: () => Promise.resolve([]),
+        fetchTopicOffsets: () => Promise.resolve([]),
+      },
+    };
     const enteredBackoff = Promise.withResolvers<undefined>();
     const wait = vi.spyOn(inner, 'wait').mockImplementation(
       (_ms, signal) =>
@@ -270,6 +276,10 @@ describe('failures of the cluster', () => {
           run,
           disconnect,
         }),
+      },
+      admin: {
+        fetchOffsets: () => Promise.resolve([]),
+        fetchTopicOffsets: () => Promise.resolve([]),
       },
     };
     const outcome = Promise.withResolvers<boolean>();

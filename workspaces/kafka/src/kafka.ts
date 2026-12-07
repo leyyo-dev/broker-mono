@@ -79,6 +79,8 @@ const PRODUCER_SETTINGS: KafkaJS.ProducerConfig = {
 };
 /** librdkafka's code of a rebalance that revokes partitions (`ERR__REVOKE_PARTITIONS`). */
 const REVOKE_PARTITIONS = -174;
+/** librdkafka's code of a rebalance that assigns partitions (`ERR__ASSIGN_PARTITIONS`). */
+const ASSIGN_PARTITIONS = -175;
 /** librdkafka rejected run because this consumer is no longer in the connected state. */
 const INVALID_CONSUMER_STATE = -172;
 /** Partitions a consumer handles at once when neither `concurrency` nor `partitions` is given. */
@@ -450,6 +452,25 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   ): Promise<PreparedConsumer> {
     signal?.throwIfAborted();
     const pollIntervalMs = this._pollIntervalOf(options);
+    // A consumer that reads only after the start (`activationOutcome`) would join its group then,
+    // and a group without committed offsets would begin at the end of that moment: what was
+    // published while the service already answered calls (a request of the start's last step)
+    // would be skipped. The ends are taken now, before the service answers, and the first
+    // assignment begins there for a partition that has still no committed offset.
+    const starts =
+      options.activationOutcome !== undefined && !options.fromBeginning
+        ? await this._uncommittedEnds(options).catch((e: unknown) => {
+            log.warn(
+              'the end offsets could not be read; a new group starts where Kafka puts it',
+              e,
+              {
+                broker: this.name,
+                group: options.group,
+              },
+            );
+            return undefined;
+          })
+        : undefined;
     // Set once the consumer runs; a rebalance before it has no messages in hand.
     let reader: PartitionReader | undefined;
     const consumer = this._ready().kafka.consumer({
@@ -482,6 +503,10 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         if (err?.code === REVOKE_PARTITIONS) {
           await reader?.revoke(assignment ?? []);
         }
+        if (err?.code === ASSIGN_PARTITIONS && starts !== undefined && starts.size > 0) {
+          return this._assignFrom(options, assignment ?? [], starts);
+        }
+        return undefined;
       },
     });
     try {
@@ -507,6 +532,84 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       }
       throw e;
     }
+  }
+
+  /**
+   * The end offset of every partition of the consumer's topics that its group never committed,
+   * by `topic:partition`; empty when every partition has a committed offset.
+   */
+  private async _uncommittedEnds(options: WireConsumerOptions): Promise<Map<string, number>> {
+    const { admin } = this._ready();
+    const [committed, ends] = await Promise.all([
+      this._committedOf(options),
+      Promise.all(
+        options.topics.map(async (topic) => ({
+          topic,
+          partitions: await admin.fetchTopicOffsets(topic),
+        })),
+      ),
+    ]);
+    const starts = new Map<string, number>();
+    for (const { topic, partitions } of ends) {
+      for (const p of partitions) {
+        const key = `${topic}:${String(p.partition)}`;
+        if ((committed.get(key) ?? -1) < 0) {
+          starts.set(key, Number(p.high));
+        }
+      }
+    }
+    return starts;
+  }
+
+  /** The committed offset of every partition of the consumer's group, by `topic:partition`. */
+  private async _committedOf(options: WireConsumerOptions): Promise<Map<string, number>> {
+    const offsets = await this._ready().admin.fetchOffsets({
+      groupId: options.group,
+      topics: [...options.topics],
+    });
+    const done = new Map<string, number>();
+    for (const t of offsets) {
+      for (const p of t.partitions) {
+        done.set(`${t.topic}:${String(p.partition)}`, Number(p.offset));
+      }
+    }
+    return done;
+  }
+
+  /**
+   * The assignment with the ends taken at prepare as the start of each partition that has still
+   * no committed offset (one another member committed meanwhile keeps its own); `undefined` keeps
+   * the library's assignment. The ends are used once: a later assignment reads what was committed.
+   */
+  private async _assignFrom(
+    options: WireConsumerOptions,
+    assignment: readonly ReaderPartition[],
+    starts: Map<string, number>,
+  ): Promise<(ReaderPartition & { readonly offset?: number })[] | undefined> {
+    const pending = assignment.filter((a) => starts.has(`${a.topic}:${String(a.partition)}`));
+    if (pending.length === 0) {
+      return undefined;
+    }
+    let committed: Map<string, number>;
+    try {
+      committed = await this._committedOf(options);
+    } catch (e) {
+      log.warn('the committed offsets could not be read; the assignment starts as it is', e, {
+        broker: this.name,
+        group: options.group,
+      });
+      starts.clear();
+      return undefined;
+    }
+    const result = assignment.map((a) => {
+      const key = `${a.topic}:${String(a.partition)}`;
+      const start = starts.get(key);
+      starts.delete(key);
+      return start !== undefined && (committed.get(key) ?? -1) < 0
+        ? { topic: a.topic, partition: a.partition, offset: start }
+        : { topic: a.topic, partition: a.partition };
+    });
+    return result;
   }
 
   /**

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.37 (2026-12-07)
+
+Kafka: a reader gated on the start begins a new group at the ends taken when it subscribed
+
 ## 2.0.36 (2026-12-07)
 
 Bound messaging disconnect, gate readers on a successful start, recover a failed Kafka poller
