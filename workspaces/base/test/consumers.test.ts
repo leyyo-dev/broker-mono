@@ -1,4 +1,4 @@
-import { afterEach, describe, test, vi } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   BaseError,
@@ -103,6 +103,141 @@ afterEach(() => {
 });
 
 describe('pause, resume and close while a consumer starts', () => {
+  test('[broker-t436] a plain close waits for a consumer stop past callTimeoutMs, then disconnects', async () => {
+    const broker = GatedMemory.createGated('stuck-stop').configure({ callTimeoutMs: 25 }).attach();
+    await broker.connect();
+    const release = Promise.withResolvers<undefined>();
+    const stopStarted = Promise.withResolvers<undefined>();
+    const driver = broker as unknown as {
+      consume(options: WireConsumerOptions): Promise<WireConsumer>;
+    };
+    const consume = vi.spyOn(driver, 'consume').mockResolvedValue({
+      stop: () => {
+        stopStarted.resolve(undefined);
+        return release.promise;
+      },
+    });
+    onTestFinished(() => {
+      release.resolve(undefined);
+      consume.mockRestore();
+      vi.useRealTimers();
+    });
+    await broker.subscribe({
+      topics: 'orders.order-raced',
+      purpose: 'billing',
+      handler: () => Promise.resolve(),
+    });
+    // Fake timers from here on: a cap of the close (callTimeoutMs) would fire on the advance.
+    vi.useFakeTimers();
+    let isClosed = false;
+    const closing = broker.close().then(() => {
+      isClosed = true;
+    });
+    await stopStarted.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(isClosed, false);
+    assert.equal(broker.isConnected, true);
+    vi.useRealTimers();
+    release.resolve(undefined);
+    await closing;
+    assert.equal(broker.isConnected, false);
+  });
+
+  test('[broker-t447] a close with a budget leaves a stuck consumer stop behind and disconnects', async () => {
+    const broker = GatedMemory.createGated('stuck-stop-budget')
+      .configure({ callTimeoutMs: 0 })
+      .attach();
+    await broker.connect();
+    const release = Promise.withResolvers<undefined>();
+    let stopStarted = false;
+    const driver = broker as unknown as {
+      consume(options: WireConsumerOptions): Promise<WireConsumer>;
+    };
+    const consume = vi.spyOn(driver, 'consume').mockResolvedValue({
+      stop: () => {
+        stopStarted = true;
+        return release.promise;
+      },
+    });
+    onTestFinished(() => {
+      release.resolve(undefined);
+      consume.mockRestore();
+    });
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    await broker.subscribe({
+      topics: 'orders.order-raced',
+      purpose: 'billing',
+      handler: () => Promise.resolve(),
+    });
+    await broker.close(60);
+    assert.equal(stopStarted, true);
+    assert.equal(broker.isConnected, false);
+    assert.equal(
+      lines.filter(
+        (l) =>
+          l.message === 'broker cleanup outlasted the close budget' &&
+          l.fields?.['phase'] === 'consumers',
+      ).length,
+      1,
+    );
+  });
+
+  test('[broker-t437] the explicit close budget also bounds driver disconnect', async () => {
+    const broker = GatedMemory.createGated('stuck-disconnect')
+      .configure({ callTimeoutMs: 0 })
+      .attach();
+    await broker.connect();
+    const release = Promise.withResolvers<undefined>();
+    const driver = broker as unknown as { disconnect(): Promise<void> };
+    const disconnect = vi.spyOn(driver, 'disconnect').mockReturnValueOnce(release.promise);
+    onTestFinished(async () => {
+      release.resolve(undefined);
+      disconnect.mockRestore();
+      await broker.close();
+    });
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    await broker.close(30);
+    assert.equal(disconnect.mock.calls.length, 1);
+    // callTimeoutMs 0 sets no limit: the budget cut the close, and the warning says so.
+    assert.equal(
+      lines.filter((l) => l.message === 'broker cleanup outlasted the close budget').length,
+      1,
+    );
+  });
+
+  test("[broker-t448] with callTimeoutMs 0 a plain close waits for the driver's close, however long", async () => {
+    const broker = GatedMemory.createGated('slow-disconnect')
+      .configure({ callTimeoutMs: 0 })
+      .attach();
+    await broker.connect();
+    const release = Promise.withResolvers<undefined>();
+    const driver = broker as unknown as { disconnect(): Promise<void> };
+    const disconnect = vi.spyOn(driver, 'disconnect').mockReturnValueOnce(release.promise);
+    onTestFinished(() => {
+      release.resolve(undefined);
+      disconnect.mockRestore();
+      vi.useRealTimers();
+    });
+    vi.useFakeTimers();
+    let isClosed = false;
+    const closing = broker.close().then(() => {
+      isClosed = true;
+    });
+    // Past the default call limit (120 s): 0 means no limit, not the default.
+    await vi.advanceTimersByTimeAsync(130_000);
+    assert.equal(disconnect.mock.calls.length, 1);
+    assert.equal(isClosed, false);
+    vi.useRealTimers();
+    release.resolve(undefined);
+    await closing;
+  });
+
   test('[broker-t95] a pause while a resume starts the consumer leaves the reader stopped', async () => {
     const broker = GatedMemory.createGated('race-pause').configure({}).attach();
     await broker.connect();

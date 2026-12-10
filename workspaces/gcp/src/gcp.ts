@@ -1,4 +1,4 @@
-import { connections, logger, transportPolicy } from '@leyyo/core';
+import { closing, connections, logger, transportPolicy } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -192,10 +192,28 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
    * @throws {DeveloperError} `leyyo.cloud.gcp.invalid-credentials` for a credentials JSON that is
    * not an object.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
     if (this._client !== undefined) {
       return;
     }
+    if (signal === undefined) {
+      await this._open();
+      return;
+    }
+    signal.throwIfAborted();
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([this._open(signal), canceled.promise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async _open(signal?: AbortSignal): Promise<void> {
     const options = this.resolved();
     const { projectId, emulatorHost } = options;
     this.warnOverridden({ projectId, apiEndpoint: emulatorHost }, this._library);
@@ -213,26 +231,62 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
         : undefined;
     // Loaded on the first open: an application whose broker never opens never loads it.
     const { PubSub } = await import('@google-cloud/pubsub');
+    signal?.throwIfAborted();
     const client = new PubSub({
       ...this._library,
       ...(authClient === undefined ? {} : { authClient }),
       ...(projectId === undefined ? {} : { projectId }),
       ...(emulatorHost === undefined ? {} : { apiEndpoint: emulatorHost, emulatorMode: true }),
     });
+    let cleanup: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      cleanup ??= closing.quietly(() => client.close(), {
+        area: 'broker',
+        tech: 'gcp',
+        what: 'opening client',
+      });
+      return cleanup;
+    };
+    const onAbort = (): void => {
+      void close();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await client.getTopics({ pageSize: 1, autoPaginate: false });
+      await client.getTopics({
+        pageSize: 1,
+        autoPaginate: false,
+        ...(signal === undefined ? {} : { gaxOpts: { signal } }),
+      });
+      signal?.throwIfAborted();
+      this._client = client;
     } catch (e) {
-      await client.close();
+      await close();
       throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
-    this._client = client;
   }
 
-  protected async disconnect(): Promise<void> {
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
     const client = this._client;
     this._client = undefined;
-    const topics = this._topics.clear();
-    await Promise.allSettled(topics.map((t) => t.flush()));
+    const flushing = Promise.allSettled(
+      this._topics.clear().map((topic) => Promise.resolve().then(() => topic.flush())),
+    );
+    if (signal === undefined) {
+      await flushing;
+    } else if (!signal.aborted) {
+      const expired = Promise.withResolvers<undefined>();
+      const onAbort = (): void => {
+        expired.resolve(undefined);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await Promise.race([flushing, expired.promise]);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
     await client?.close();
   }
 

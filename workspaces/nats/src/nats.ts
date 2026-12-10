@@ -200,20 +200,26 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
    * {DeveloperError} `leyyo.broker.nats.missing-servers` for an empty list of servers.
    */
-  protected open(): Promise<void> {
+  protected open(signal?: AbortSignal): Promise<void> {
     if (this._connected !== undefined) {
       return Promise.resolve();
+    }
+    if (this._opening !== undefined) {
+      return this._opening;
     }
     if (this._closing.signal.aborted) {
       this._closing = new AbortController();
     }
-    this._opening ??= this._open().finally(() => {
+    const openingSignal =
+      signal === undefined ? this._closing.signal : AbortSignal.any([signal, this._closing.signal]);
+    this._opening = this._open(openingSignal).finally(() => {
       this._opening = undefined;
     });
     return this._opening;
   }
 
-  private async _open(): Promise<void> {
+  private async _open(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     const { servers, user, password, token } = this.resolved();
     if (servers.length === 0) {
       throw new DeveloperError('leyyo.broker.nats.missing-servers', 'Give at least one server', {
@@ -227,12 +233,32 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     // Loaded on the first open: an application whose broker never opens never loads them.
     const { connect } = await natsLibrary.transport();
     const { jetstream, jetstreamManager } = await natsLibrary.jetstream();
+    signal.throwIfAborted();
     const client = await connect(this._connectOptions());
+    let closing: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      closing ??= client.close();
+      return closing;
+    };
+    const onAbort = (): void => {
+      void close().catch((e: unknown) => {
+        log.warn('an opening NATS client failed to close', e, { broker: this.name });
+      });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      this._connected = { client, js: jetstream(client), jsm: await jetstreamManager(client) };
+      signal.throwIfAborted();
+      const jsm = await jetstreamManager(client);
+      signal.throwIfAborted();
+      this._connected = { client, js: jetstream(client), jsm };
     } catch (e) {
-      await client.close();
+      await close();
+      if (signal.aborted) {
+        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+      }
       throw e;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
     void client.closed().then((e) => {
       this._lost(client, e);
@@ -316,7 +342,6 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   protected async disconnect(): Promise<void> {
     this._closing.abort();
-    await this._opening?.catch(() => undefined);
     const connected = this._connected;
     this._connected = undefined;
     if (connected !== undefined) {
@@ -348,7 +373,10 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
           return;
         }
         try {
-          await this.open();
+          await this.open(signal);
+          if (isClosing()) {
+            return;
+          }
           connections.find('broker', this.name)?.report();
           log.info('the connection is open again', { broker: this.name });
         } catch (e) {

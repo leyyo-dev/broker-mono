@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.43 (2026-12-10)
+
+Broker: release sockets of stalled drivers; a plain close waits for consumers, a budget bounds it
+
 ## 2.0.42 (2026-12-07)
 
 Bound messaging disconnect, gate readers on a successful start, recover a failed Kafka poller

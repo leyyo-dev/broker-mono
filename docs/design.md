@@ -90,8 +90,12 @@ this file gathers the reasons.
   check said `UP` (review 2: 10a-01, 10b-02, 10c-01, 10d-03). The check is `DOWN` while one waits
   (`waiting`, `connection: 'restoring'`); a developer error is dropped and logged.
 - `BrokerBase.connect()` runs the driver's `open()`; drivers implement `open()` and `disconnect()`,
-  never `connect()`. The close of the driver is bounded by `callTimeoutMs`, so a half-open socket
-  never holds the shutdown until SIGKILL.
+  never `connect()`. The close of the driver is bounded by `callTimeoutMs` (`0`: no limit), so a
+  half-open socket never holds the shutdown until SIGKILL. A plain `close()` waits for the
+  consumers to stop, each handler up to its own time limit; under the lifecycle's shutdown the
+  readers, the consumers and the driver's close each get a third of the budget (and the driver's
+  close never more than `callTimeoutMs`). A driver still owns the cleanup of any transport that
+  remains open after the caller stops waiting.
 - The fields of a config that say where and as whom a broker connects (servers, URLs, regions,
   credentials, FIFO, sessions, ordering) are `@Sealed()` (`dsr.9.1`); the tuning fields (retries,
   waits, timeouts, concurrency) stay open and apply to the next call.

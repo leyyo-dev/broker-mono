@@ -711,6 +711,7 @@ export abstract class BrokerBase<
   private readonly _brokerVersioned = new Set<string>();
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _brokerOpening: Promise<void> | undefined;
+  private _brokerOpenAbort: AbortController | undefined;
   /** The pushed consumers (`mode: 'push'`) among the consumers of the readers. */
   private readonly _brokerPushes = new WeakMap<WireConsumer, BrokerPush>();
 
@@ -1129,9 +1130,17 @@ export abstract class BrokerBase<
     const epoch = this._brokerEpoch;
     // A late open (past `callTimeoutMs`) still ends as an open broker, told to the hooks.
     await this.bounded('connect', () => {
-      this._brokerOpening ??= this._brokerOpen(epoch).finally(() => {
-        this._brokerOpening = undefined;
-      });
+      if (epoch !== this._brokerEpoch || this._brokerOpenAbort?.signal.aborted) {
+        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+      }
+      if (this._brokerOpening === undefined) {
+        const controller = new AbortController();
+        this._brokerOpenAbort = controller;
+        this._brokerOpening = this._brokerOpen(epoch, controller.signal).finally(() => {
+          this._brokerOpening = undefined;
+          this._brokerOpenAbort = undefined;
+        });
+      }
       return this._brokerOpening;
     });
   }
@@ -1140,11 +1149,23 @@ export abstract class BrokerBase<
    * Stops the consumers, then closes the connection; the lifecycle calls it at shutdown. The hooks
    * are told (`closed`) when it was open. Called from a handler, it does not wait for that
    * handler's own consumer to stop (that would wait for itself). The driver's close of the
-   * connection is given up after `callTimeoutMs`, with a warning.
+   * connection is given up after `callTimeoutMs` (`0`: no limit), with a warning.
+   *
+   * Without `timeoutMs` the consumers stop as they always did: each waits for its running
+   * handlers, a handler that ignores its signal up to its own time limit. With `timeoutMs` (the
+   * budget of a shutdown) the readers, the consumers and the driver's close each get a third of
+   * it; a phase still running past its third is left behind with a warning.
+   * @param timeoutMs the budget of the whole close; none for a close that waits for the handlers.
    */
   async close(timeoutMs?: number): Promise<void> {
-    const phaseMs = timeoutMs === undefined ? undefined : Math.floor(timeoutMs / 3);
+    const phaseMs = timeoutMs === undefined ? undefined : Math.max(1, Math.floor(timeoutMs / 3));
+    const callMs =
+      this._resolved === undefined ? 0 : (this._resolved.callTimeoutMs ?? CALL_TIMEOUT_MS);
+    // The driver's close: `callTimeoutMs` (`0` and a broker never opened: no limit) and the phase.
+    const disconnectMs =
+      callMs > 0 && (phaseMs === undefined || callMs <= phaseMs) ? callMs : phaseMs;
     this._brokerEpoch++;
+    this._brokerOpenAbort?.abort();
     this._brokerIsClosed = true;
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
@@ -1173,7 +1194,14 @@ export abstract class BrokerBase<
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
     this._brokerOpenedAt = undefined;
-    const closing = this._disconnectWithin().finally(() => {
+    const disconnectAbort = new AbortController();
+    const closing = this._waitForClosePhase(
+      Promise.resolve().then(() => this.disconnect(disconnectAbort.signal)),
+      disconnectMs,
+      'disconnect',
+      disconnectAbort,
+      disconnectMs !== undefined && disconnectMs === callMs,
+    ).finally(() => {
       if (openedAt !== undefined) {
         sourceHookTool.closed(brokerHooks, {
           area: 'broker',
@@ -1541,7 +1569,7 @@ export abstract class BrokerBase<
    * loads its library here (`await import(...)`, types with `import type`), so an application
    * whose broker never opens never loads it.
    */
-  protected abstract open(): Promise<void>;
+  protected abstract open(signal?: AbortSignal): Promise<void>;
   /** Sends messages to a topic that exists. */
   protected abstract send(topic: string, messages: readonly WireMessage[]): Promise<void>;
   /** Creates the topics that do not exist. */
@@ -1549,14 +1577,8 @@ export abstract class BrokerBase<
   /** Starts a consumer of a group. */
   protected abstract consume(options: WireConsumerOptions): Promise<WireConsumer>;
   /** Closes the connection; consumers are stopped already. */
-  protected abstract disconnect(): Promise<void>;
+  protected abstract disconnect(signal?: AbortSignal): Promise<void>;
 
-  /**
-   * Closes the driver's connection within `callTimeoutMs` (`dsr.10.3`): a close that waits on a
-   * half-open socket would hold the shutdown until SIGKILL. Past the limit it is given up with one
-   * warning; the driver forgot its client already, so a later `connect` opens a new one. A broker
-   * whose options were never read (never opened) closes without a limit.
-   */
   /**
    * Whether the broker opens at start: `BROKER_EAGER`, else its own `eager`, else the driver's
    * default; never with the request scope, whose client opens per request.
@@ -1584,47 +1606,50 @@ export abstract class BrokerBase<
     return config.isLoaded ? config.get(BrokerConfig) : undefined;
   }
 
-  /** Gives the pending readers or consumers part of the host budget before disconnecting. */
+  /**
+   * Waits for one phase of a close (`dsr.10.3`): the readers, the consumers or the driver's close.
+   * Without a limit it waits until the phase ends. Past the limit it stops waiting with one
+   * warning and aborts `controller`; the driver forgot its client already, so a later `connect`
+   * opens a new one, and a half-open socket never holds the shutdown until SIGKILL.
+   * @param work the phase.
+   * @param timeoutMs how long to wait for it; none: until it ends.
+   * @param phase the name of the phase, for the warning.
+   * @param controller aborted when the phase is given up.
+   * @param isCallLimit whether the limit is `callTimeoutMs` (the warning says so), not the budget.
+   */
   private async _waitForClosePhase(
     work: Promise<unknown>,
     timeoutMs: number | undefined,
     phase: string,
+    controller?: AbortController,
+    isCallLimit = false,
   ): Promise<void> {
     if (timeoutMs === undefined) {
       await work;
-    } else if (await timeLimits.outlasts(work, timeoutMs)) {
-      log.warn('broker cleanup outlasted the close budget', {
+      return;
+    }
+    if (await timeLimits.outlasts(work, timeoutMs)) {
+      controller?.abort();
+      const message = isCallLimit
+        ? 'a broker did not close within callTimeoutMs; the close is given up'
+        : 'broker cleanup outlasted the close budget';
+      log.warn(message, {
         broker: this.name,
+        driver: this.tech,
         phase,
         timeoutMs,
       });
-    }
-  }
-
-  private async _disconnectWithin(): Promise<void> {
-    if (this._resolved === undefined) {
-      await this.disconnect();
       return;
     }
-    try {
-      await this.bounded('close', () => this.disconnect());
-    } catch (e) {
-      if (!(e instanceof BrokerTimeoutError)) {
-        throw e;
-      }
-      log.warn('a broker did not close within callTimeoutMs; the close is given up', e, {
-        broker: this.name,
-        driver: this.tech,
-      });
-    }
+    await work;
   }
 
   /**
    * Opens the driver, then tells the hooks. A broker closed meanwhile (`epoch`) is closed again:
    * a late open must not leave a connection behind.
    */
-  private async _brokerOpen(epoch: number): Promise<void> {
-    await this.open();
+  private async _brokerOpen(epoch: number, signal: AbortSignal): Promise<void> {
+    await this.open(signal);
     if (epoch !== this._brokerEpoch) {
       await this.disconnect();
       throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });

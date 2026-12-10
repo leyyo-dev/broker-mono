@@ -247,7 +247,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    * above twice `broadcastHeartbeatMs`; `leyyo.cloud.aws.*` when the credential options don't fit
    * together.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._client !== undefined) {
       return;
     }
@@ -266,16 +267,34 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     // Loaded on the first open: an application whose broker never opens never loads the SDK.
     const { ListTopicsCommand, SNSClient } = await awsSdk.sns();
     const { SQSClient } = await awsSdk.sqs();
+    signal?.throwIfAborted();
     const client: AwsSnsClient = {
       sns: new SNSClient({ ...this._library.sns, ...own }),
       sqs: new SQSClient({ ...this._library.sqs, ...own }),
     };
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await client.sns.send(new ListTopicsCommand({}));
+      const probe = Promise.resolve().then(() => {
+        signal?.throwIfAborted();
+        return client.sns.send(
+          new ListTopicsCommand({}),
+          signal === undefined ? undefined : { abortSignal: signal },
+        );
+      });
+      await Promise.race([probe, canceled.promise]);
+      signal?.throwIfAborted();
     } catch (e) {
-      client.sns.destroy();
-      client.sqs.destroy();
+      this._destroy(client);
+      if (signal?.aborted) {
+        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+      }
       throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
     this._client = client;
   }
@@ -285,9 +304,18 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     this._client = undefined;
     this._arns.clear();
     this._broadcasts.close();
-    client?.sns.destroy();
-    client?.sqs.destroy();
+    if (client !== undefined) {
+      this._destroy(client);
+    }
     return Promise.resolve();
+  }
+
+  private _destroy(client: AwsSnsClient): void {
+    try {
+      client.sns.destroy();
+    } finally {
+      client.sqs.destroy();
+    }
   }
 
   /**

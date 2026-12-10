@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.69 (2026-12-10)
+
+Broker: release sockets of stalled drivers; a plain close waits for consumers, a budget bounds it
+
 ## 2.0.68 (2026-12-07)
 
 Point the broker README to the outbox for a publish that follows a database write

@@ -85,7 +85,7 @@ describe('config', () => {
 describe('errors of the client', () => {
   test('[broker-t251] an error event of the connection is logged, never thrown', async () => {
     // Taken as connected, so no server is needed; the client keeps trying in the background.
-    vi.spyOn(Connection.prototype, 'onConnect').mockResolvedValue(undefined);
+    vi.spyOn(Connection.prototype, 'ready', 'get').mockReturnValueOnce(true);
     const broker = BrokerRabbitmq.create('refused')
       .configure({ url: 'amqp://127.0.0.1:1' })
       .attach();

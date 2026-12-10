@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { connections, DeveloperError, logger, transportPolicy } from '@leyyo/core';
+import { closing, connections, DeveloperError, logger, transportPolicy } from '@leyyo/core';
 import {
   BROKER_DLQ_SUFFIX,
   BROKER_KEY_HEADER,
@@ -10,6 +10,7 @@ import {
   BrokerQuotaError,
   BrokerSetup,
   BrokerTimeoutError,
+  BrokerUnavailableError,
   type BrokerSettings,
   type BrokerTopicCache,
   type WireConsumer,
@@ -249,7 +250,8 @@ export class BrokerAzure extends BrokerBase<
    * `credential`, the connection string and an Entra ID source; `leyyo.cloud.azure.*` when the
    * Entra ID options don't fit together.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._client !== undefined) {
       return;
     }
@@ -275,6 +277,7 @@ export class BrokerAzure extends BrokerBase<
     }
     // Loaded on the first open: an application whose broker never opens never loads it.
     const { ServiceBusAdministrationClient, ServiceBusClient } = await import('@azure/service-bus');
+    signal?.throwIfAborted();
     let client: AzureServiceBusClient;
     if (hasString) {
       client = {
@@ -301,20 +304,58 @@ export class BrokerAzure extends BrokerBase<
         },
       );
     }
+    const canceled = Promise.withResolvers<never>();
+    const onAbort = (): void => {
+      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await client.admin.topicExists('leyyo-connection-check');
+      const probe = Promise.resolve().then(() => {
+        signal?.throwIfAborted();
+        return client.admin.topicExists(
+          'leyyo-connection-check',
+          signal === undefined ? undefined : { abortSignal: signal },
+        );
+      });
+      await Promise.race([probe, canceled.promise]);
+      signal?.throwIfAborted();
     } catch (e) {
-      await client.messages.close();
+      const cleanup = closing.quietly(() => client.messages.close(), {
+        area: 'broker',
+        tech: 'azure',
+        what: 'opening client',
+      });
+      if (signal?.aborted) {
+        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+      }
+      await cleanup;
       throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
     this._client = client;
   }
 
-  protected async disconnect(): Promise<void> {
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
     const client = this._client;
     this._client = undefined;
-    const senders = this._senders.clear();
-    await Promise.allSettled(senders.map((s) => s.close()));
+    const stops = Promise.allSettled(
+      this._senders.clear().map((sender) => Promise.resolve().then(() => sender.close())),
+    );
+    if (signal === undefined) {
+      await stops;
+    } else if (!signal.aborted) {
+      const expired = Promise.withResolvers<undefined>();
+      const onAbort = (): void => {
+        expired.resolve(undefined);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await Promise.race([stops, expired.promise]);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
     await client?.messages.close();
   }
 

@@ -177,7 +177,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
    * {BrokerUnavailableError} when the server does not answer in time.
    */
-  protected async open(): Promise<void> {
+  protected async open(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this._connected !== undefined) {
       return;
     }
@@ -185,6 +186,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     this.warnOverridden({ url }, this._library);
     // Loaded on the first open: an application whose broker never opens never loads it.
     const { Connection } = await rabbitmqLibrary.load();
+    signal?.throwIfAborted();
     const client = new Connection({
       connectionName: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
       ...this._library,
@@ -201,45 +203,85 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     client.on('connection', () => {
       connections.find('broker', this.name)?.report();
     });
-    const timeoutMs = this._connectTimeoutMs();
     try {
-      // The client is closed here, not by the library: its close after its own timeout can leave
-      // a second close waiting forever for a socket that already went.
-      await client.onConnect(timeoutMs, true);
+      await this._waitForReady(client, signal);
+      signal?.throwIfAborted();
+      this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
     } catch (e) {
-      // Never awaited: closing a client that never connected may not end.
-      void closing.quietly(() => client.close(), {
+      client.unsafeDestroy();
+      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'connect' });
+    }
+  }
+
+  private async _waitForReady(client: Connection, signal?: AbortSignal): Promise<void> {
+    if (client.ready) {
+      return;
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+    let lastFailure: unknown;
+    const onError = (error: unknown): void => {
+      lastFailure = error;
+    };
+    const onReady = (): void => {
+      resolve(undefined);
+    };
+    const onAbort = (): void => {
+      reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    };
+    const timer = setTimeout(() => {
+      reject(BrokerUnavailableError.from(lastFailure, { broker: this.name, op: 'connect' }));
+    }, this._connectTimeoutMs());
+    client.on('error', onError);
+    client.once('connection', onReady);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal?.throwIfAborted();
+      await promise;
+    } finally {
+      clearTimeout(timer);
+      client.removeListener('error', onError);
+      client.removeListener('connection', onReady);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  protected async disconnect(signal?: AbortSignal): Promise<void> {
+    const connected = this._connected;
+    this._connected = undefined;
+    if (connected === undefined) {
+      return;
+    }
+    const fallback = AbortSignal.timeout(this._connectTimeoutMs());
+    const deadline = signal === undefined ? fallback : AbortSignal.any([signal, fallback]);
+    const stopped = Promise.withResolvers<undefined>();
+    const onAbort = (): void => {
+      connected.client.unsafeDestroy();
+      stopped.resolve(undefined);
+    };
+    if (deadline.aborted) {
+      onAbort();
+      return;
+    }
+    deadline.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([this._closeConnected(connected, deadline), stopped.promise]);
+    } finally {
+      deadline.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async _closeConnected(connected: Connected, deadline: AbortSignal): Promise<void> {
+    await closing.quietly(() => connected.publisher.close(), {
+      area: 'broker',
+      tech: 'rabbitmq',
+      what: 'publisher',
+    });
+    if (!deadline.aborted) {
+      await closing.quietly(() => connected.client.close(), {
         area: 'broker',
         tech: 'rabbitmq',
         what: 'client',
       });
-      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'connect' });
-    }
-    this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
-  }
-
-  protected async disconnect(): Promise<void> {
-    const connected = this._connected;
-    this._connected = undefined;
-    if (connected !== undefined) {
-      await closing.quietly(() => connected.publisher.close(), {
-        area: 'broker',
-        tech: 'rabbitmq',
-        what: 'publisher',
-      });
-      // A close may wait forever for a socket that already went: give it the connect timeout.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        closing.quietly(() => connected.client.close(), {
-          area: 'broker',
-          tech: 'rabbitmq',
-          what: 'client',
-        }),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this._connectTimeoutMs());
-        }),
-      ]);
-      clearTimeout(timer);
     }
   }
 
