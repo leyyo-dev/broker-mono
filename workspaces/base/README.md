@@ -227,6 +227,8 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
   not marked down, so its next use tries to open it again. An optional one (`.optional()`) is
   marked down, as when it fails at bootstrap: its calls fail at once with
   `BrokerUnavailableError`, without trying to open it, and it is opened again in the background.
+- A `close()` while an open is running (the driver still loading its SDK) fails that open with
+  `BrokerUnavailableError` (`op: 'connect'`), never with the platform's `AbortError` (broker-t449).
 - `BROKER_EAGER` (`BrokerConfig`, `BROKER_CONFIG`) wins over `BROKER_{DRIVER}_EAGER` and `eager` of
   every broker; `true` opens every broker at bootstrap, `false` leaves every broker without
   listeners for its first publish. Turn it on where the cost of the first publish or a late

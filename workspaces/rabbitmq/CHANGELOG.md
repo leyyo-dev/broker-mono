@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.36 (2026-12-10)
+
+broker: close aborts with BrokerUnavailableError, nats too
+
 ## 2.0.35 (2026-12-10)
 
 Broker: release sockets of stalled drivers; a plain close waits for consumers, a budget bounds it

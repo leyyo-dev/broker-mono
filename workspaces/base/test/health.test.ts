@@ -247,6 +247,25 @@ describe('the time limit of a call and the health check', () => {
     await broker.close();
   });
 
+  test('[broker-t449] a close while the driver loads its SDK rejects the opening connect with BrokerUnavailableError', async () => {
+    const broker = RefusingBroker.refusing('closed-open').configure({ callTimeoutMs: 0 }).attach();
+    let open: () => void = () => undefined;
+    broker.openGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const connecting = broker.connect().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    await testTool.until(() => broker.opensBegun === 1);
+    await broker.close();
+    open();
+    const error = await connecting;
+    assert.ok(error instanceof BrokerUnavailableError, String(error));
+    assert.equal(error.params['op'], 'connect');
+    assert.equal(broker.isConnected, false);
+  });
+
   test('[broker-t137] callTimeoutMs 0 turns the limit off; a value out of its range is refused', async () => {
     const broker = RefusingBroker.refusing('unbounded').configure({ callTimeoutMs: 0 }).attach();
     await broker.connect();

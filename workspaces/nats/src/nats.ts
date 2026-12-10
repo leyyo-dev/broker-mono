@@ -341,7 +341,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   }
 
   protected async disconnect(): Promise<void> {
-    this._closing.abort();
+    // What an open that is still running throws from `signal.throwIfAborted()`.
+    this._closing.abort(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
     const connected = this._connected;
     this._connected = undefined;
     if (connected !== undefined) {

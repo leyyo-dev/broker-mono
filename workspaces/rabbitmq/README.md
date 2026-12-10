@@ -60,7 +60,11 @@ BrokerRabbitmq.named('jobs').configure({ url, concurrency: 10 });
   `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - Opening waits at most `connectionTimeout` of `.native(...)` (10 s by default; 0 counts as the
   default) and fails with `BrokerUnavailableError` when the server does not answer; closing waits
-  as long at most.
+  as long at most. Every close is bounded so, also a plain `disconnect` without a shutdown budget:
+  a close still running after `connectionTimeout` is cut off and its socket destroyed, so
+  messages not yet acknowledged by the server are given back to the queue and delivered again.
+  A `close()` while the client is still loading rejects the opening `connect()` with
+  `BrokerUnavailableError`.
 - A topic is a durable fanout exchange; a consumer group is a quorum queue bound to the exchanges
   of its topics. Every group gets every message; the instances of a group share them.
 - A broadcast group (`isBroadcast`) gets an exclusive queue that goes with its connection.

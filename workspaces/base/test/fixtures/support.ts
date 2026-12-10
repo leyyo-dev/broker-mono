@@ -110,8 +110,14 @@ export class RefusingBroker extends BrokerMemory {
     await super.send(topic, messages);
   }
 
-  protected override async open(): Promise<void> {
+  /** Opens begun, counted before they wait for `openGate`. */
+  opensBegun = 0;
+
+  /** Checks its signal after the gate, as a driver does after loading its SDK. */
+  protected override async open(signal?: AbortSignal): Promise<void> {
+    this.opensBegun++;
     await this.openGate;
+    signal?.throwIfAborted();
     await super.open();
   }
 

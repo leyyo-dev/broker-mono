@@ -1165,7 +1165,9 @@ export abstract class BrokerBase<
     const disconnectMs =
       callMs > 0 && (phaseMs === undefined || callMs <= phaseMs) ? callMs : phaseMs;
     this._brokerEpoch++;
-    this._brokerOpenAbort?.abort();
+    // The reason is what a driver's `signal.throwIfAborted()` throws: the opening `connect()`
+    // rejects with a leyyo error, never with the platform's `AbortError`.
+    this._brokerOpenAbort?.abort(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
     this._brokerIsClosed = true;
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
