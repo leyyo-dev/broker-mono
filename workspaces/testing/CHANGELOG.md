@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.9 (2026-12-11)
+
+broker: unique suite prefixes, abort of a shared first open
+
 ## 2.0.8 (2026-12-07)
 
 Bound messaging disconnect, gate readers on a successful start, recover a failed Kafka poller

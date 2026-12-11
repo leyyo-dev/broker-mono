@@ -3,6 +3,7 @@ import {
   asl,
   callHandler,
   BaseError,
+  closing,
   config,
   type ConnectionDirection,
   connections,
@@ -48,6 +49,11 @@ import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { brokerMetrics } from './metrics.ts';
+import {
+  createCacheEventLedger,
+  createMemoryEventLedger,
+  type BrokerEventLedger,
+} from './event-ledger.ts';
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
@@ -108,6 +114,20 @@ export interface BrokerOptions {
    * dropped (its client closed) with a warning, and made again on its next use (`prd.6.1`).
    */
   readonly maxTopics?: number | undefined;
+  /**
+   * The name of the cache connection of `@leyyo/cache` (an optional peer) that keeps the events
+   * the listeners finished (outbox-65), shared by every pod; `BROKER_EVENT_LEDGER` when missing,
+   * else the memory of the process, which drops a second copy only when the same pod takes it.
+   */
+  readonly eventLedger?: string | undefined;
+  /**
+   * How long a listener remembers the event of a message it settled, in milliseconds (0 to
+   * 2592000000, 30 days); 86400000 (24 hours) by default, `0` turns it off. A message whose
+   * `event-id` header (written by the outbox's relay) names an event a listener of its topic and
+   * group settled within it, or one that holds it now, is dropped: acknowledged without running
+   * its handler. A message without the header is never dropped.
+   */
+  readonly eventWindowMs?: number | undefined;
   /**
    * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
    * marked `propagate`, `propagation` of `@leyyo/core`). The broker's own setting wins; without one
@@ -259,7 +279,13 @@ const LIMITED_OPTIONS = {
   handlerGraceMs: [0, 600_000],
   callTimeoutMs: [0, 3_600_000],
   maxTopics: [1, 1_000_000],
+  eventWindowMs: [0, 2_592_000_000],
 } as const;
+
+/** The header the outbox's relay writes its id into (`OUTBOX_EVENT_ID_HEADER` of `@leyyo/outbox`). */
+const EVENT_ID_HEADER = 'event-id';
+/** How long a settled event is remembered without `eventWindowMs`: 24 hours. */
+const DEFAULT_EVENT_WINDOW_MS = 86_400_000;
 
 /** A message to publish. */
 export interface PublishInput<D = unknown> {
@@ -712,6 +738,8 @@ export abstract class BrokerBase<
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _brokerOpening: Promise<void> | undefined;
   private _brokerOpenAbort: AbortController | undefined;
+  /** The ledger of the events of the listeners, made on its first use (`_eventLedger`). */
+  private _brokerLedger: Promise<BrokerEventLedger> | undefined;
   /** The pushed consumers (`mode: 'push'`) among the consumers of the readers. */
   private readonly _brokerPushes = new WeakMap<WireConsumer, BrokerPush>();
 
@@ -1121,12 +1149,15 @@ export abstract class BrokerBase<
    * stays as it is; concurrent calls share one open. Once it is open, the hooks are told (`opened`): the broker's own
    * (`.hook(...)` of its setup) when it has any, else those of `brokers.hook(...)` and of every
    * data source.
+   * @param signal aborts the open (the deadline of a shared first open, `CONNECTIONS_OPEN_TIMEOUT_MS`
+   * of `@leyyo/core`): the driver gets it, and a connection that opens anyway is closed.
    * @throws {BaseError} what the driver's `open` throws (`ConfigLoadError`, `DeveloperError`, ...).
    */
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
     if (this.isConnected) {
       return;
     }
+    signal?.throwIfAborted();
     const epoch = this._brokerEpoch;
     // A late open (past `callTimeoutMs`) still ends as an open broker, told to the hooks.
     await this.bounded('connect', () => {
@@ -1136,7 +1167,9 @@ export abstract class BrokerBase<
       if (this._brokerOpening === undefined) {
         const controller = new AbortController();
         this._brokerOpenAbort = controller;
-        this._brokerOpening = this._brokerOpen(epoch, controller.signal).finally(() => {
+        const opening =
+          signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]);
+        this._brokerOpening = this._brokerOpen(epoch, opening).finally(() => {
           this._brokerOpening = undefined;
           this._brokerOpenAbort = undefined;
         });
@@ -1656,6 +1689,16 @@ export abstract class BrokerBase<
       await this.disconnect();
       throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
     }
+    if (signal.aborted) {
+      // The open was given up (its caller's signal); a driver whose library took no signal opened
+      // anyway, and what it opened is closed.
+      await closing.quietly(() => this.disconnect(), {
+        area: 'broker',
+        connection: this.name,
+        what: 'connection of an open given up',
+      });
+      signal.throwIfAborted();
+    }
     this._brokerOpenedAt = Date.now();
     this._brokerIsClosed = false;
     this._brokerTellOpened();
@@ -1816,6 +1859,10 @@ export abstract class BrokerBase<
       graceMs: options.handlerGraceMs ?? own.handlerGraceMs ?? timeLimits.graceOf(timeoutMs),
     };
     const maxHandlingMs = BrokerBase.maxHandlingMsOf(retry);
+    if (!isLeyyo && this._eventWindowMs() > 0) {
+      // A missing @leyyo/cache or an unknown cache stops the subscribe, not its first message.
+      await this._eventLedger();
+    }
     if (mode === 'pull') {
       // A pushed message is held by the platform, not by a consumer of the driver.
       this.checkHandling?.(maxHandlingMs, group);
@@ -2522,7 +2569,29 @@ export abstract class BrokerBase<
     how: ConsumeMode,
   ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
     const startedAt = performance.now();
-    const result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
+    const eventId = this._eventIdOf(wire);
+    if (eventId !== undefined && !(await this._claimEvent(topic, group, eventId, retry))) {
+      // A second copy: no handler ran, so nothing is counted as consumed.
+      return 'ok';
+    }
+    let result: ConsumeResult | KeptDeadLetter | RetryLater;
+    try {
+      result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
+    } catch (e) {
+      // It comes again (given back, a stop, a lost lease): its next delivery claims it again.
+      if (eventId !== undefined) {
+        await this._releaseEvent(topic, group, eventId);
+      }
+      throw e;
+    }
+    if (eventId !== undefined) {
+      if (typeof result === 'string') {
+        // Settled: handled, or in the dead letters, where a copy would only follow it.
+        await this._finishEvent(topic, group, eventId);
+      } else {
+        await this._releaseEvent(topic, group, eventId);
+      }
+    }
     const seconds = (performance.now() - startedAt) / 1000;
     if (typeof result === 'string') {
       brokerMetrics.consumed(this.name, topic, result, seconds);
@@ -2530,6 +2599,112 @@ export abstract class BrokerBase<
       brokerMetrics.consumed(this.name, topic, 'kept', seconds);
     }
     return result;
+  }
+
+  /**
+   * Where the broker remembers the events of its listeners: the cache connection `eventLedger`
+   * names (or `BROKER_EVENT_LEDGER`), else the memory of the process. Made once.
+   * @throws {DeveloperError} `leyyo.broker.event-ledger-missing` without `@leyyo/cache`;
+   * `leyyo.cache.not-found` for a cache never attached.
+   */
+  private _eventLedger(): Promise<BrokerEventLedger> {
+    if (this._brokerLedger === undefined) {
+      const name = this.resolved().eventLedger ?? this._areaSettings()?.eventLedger;
+      const made =
+        name === undefined
+          ? Promise.resolve(createMemoryEventLedger())
+          : createCacheEventLedger(this.name, name);
+      // A failed one is made again on its next use (the cache may be attached later in a test).
+      this._brokerLedger = made.catch((e: unknown) => {
+        this._brokerLedger = undefined;
+        throw e;
+      });
+    }
+    return this._brokerLedger;
+  }
+
+  /** How long a settled event is remembered (`eventWindowMs`); 0 when it is off. */
+  private _eventWindowMs(): number {
+    return this.resolved().eventWindowMs ?? DEFAULT_EVENT_WINDOW_MS;
+  }
+
+  /** The `event-id` of a message when the ledger is on, else `undefined`. Dead letters keep theirs: a topic of its own. */
+  private _eventIdOf(wire: WireMessage): string | undefined {
+    const eventId = wire.headers[EVENT_ID_HEADER];
+    return eventId === undefined || eventId === '' || this._eventWindowMs() === 0
+      ? undefined
+      : eventId;
+  }
+
+  /**
+   * Claims the event of a message for every try of its delivery (`maxHandlingMsOf`); answers
+   * whether it runs. A dropped one is logged and counted. A claim that fails fails the delivery
+   * back to the driver, so the message comes again: running it could run it twice.
+   * @throws {BrokerUnavailableError} When the ledger could not be asked.
+   */
+  private async _claimEvent(
+    topic: string,
+    group: string,
+    eventId: string,
+    retry: RetryPolicy,
+  ): Promise<boolean> {
+    let isClaimed: boolean;
+    try {
+      const ledger = await this._eventLedger();
+      isClaimed = await ledger.claim(topic, group, eventId, BrokerBase.maxHandlingMsOf(retry));
+    } catch (e) {
+      log.error('the event of a message could not be claimed; the message comes again', e, {
+        broker: this.name,
+        driver: this.tech,
+        topic,
+        group,
+        eventId,
+      });
+      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'event-ledger' });
+    }
+    if (!isClaimed) {
+      log.info('a message whose event was settled or runs in another delivery is dropped', {
+        broker: this.name,
+        driver: this.tech,
+        topic,
+        group,
+        eventId,
+      });
+      brokerMetrics.duplicate(this.name, topic);
+    }
+    return isClaimed;
+  }
+
+  /** Marks the event of a settled message finished; a failure is logged, the message stays settled. */
+  private async _finishEvent(topic: string, group: string, eventId: string): Promise<void> {
+    try {
+      const ledger = await this._eventLedger();
+      await ledger.finish(topic, group, eventId, this._eventWindowMs());
+    } catch (e) {
+      log.warn('the event of a settled message could not be kept; a second copy may run', e, {
+        broker: this.name,
+        driver: this.tech,
+        topic,
+        group,
+        eventId,
+      });
+    }
+  }
+
+  /** Gives up the claim of a message that comes again; a failure leaves it to the claim's time. */
+  private async _releaseEvent(topic: string, group: string, eventId: string): Promise<void> {
+    try {
+      const ledger = await this._eventLedger();
+      await ledger.release(topic, group, eventId);
+    } catch (e) {
+      log.warn('the claim of a message that comes again could not be given up', e, {
+        broker: this.name,
+        driver: this.tech,
+        topic,
+        group,
+        eventId,
+      });
+    }
   }
 
   /**

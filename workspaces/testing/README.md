@@ -59,5 +59,5 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/broker/testing`.
 
 Types:
 
-- `BrokerSuiteFactory`: opens a broker; `prefix` is made of the process id and the time the suite was declared (`t<pid>x<ms>`), so suites of other processes or of other test runs get topics of their own.
+- `BrokerSuiteFactory`: opens a broker; `prefix` is made of the process id, the time the suite was declared and the count of suites declared in this process (`t<pid>x<ms>n<count>`), so suites of other processes, of other test runs or declared in the same millisecond get topics of their own.
 - `BrokerSuiteTarget`: a connected broker for the suite, with how to remove its topics afterwards.

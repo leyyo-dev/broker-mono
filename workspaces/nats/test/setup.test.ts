@@ -133,7 +133,7 @@ describe('sealed fields', () => {
       .decoratorsOf(BrokerNatsConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['insecure', 'password', 'servers', 'token', 'user']);
+    testMatch.same(sealed, ['eventLedger', 'insecure', 'password', 'servers', 'token', 'user']);
   });
 });
 

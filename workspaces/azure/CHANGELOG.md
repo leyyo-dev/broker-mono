@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.37 (2026-12-11)
+
+broker: unique suite prefixes, abort of a shared first open
+
 ## 2.0.36 (2026-12-10)
 
 Broker: release sockets of stalled drivers; a plain close waits for consumers, a budget bounds it

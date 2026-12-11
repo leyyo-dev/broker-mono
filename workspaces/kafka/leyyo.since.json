@@ -5,6 +5,8 @@
   "leyyo.broker.kafka.BrokerKafkaConfig.clientId": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.concurrency": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.eager": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.eventLedger": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.handlerTimeoutMs": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.insecure": "2.0.0",

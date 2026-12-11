@@ -4,6 +4,8 @@
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.concurrency": "2.0.0",
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.deliveryLimit": "2.0.0",
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.eager": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.eventLedger": "2.0.0",
+  "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.handlerTimeoutMs": "2.0.0",
   "leyyo.broker.rabbitmq.BrokerRabbitmqConfig.insecure": "2.0.0",

@@ -71,6 +71,20 @@ export class BrokerRabbitmqConfig implements BrokerRabbitmqOptions {
   /** `BROKER_RABBITMQ_HANDLER_GRACE_MS`: how long a timed-out handler may take to end; 5 % of the timeout (at least 1000) when missing. */
   @Field('leyyo.core.Integer | undefined')
   handlerGraceMs: number | undefined;
+  /**
+   * `BROKER_RABBITMQ_EVENT_LEDGER`: the name of the cache connection of `@leyyo/cache` that keeps the
+   * events its listeners finished, so a second message of an event is dropped on every pod;
+   * `BROKER_EVENT_LEDGER` when missing, else the memory of the process (one pod only).
+   */
+  @Field('leyyo.core.PlainText | undefined')
+  @Sealed()
+  eventLedger: string | undefined;
+  /**
+   * `BROKER_RABBITMQ_EVENT_WINDOW_MS`: how long a finished event is remembered; 86400000 (24 hours)
+   * when missing, 0 turns the drop off.
+   */
+  @Field('leyyo.core.Integer | undefined')
+  eventWindowMs: number | undefined;
   /** `BROKER_RABBITMQ_CALL_TIMEOUT_MS`: the longest one call of the broker may take; 120000 when missing, 0 turns it off. */
   @Field('leyyo.core.Integer | undefined')
   callTimeoutMs: number | undefined;

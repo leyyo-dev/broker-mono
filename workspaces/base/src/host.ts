@@ -132,7 +132,7 @@ export class BrokerHost {
     return {
       area: 'broker',
       name: broker.name,
-      open: () => broker.connect(),
+      open: (signal?: AbortSignal) => broker.connect(signal),
       probe: () => connections.probe(broker),
       restore: () => this._restore(broker.name),
       unavailable: () => new BrokerUnavailableError({ broker: broker.name, op: 'down' }),

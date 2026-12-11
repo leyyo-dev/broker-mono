@@ -1,6 +1,7 @@
 import './guard.ts';
 import './literals.ts';
 
+export type { BrokerEventLedger } from './event-ledger.ts';
 export {
   BROKER_DEFAULT_NAME,
   BROKER_DLQ_SUFFIX,

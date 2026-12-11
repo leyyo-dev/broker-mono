@@ -370,10 +370,55 @@ await sqls.get('main').transaction(async (tx) => {
 });
 ```
 
-- Delivery is at least once: the message's id travels as the `event-id` header, so a listener
-  drops a second copy.
+- Delivery is at least once: the message's id travels as the `event-id` header, and the listener
+  drops a second copy (see "Second copies of a relayed message" below).
 - A publish that need not follow a write (a notification, a metric) stays a plain `publish` or a
   producer method; the outbox costs a row and a relay round per message.
+
+### Second copies of a relayed message
+
+The relay may publish a message twice: the delete of its outbox row failed, and another pod sent
+it again after the lease. The listener drops such a copy (outbox-65): before the first try of a
+message with an `event-id` header, the broker claims its event for the topic and the group, and
+once the message is settled (handled, or moved to the dead letters) it marks the event finished
+for `eventWindowMs` (24 hours by default, `BROKER_{DRIVER}_EVENT_WINDOW_MS`, `0` turns it off).
+
+- A message whose event its group settled within the window, or holds now in another delivery, is
+  acknowledged without running its handler, logged at `info` (`a message whose event was settled
+or runs in another delivery is dropped`, with `topic`, `group`, `eventId`) and counted in
+  `broker_messages_duplicate_total`, never as consumed (broker-t450). Every group runs the event
+  once: a group of another service is not a copy.
+- The claim holds the event for every try of the delivery and the waits between them
+  (`retries`, `handlerTimeoutMs`, `handlerGraceMs`, the retry waits). A message that comes again
+  (a stop, a lost lease, an overrun, a pushed try given back) gives the claim up, so its next
+  delivery runs.
+- A message without the header, and every message with `eventWindowMs: 0`, is never dropped
+  (broker-t451). A claim that fails (the cache does not answer) fails the delivery back to the
+  driver, so the message comes again; a finish that fails is logged as a warning.
+
+Where the events are kept:
+
+- `eventLedger: 'events'` (`BROKER_{DRIVER}_EVENT_LEDGER`, or `BROKER_EVENT_LEDGER` for every
+  broker without its own) names a cache connection of `@leyyo/cache`, shared by every pod: a key
+  per event, `leyyo-event:<topic>:<group>:<event id>` under the cache's prefix, claimed with
+  `setIfAbsent` (Redis `SET NX EX`, memcached `add`), with TTLs in whole seconds (broker-t452).
+  `@leyyo/cache` is an optional peer dependency, loaded only then; install it with a driver and
+  attach the cache (`CacheIoredis.create('events')...attach()`). A missing package stops the
+  subscribe with `leyyo.broker.event-ledger-missing`, an unknown cache with
+  `leyyo.cache.not-found`.
+- Without a cache named, the events are kept in the memory of the process (at most 100000): a
+  copy is dropped only when the same pod takes it. A service with several pods names a cache.
+
+```ts
+CacheIoredis.create('events').configure(CACHE_IOREDIS_CONFIG).attach();
+BrokerKafka.create()
+  .configure({ ...options, eventLedger: 'events' })
+  .attach();
+```
+
+A release deletes the key: when a delivery outran its claim and another delivery claimed the
+event since, the release frees that claim too, and a third copy may run next to it. It needs a
+delivery that runs longer than all its tries and waits together.
 
 ### Producers in an isolated worker
 
@@ -728,9 +773,10 @@ its FQN).
 `BrokerHost` gives every broker a non-critical health check, `broker-<name>`, through
 `healthChecks` of `@leyyo/core`, and `brokerMetrics` measures the messages through `metricFactory`
 of the core. `@leyyo/app-infra` plugs into these contracts when the application imports it, so the
-checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package never imports it (broker-t409). A broker left for its first publish is not asked anything: its
-check is `UP` with `connection: 'idle'` in its details (and `held` with the listeners held back on
-it). Once it opened, the check (`Broker.ping`) fails when the connection is not open, and otherwise
+checks show on `/infra/ready` and the metrics on `/infra/metrics`; the package never imports it (broker-t409). An optional broker left for its first publish is not asked
+anything: its check is `UP` with `connection: 'idle'` in its details (and `held` with the listeners
+held back on it). A required one is opened by its check, so a server that is down reads `DOWN`
+before the first publish (broker-t319). Once it opened, the check (`Broker.ping`) fails when the connection is not open, and otherwise
 asks the server one cheap question within `callTimeoutMs`, which reads and writes no data:
 
 | Driver   | Question                                                         |
@@ -773,6 +819,7 @@ so its lag counts the messages in hand and queued in the pod too.
 | `broker_messages_consumed_total`  | `connection`, `topic`, `result` |
 | `broker_message_duration_seconds` | `connection`, `topic`           |
 | `broker_consumer_lag_messages`    | `connection`, `group`           |
+| `broker_messages_duplicate_total` | `connection`, `topic`           |
 
 `group` of the lag is `<service>.<purpose>`, without the instance of a broadcast, so the label
 stays bounded.
@@ -969,13 +1016,16 @@ The hub subscribes again with the whole list of a mode when its needs change.
 
 ## Environment variables
 
-| Key                | Type                 | Default    | Secret | Aliases |
-| ------------------ | -------------------- | ---------- | ------ | ------- |
-| `BROKER_EAGER`     | boolean \| undefined | (optional) |        |         |
-| `BROKER_LISTENERS` | boolean \| undefined | (optional) |        |         |
+| Key                   | Type                 | Default    | Secret | Aliases |
+| --------------------- | -------------------- | ---------- | ------ | ------- |
+| `BROKER_EAGER`        | boolean \| undefined | (optional) |        |         |
+| `BROKER_LISTENERS`    | boolean \| undefined | (optional) |        |         |
+| `BROKER_EVENT_LEDGER` | string \| undefined  | (optional) |        |         |
 
 `BrokerConfig` (`BROKER_CONFIG`), for every broker of the process; each wins over the same key of
 a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and over `.configure(...)`.
+`BROKER_EVENT_LEDGER` is the other way round: a fallback for every broker without its own
+`BROKER_{DRIVER}_EVENT_LEDGER` (or `eventLedger` in code).
 
 ## Errors
 
@@ -1005,6 +1055,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                                |
 | `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}        |
 | `leyyo.broker.eager-request`           | ${driver} (${this.name}) opens a client per request, so it cannot open at start          |
+| `leyyo.broker.event-ledger-missing`    | The event ledger names a cache, but @leyyo/cache is not installed                        |
 | `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                     |
 | `leyyo.broker.invalid-group`           | A group service is kebab-case                                                            |
 | `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                           |

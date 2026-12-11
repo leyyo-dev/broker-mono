@@ -10,6 +10,8 @@
   "leyyo.broker.aws.BrokerAwsConfig.eager": "2.0.0",
   "leyyo.broker.aws.BrokerAwsConfig.endpoint": "2.0.0",
   "leyyo.broker.aws.BrokerAwsConfig.endpoint#AWS_ENDPOINT_URL": "2.0.0",
+  "leyyo.broker.aws.BrokerAwsConfig.eventLedger": "2.0.0",
+  "leyyo.broker.aws.BrokerAwsConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.aws.BrokerAwsConfig.fifo": "2.0.0",
   "leyyo.broker.aws.BrokerAwsConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.aws.BrokerAwsConfig.handlerTimeoutMs": "2.0.0",

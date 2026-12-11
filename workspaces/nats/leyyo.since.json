@@ -5,6 +5,8 @@
   "leyyo.broker.nats.BrokerNatsConfig.concurrency": "2.0.0",
   "leyyo.broker.nats.BrokerNatsConfig.dlqMaxAgeMs": "2.0.0",
   "leyyo.broker.nats.BrokerNatsConfig.eager": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.eventLedger": "2.0.0",
+  "leyyo.broker.nats.BrokerNatsConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.nats.BrokerNatsConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.nats.BrokerNatsConfig.handlerTimeoutMs": "2.0.0",
   "leyyo.broker.nats.BrokerNatsConfig.insecure": "2.0.0",

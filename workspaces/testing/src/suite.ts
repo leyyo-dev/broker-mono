@@ -18,7 +18,14 @@ export interface BrokerSuiteTarget {
   readonly dispose?: (topics: readonly string[], groups: readonly string[]) => Promise<void>;
 }
 
-/** Opens a broker; `prefix` is `t<pid>x<ms>`, so suites of other processes or test runs get topics of their own. */
+/** The suites set up in this process, so two set up in one millisecond still differ. */
+let suiteCount = 0;
+
+/**
+ * Opens a broker; `prefix` is `t<pid>x<ms>n<count>` (the count of suites in this process), so
+ * suites of other processes, of other test runs or set up in the same millisecond get topics of
+ * their own.
+ */
 export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
 
 /** Waits until the check passes or the time is up. */
@@ -29,7 +36,7 @@ export type BrokerSuiteFactory = (prefix: string) => Promise<BrokerSuiteTarget>;
  * broker at the end, after `dispose`.
  */
 export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 5000): void {
-  const prefix = `t${String(process.pid)}x${String(Date.now())}`;
+  const prefix = `t${String(process.pid)}x${String(Date.now())}n${String(++suiteCount)}`;
   const topic = (name: string): string => `${prefix}.${name}`;
   const used: string[] = [];
   const groups: string[] = [];

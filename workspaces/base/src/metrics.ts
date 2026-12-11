@@ -17,6 +17,11 @@ export interface BrokerMetrics {
   /** Counts a consumed message and how long its handling took, retries included. */
   consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void;
   /**
+   * Counts a message dropped as a second copy of an event a listener of its group settled or
+   * runs (`eventWindowMs`, outbox-65); its handler did not run, so it is not consumed.
+   */
+  duplicate(connection: string, topic: string): void;
+  /**
    * Sets the messages waiting for a consumer group of this pod, as read at the health check
    * (`BrokerBase.consumers`). `group` is `<service>.<purpose>`, without the instance of a
    * broadcast, so the label stays bounded.
@@ -31,6 +36,7 @@ class BrokerMetricsImpl implements BrokerMetrics {
   private _consumed: MetricCounter | undefined;
   private _duration: MetricHistogram | undefined;
   private _lag: MetricGauge | undefined;
+  private _duplicate: MetricCounter | undefined;
   /** The value each gauge of lag holds: a gauge of the core only goes up and down. */
   private readonly _lagValues = new Map<string, number>();
 
@@ -56,6 +62,15 @@ class BrokerMetricsImpl implements BrokerMetrics {
     });
     this._consumed.inc({ connection, topic, result });
     this._duration.observe({ connection, topic }, seconds);
+  }
+
+  duplicate(connection: string, topic: string): void {
+    this._duplicate ??= metricFactory.createCounter({
+      name: 'broker_messages_duplicate_total',
+      help: 'Messages dropped as a second copy of an event already settled or running',
+      labelNames: ['connection', 'topic'],
+    });
+    this._duplicate.inc({ connection, topic });
   }
 
   lag(connection: string, group: string, messages: number): void {
@@ -84,6 +99,7 @@ class BrokerMetricsImpl implements BrokerMetrics {
     this._published = undefined;
     this._consumed = undefined;
     this._duration = undefined;
+    this._duplicate = undefined;
   }
 }
 

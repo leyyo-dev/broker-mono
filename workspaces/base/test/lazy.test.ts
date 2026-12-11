@@ -69,6 +69,31 @@ class LazyMemory extends BrokerMemory {
   }
 }
 
+/** A memory broker whose open waits for `gate` and takes no signal, as a library without one. */
+class DeafMemory extends BrokerMemory {
+  gate: Promise<void> = Promise.resolve();
+
+  static createDeaf(name?: string): BrokerSetup<DeafMemory, BrokerMemoryOptions> {
+    return new BrokerSetup<DeafMemory, BrokerMemoryOptions>(
+      name,
+      (settings, n) => new DeafMemory(n, settings),
+      undefined,
+    );
+  }
+
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerMemoryOptions, BrokerMemoryOptions>,
+  ) {
+    super(name, settings);
+  }
+
+  protected override async open(): Promise<void> {
+    await this.gate;
+    await super.open();
+  }
+}
+
 /** A memory broker of a driver that only publishes. */
 class SendOnlyMemory extends BrokerMemory {
   static override direction: ConnectionDirection = 'outbound';
@@ -90,13 +115,21 @@ class SendOnlyMemory extends BrokerMemory {
 }
 
 describe('brokers opened on their first use', () => {
-  test('[broker-t319] a broker without listeners stays closed at start, healthy, and opens on its first publish, once for concurrent ones', async () => {
+  test('[broker-t319] a broker without listeners stays closed at start, healthy while optional (a required one is opened by its check), and opens on its first publish, once for concurrent ones', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
-    const main = RefusingBroker.refusing().configure({ eager: false }).attach();
+    const main = RefusingBroker.refusing().configure({ eager: false }).optional().attach();
+    const needed = BrokerMemory.create('needed').configure({ eager: false }).attach();
     const host = new BrokerHost();
     await host.connect();
     try {
+      // A required idle connection is opened by its health check (the leyyo rule dsr.3.8).
+      assert.equal(needed.isConnected, false);
+      const neededCheck = infra.checks.get('broker-needed');
+      assert.ok(neededCheck !== undefined);
+      // The check resolves (UP) with what the ping gives, nothing.
+      assert.equal(await neededCheck.check(new AbortController().signal), undefined);
+      assert.equal(needed.isConnected, true);
       assert.equal(main.isConnected, false);
       assert.equal(connections.find('broker', 'main')?.isIdle, true);
       const check = infra.checks.get('broker-main');
@@ -199,6 +232,7 @@ describe('brokers opened on their first use', () => {
     const lines = logger.$testCapture();
     const events = BrokerMemory.create('events')
       .configure({ listeners: false, eager: false })
+      .optional()
       .attach();
     const host = new BrokerHost();
     await host.connect();
@@ -463,7 +497,7 @@ describe('brokers opened on their first use', () => {
   test('[broker-t372] a broker opened on its first use is checked like an eager one: a server cut off after it opened makes its check fail', async () => {
     config.load({ sources: [testTool.source()] });
     const infra = testTool.infra();
-    const main = FlakyBroker.flaky().configure({ eager: false }).attach();
+    const main = FlakyBroker.flaky().configure({ eager: false }).optional().attach();
     // The listener of broker-t321 is still bound to the broker `events`.
     BrokerMemory.create('events').configure({}).attach();
     const host = new BrokerHost();
@@ -518,5 +552,40 @@ describe('brokers opened on their first use', () => {
     } finally {
       await host.close();
     }
+  });
+});
+
+describe('the signal of connect', () => {
+  test('[broker-t453] a driver gets the signal of connect: an aborted open fails and opens nothing', async () => {
+    config.load({ sources: [testTool.source()] });
+    const broker = RefusingBroker.refusing('signalled').configure({}).attach();
+    let release = (): void => undefined;
+    broker.openGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    const connecting = broker.connect(controller.signal);
+    controller.abort(new BrokerUnavailableError({ broker: 'signalled', op: 'connect' }));
+    release();
+    await assert.rejects(connecting, BrokerUnavailableError);
+    assert.equal(broker.isConnected, false);
+  });
+
+  test('[broker-t454] a library without a signal opens anyway: the connection is closed, and the next connect opens anew', async () => {
+    config.load({ sources: [testTool.source()] });
+    const broker = DeafMemory.createDeaf('deaf').configure({}).attach();
+    let release = (): void => undefined;
+    broker.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    const connecting = broker.connect(controller.signal);
+    controller.abort(new BrokerUnavailableError({ broker: 'deaf', op: 'connect' }));
+    release();
+    await assert.rejects(connecting, BrokerUnavailableError);
+    assert.equal(broker.isConnected, false);
+    await broker.connect();
+    assert.equal(broker.isConnected, true);
+    await broker.close();
   });
 });

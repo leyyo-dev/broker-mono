@@ -315,7 +315,7 @@ describe('producer', () => {
 describe('propagation', () => {
   test('[broker-t127] the propagated context fields reach the listener, in the baggage header', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.Tenant', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const broker = BrokerMemory.create().configure({ isBaggageTrusted: true }).attach();
     await broker.connect();
@@ -341,7 +341,7 @@ describe('propagation', () => {
 
   test('[broker-t128] a broker that does not trust baggage (the default) leaves its fields out', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.UntrustedTenant', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const broker = await openMemory();
     const seen: (string | undefined)[] = [];
@@ -366,7 +366,7 @@ describe('propagation', () => {
 
   test('[broker-t129] without a setting of the broker, PROPAGATION_TRUSTED_KINDS decides by the listener kind', async () => {
     const tenant = defineAslRules<{ tenantId: string }>('test.broker.KindTenant', {
-      tenantId: { type: 'leyyo.core.PlainText', propagate: true },
+      tenantId: { type: 'leyyo.core.PlainText', propagate: true, maxLength: 64 },
     });
     const broker = await openMemory();
     const seen: (string | undefined)[] = [];

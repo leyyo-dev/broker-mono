@@ -148,7 +148,7 @@ describe('sealed fields', () => {
       .decoratorsOf(BrokerRabbitmqConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['insecure', 'url']);
+    testMatch.same(sealed, ['eventLedger', 'insecure', 'url']);
   });
 });
 

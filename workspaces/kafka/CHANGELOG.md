@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.38 (2026-12-11)
+
+broker: unique suite prefixes, abort of a shared first open
+
 ## 2.0.37 (2026-12-07)
 
 Kafka: a reader gated on the start begins a new group at the ends taken when it subscribed

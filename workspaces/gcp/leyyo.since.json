@@ -5,6 +5,8 @@
   "leyyo.broker.gcp.BrokerGcpConfig.eager": "2.0.0",
   "leyyo.broker.gcp.BrokerGcpConfig.emulatorHost": "2.0.0",
   "leyyo.broker.gcp.BrokerGcpConfig.emulatorHost#PUBSUB_EMULATOR_HOST": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.eventLedger": "2.0.0",
+  "leyyo.broker.gcp.BrokerGcpConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.gcp.BrokerGcpConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.gcp.BrokerGcpConfig.handlerTimeoutMs": "2.0.0",
   "leyyo.broker.gcp.BrokerGcpConfig.insecure": "2.0.0",

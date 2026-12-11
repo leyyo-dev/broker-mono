@@ -2,6 +2,7 @@
   "leyyo.broker.BrokerAuthenticationError": "2.0.0",
   "leyyo.broker.BrokerConfig": "2.0.0",
   "leyyo.broker.BrokerConfig.eager": "2.0.0",
+  "leyyo.broker.BrokerConfig.eventLedger": "2.0.0",
   "leyyo.broker.BrokerConfig.listeners": "2.0.0",
   "leyyo.broker.BrokerConnectionScope": "2.0.0",
   "leyyo.broker.BrokerConnectionScope#process": "2.0.0",

@@ -5,6 +5,8 @@
   "leyyo.broker.azure.BrokerAzureConfig.concurrency": "2.0.0",
   "leyyo.broker.azure.BrokerAzureConfig.connectionString": "2.0.0",
   "leyyo.broker.azure.BrokerAzureConfig.eager": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.eventLedger": "2.0.0",
+  "leyyo.broker.azure.BrokerAzureConfig.eventWindowMs": "2.0.0",
   "leyyo.broker.azure.BrokerAzureConfig.handlerGraceMs": "2.0.0",
   "leyyo.broker.azure.BrokerAzureConfig.handlerTimeoutMs": "2.0.0",
   "leyyo.broker.azure.BrokerAzureConfig.insecure": "2.0.0",

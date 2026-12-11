@@ -191,6 +191,7 @@ describe('sealed fields', () => {
     testMatch.same(sealed, [
       'accessKeyId',
       'endpoint',
+      'eventLedger',
       'externalId',
       'fifo',
       'insecure',

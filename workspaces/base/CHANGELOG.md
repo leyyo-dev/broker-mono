@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.71 (2026-12-11)
+
+broker: unique suite prefixes, abort of a shared first open
+
 ## 2.0.70 (2026-12-10)
 
 broker: close aborts with BrokerUnavailableError, nats too

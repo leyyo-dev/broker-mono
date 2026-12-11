@@ -24,4 +24,11 @@ export class BrokerConfig {
    */
   @Field('boolean | undefined')
   listeners: boolean | undefined;
+  /**
+   * `BROKER_EVENT_LEDGER`: the cache connection of `@leyyo/cache` that keeps the events the
+   * listeners settled, for every broker without its own (`BROKER_{DRIVER}_EVENT_LEDGER`, which
+   * wins); without both they are kept in the memory of the process.
+   */
+  @Field('leyyo.core.PlainText | undefined')
+  eventLedger: string | undefined;
 }
