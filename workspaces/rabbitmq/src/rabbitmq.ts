@@ -89,6 +89,7 @@ interface Connected {
  * several topics, and a changed argument would fail every queue declared before), so the driver
  * guards it: a message not handled on its `deliveryLimit`-th delivery goes to `<topic>.dlq`, and a
  * dead letter goes back to its queue as a new message, instead of being given back once more.
+ * @see AMQP 0-9-1
  */
 export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOptions> {
   private readonly _library: BrokerRabbitmqNative;
