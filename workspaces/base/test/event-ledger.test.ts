@@ -6,6 +6,11 @@ import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import { brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+import {
+  createCacheEventLedger,
+  createMemoryEventLedger,
+  type BrokerEventLedger,
+} from '../src/event-ledger.ts';
 
 const TOPIC = 'orders.order-placed';
 
@@ -149,5 +154,80 @@ describe('events of the outbox (outbox-65)', () => {
     await second.close();
     await lost.close();
     await events.close();
+  });
+});
+
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * A delivery outruns its claim (`holdMs`), another claims the event, and the first releases late:
+ * the second's claim stays, and only its own release frees it. Answers the claim of a delivery
+ * after that release.
+ */
+async function lateRelease(ledger: BrokerEventLedger, holdMs: number): Promise<string | undefined> {
+  const first = await ledger.claim(TOPIC, 'billing', 'e-1', holdMs);
+  assert.ok(first !== undefined);
+  assert.ok(first.startsWith('held:'));
+  assert.equal(await ledger.claim(TOPIC, 'billing', 'e-1', holdMs), undefined);
+  await wait(holdMs + 100);
+  const second = await ledger.claim(TOPIC, 'billing', 'e-1', 60_000);
+  assert.ok(second !== undefined && second !== first);
+  await ledger.release(TOPIC, 'billing', 'e-1', first);
+  assert.equal(await ledger.claim(TOPIC, 'billing', 'e-1', 60_000), undefined);
+  await ledger.release(TOPIC, 'billing', 'e-1', second);
+  return ledger.claim(TOPIC, 'billing', 'e-1', 60_000);
+}
+
+describe('releases of the event ledger (cache-195)', () => {
+  test('[broker-t458] the memory ledger: a late release never frees the claim another delivery took', async () => {
+    assert.notEqual(await lateRelease(createMemoryEventLedger(), 5), undefined);
+  });
+
+  test('[broker-t459] the cache ledger: a late release never frees the claim another pod took', async () => {
+    const events = CacheMemory.create('events').configure({}).attach();
+    await events.connect();
+    const ledger = await createCacheEventLedger('main', 'events');
+    assert.notEqual(await lateRelease(ledger, 1000), undefined);
+    await events.close();
+  });
+
+  test('[broker-t460] a failed try given back releases its own claim, so the next delivery of the event runs', async () => {
+    const events = CacheMemory.create('events').configure({}).attach();
+    await events.connect();
+    const broker = BrokerMemory.create().configure({ eventLedger: 'events' }).attach();
+    await broker.connect();
+    let runs = 0;
+    const subscription = await broker.subscribe({
+      topics: TOPIC,
+      purpose: 'billing',
+      mode: 'push',
+      retries: 2,
+      retryDelayMs: 10,
+      handler: () => {
+        runs++;
+        return runs === 1 ? Promise.reject(new Error('down')) : Promise.resolve();
+      },
+    });
+    const deliver = (deliveryCount: number) =>
+      subscription.deliver(TOPIC, [
+        { value: '{}', headers: { 'event-id': 'e-back' }, deliveryCount },
+      ]);
+    try {
+      assert.equal((await deliver(1))[0]?.isAcked, false);
+      // Given back: the claim is gone, so the next delivery claims the event and runs.
+      assert.equal([...events.native.entries.keys()].filter((k) => k.includes('e-back')).length, 0);
+      assert.equal((await deliver(2))[0]?.isAcked, true);
+      assert.equal(runs, 2);
+      // Settled: a third copy is dropped.
+      assert.equal((await deliver(1))[0]?.isAcked, true);
+      assert.equal(runs, 2);
+    } finally {
+      await subscription.stop();
+      await broker.close();
+      await events.close();
+    }
   });
 });

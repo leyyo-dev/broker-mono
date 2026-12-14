@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.74 (2026-12-14)
+
+Release an event claim only while it is still ours: claim tokens and deleteIfEqual (cache-195)
+
 ## 2.0.73 (2026-12-14)
 
 Prove end to end what only unit tests covered (common-1392)

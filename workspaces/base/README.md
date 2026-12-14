@@ -402,7 +402,7 @@ Where the events are kept:
 - `eventLedger: 'events'` (`BROKER_{DRIVER}_EVENT_LEDGER`, or `BROKER_EVENT_LEDGER` for every
   broker without its own) names a cache connection of `@leyyo/cache`, shared by every pod: a key
   per event, `leyyo-event:<topic>:<group>:<event id>` under the cache's prefix, claimed with
-  `setIfAbsent` (Redis `SET NX EX`, memcached `add`), with TTLs in whole seconds (broker-t452).
+  `setIfAbsent` (Redis `SET NX EX`, memcached `add`) and released with `deleteIfEqual`, with TTLs in whole seconds (broker-t452).
   `@leyyo/cache` is an optional peer dependency, loaded only then; install it with a driver and
   attach the cache (`CacheIoredis.create('events')...attach()`). A missing package stops the
   subscribe with `leyyo.broker.event-ledger-missing`, an unknown cache with
@@ -417,9 +417,11 @@ BrokerKafka.create()
   .attach();
 ```
 
-A release deletes the key: when a delivery outran its claim and another delivery claimed the
-event since, the release frees that claim too, and a third copy may run next to it. It needs a
-delivery that runs longer than all its tries and waits together.
+A claim is a token of its delivery (`held:<uuid>`), kept as the value of the key. A message that
+comes again (given back, a stop) releases its claim with `deleteIfEqual` of `@leyyo/cache` (a
+script on Redis, `cas` on memcached): the key goes only while it still holds that claim, so a
+delivery that outran its claim never frees the claim another delivery took since (broker-t458 to
+broker-t460).
 
 ### Producers in an isolated worker
 

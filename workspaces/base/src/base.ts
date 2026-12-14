@@ -2569,7 +2569,9 @@ export abstract class BrokerBase<
   ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
     const startedAt = performance.now();
     const eventId = this._eventIdOf(wire);
-    if (eventId !== undefined && !(await this._claimEvent(topic, group, eventId, retry))) {
+    const claim =
+      eventId === undefined ? undefined : await this._claimEvent(topic, group, eventId, retry);
+    if (eventId !== undefined && claim === undefined) {
       // A second copy: no handler ran, so nothing is counted as consumed.
       return 'ok';
     }
@@ -2578,17 +2580,17 @@ export abstract class BrokerBase<
       result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
     } catch (e) {
       // It comes again (given back, a stop, a lost lease): its next delivery claims it again.
-      if (eventId !== undefined) {
-        await this._releaseEvent(topic, group, eventId);
+      if (eventId !== undefined && claim !== undefined) {
+        await this._releaseEvent(topic, group, eventId, claim);
       }
       throw e;
     }
-    if (eventId !== undefined) {
+    if (eventId !== undefined && claim !== undefined) {
       if (typeof result === 'string') {
         // Settled: handled, or in the dead letters, where a copy would only follow it.
         await this._finishEvent(topic, group, eventId);
       } else {
-        await this._releaseEvent(topic, group, eventId);
+        await this._releaseEvent(topic, group, eventId, claim);
       }
     }
     const seconds = (performance.now() - startedAt) / 1000;
@@ -2637,7 +2639,7 @@ export abstract class BrokerBase<
 
   /**
    * Claims the event of a message for every try of its delivery (`maxHandlingMsOf`); answers
-   * whether it runs. A dropped one is logged and counted. A claim that fails fails the delivery
+   * the claim when it runs, `undefined` when it is dropped. A dropped one is logged and counted. A claim that fails fails the delivery
    * back to the driver, so the message comes again: running it could run it twice.
    * @throws {BrokerUnavailableError} When the ledger could not be asked.
    */
@@ -2646,11 +2648,11 @@ export abstract class BrokerBase<
     group: string,
     eventId: string,
     retry: RetryPolicy,
-  ): Promise<boolean> {
-    let isClaimed: boolean;
+  ): Promise<string | undefined> {
+    let claim: string | undefined;
     try {
       const ledger = await this._eventLedger();
-      isClaimed = await ledger.claim(topic, group, eventId, BrokerBase.maxHandlingMsOf(retry));
+      claim = await ledger.claim(topic, group, eventId, BrokerBase.maxHandlingMsOf(retry));
     } catch (e) {
       log.error('the event of a message could not be claimed; the message comes again', e, {
         broker: this.name,
@@ -2661,7 +2663,7 @@ export abstract class BrokerBase<
       });
       throw BrokerUnavailableError.from(e, { broker: this.name, op: 'event-ledger' });
     }
-    if (!isClaimed) {
+    if (claim === undefined) {
       log.info('a message whose event was settled or runs in another delivery is dropped', {
         broker: this.name,
         driver: this.tech,
@@ -2671,7 +2673,7 @@ export abstract class BrokerBase<
       });
       brokerMetrics.duplicate(this.name, topic);
     }
-    return isClaimed;
+    return claim;
   }
 
   /** Marks the event of a settled message finished; a failure is logged, the message stays settled. */
@@ -2690,11 +2692,19 @@ export abstract class BrokerBase<
     }
   }
 
-  /** Gives up the claim of a message that comes again; a failure leaves it to the claim's time. */
-  private async _releaseEvent(topic: string, group: string, eventId: string): Promise<void> {
+  /**
+   * Gives up the claim of a message that comes again, only while the event still holds it; a
+   * failure leaves it to the claim's time.
+   */
+  private async _releaseEvent(
+    topic: string,
+    group: string,
+    eventId: string,
+    claim: string,
+  ): Promise<void> {
     try {
       const ledger = await this._eventLedger();
-      await ledger.release(topic, group, eventId);
+      await ledger.release(topic, group, eventId, claim);
     } catch (e) {
       log.warn('the claim of a message that comes again could not be given up', e, {
         broker: this.name,

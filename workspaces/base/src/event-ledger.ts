@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DeveloperError } from '@leyyo/core';
 import type { CacheBase, CachePool } from '@leyyo/cache';
 
@@ -8,27 +9,43 @@ import type { CacheBase, CachePool } from '@leyyo/cache';
  * row's delete failed, another pod sent it again after the lease) runs once per group. The shape
  * of `EventLedger` of `@leyyo/queue`, kept here so the broker never depends on the queue, with a
  * `release` instead of a holder: the broker retries in its own process, so one claim covers every
- * try of a delivery.
+ * try of a delivery. A claim is a token of its delivery, so a release frees only its own claim,
+ * never the one another delivery took after it expired.
  */
 export interface BrokerEventLedger {
   /**
    * Claims the event of a message of a group before its first try, for `holdMs` from now (every
-   * try of the delivery and the waits between them). Answers `false` when the event is finished
-   * or held, and the message is dropped.
+   * try of the delivery and the waits between them). Answers the claim, a token that `release`
+   * takes, or `undefined` when the event is finished or held, and the message is dropped.
    */
-  claim(topic: string, group: string, eventId: string, holdMs: number): Promise<boolean>;
+  claim(topic: string, group: string, eventId: string, holdMs: number): Promise<string | undefined>;
   /** Marks the event finished for `windowMs` from now, once the message was settled. */
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void>;
-  /** Gives up the claim of a message that comes again (given back, a stop), so its next delivery runs. */
-  release(topic: string, group: string, eventId: string): Promise<void>;
+  /**
+   * Gives up the claim of a message that comes again (given back, a stop), so its next delivery
+   * runs; only while the event still holds this claim, so a delivery that outran its claim never
+   * frees the claim another delivery took meanwhile.
+   */
+  release(topic: string, group: string, eventId: string, claim: string): Promise<void>;
 }
 
 /** The most events the memory ledger keeps; past it the oldest is forgotten (`prd.6.1`). */
 const MAX_MEMORY_EVENTS = 100_000;
 
-/** The value of a held event in the cache, and of a finished one. */
-const HELD = 'held';
+/** The start of the value of a held event in the cache (`held:<uuid>`), and a finished one. */
+const HELD = 'held:';
 const DONE = 'done';
+
+/** A new claim: a token of one delivery. */
+function newClaim(): string {
+  return `${HELD}${randomUUID()}`;
+}
+
+/** What the memory ledger keeps of an event: until when, and the claim that holds it. */
+interface MemoryEvent {
+  readonly expiresAt: number;
+  readonly claim?: string;
+}
 
 /**
  * The ledger in the memory of the process: the default without a cache connection named
@@ -36,25 +53,34 @@ const DONE = 'done';
  * `MAX_MEMORY_EVENTS`, the oldest forgotten first.
  */
 class MemoryEventLedger implements BrokerEventLedger {
-  private readonly _events = new Map<string, number>();
+  private readonly _events = new Map<string, MemoryEvent>();
 
-  claim(topic: string, group: string, eventId: string, holdMs: number): Promise<boolean> {
+  claim(
+    topic: string,
+    group: string,
+    eventId: string,
+    holdMs: number,
+  ): Promise<string | undefined> {
     const key = this._keyOf(topic, group, eventId);
-    const expiresAt = this._events.get(key);
-    if (expiresAt !== undefined && expiresAt > Date.now()) {
-      return Promise.resolve(false);
+    const found = this._events.get(key);
+    if (found !== undefined && found.expiresAt > Date.now()) {
+      return Promise.resolve(undefined);
     }
-    this._set(key, Date.now() + holdMs);
-    return Promise.resolve(true);
+    const claim = newClaim();
+    this._set(key, { expiresAt: Date.now() + holdMs, claim });
+    return Promise.resolve(claim);
   }
 
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void> {
-    this._set(this._keyOf(topic, group, eventId), Date.now() + windowMs);
+    this._set(this._keyOf(topic, group, eventId), { expiresAt: Date.now() + windowMs });
     return Promise.resolve();
   }
 
-  release(topic: string, group: string, eventId: string): Promise<void> {
-    this._events.delete(this._keyOf(topic, group, eventId));
+  release(topic: string, group: string, eventId: string, claim: string): Promise<void> {
+    const key = this._keyOf(topic, group, eventId);
+    if (this._events.get(key)?.claim === claim) {
+      this._events.delete(key);
+    }
     return Promise.resolve();
   }
 
@@ -63,9 +89,9 @@ class MemoryEventLedger implements BrokerEventLedger {
   }
 
   /** Sets an event as the newest; forgets the oldest past the bound. */
-  private _set(key: string, expiresAt: number): void {
+  private _set(key: string, event: MemoryEvent): void {
     this._events.delete(key);
-    this._events.set(key, expiresAt);
+    this._events.set(key, event);
     if (this._events.size > MAX_MEMORY_EVENTS) {
       const oldest = this._events.keys().next();
       if (oldest.done !== true) {
@@ -78,22 +104,30 @@ class MemoryEventLedger implements BrokerEventLedger {
 /**
  * The ledger in a cache connection of `@leyyo/cache`, shared by every pod: a key per event
  * (`leyyo-event:<topic>:<group>:<event id>`, under the prefix of the cache), claimed with
- * `setIfAbsent` (one command, so of two pods only one claims), overwritten with `done` for the
- * window, deleted on a release. TTLs are whole seconds, rounded up.
+ * `setIfAbsent` (one command, so of two pods only one claims) with the claim as its value,
+ * overwritten with `done` for the window, deleted on a release with `deleteIfEqual` only while it
+ * holds the claim of the release. TTLs are whole seconds, rounded up.
  */
 class CacheEventLedger implements BrokerEventLedger {
   constructor(private readonly _cache: CacheBase) {}
 
-  claim(topic: string, group: string, eventId: string, holdMs: number): Promise<boolean> {
-    return this._cache.setIfAbsent(this._keyOf(topic, group, eventId), HELD, this._seconds(holdMs));
+  async claim(
+    topic: string,
+    group: string,
+    eventId: string,
+    holdMs: number,
+  ): Promise<string | undefined> {
+    const claim = newClaim();
+    const key = this._keyOf(topic, group, eventId);
+    return (await this._cache.setIfAbsent(key, claim, this._seconds(holdMs))) ? claim : undefined;
   }
 
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void> {
     return this._cache.set(this._keyOf(topic, group, eventId), DONE, this._seconds(windowMs));
   }
 
-  async release(topic: string, group: string, eventId: string): Promise<void> {
-    await this._cache.delete([this._keyOf(topic, group, eventId)]);
+  async release(topic: string, group: string, eventId: string, claim: string): Promise<void> {
+    await this._cache.deleteIfEqual(this._keyOf(topic, group, eventId), claim);
   }
 
   private _keyOf(topic: string, group: string, eventId: string): string {
