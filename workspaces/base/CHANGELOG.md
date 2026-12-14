@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.73 (2026-12-14)
+
+Prove end to end what only unit tests covered (common-1392)
+
 ## 2.0.72 (2026-12-14)
 
 Keep the replay wait started by onAssigned (broker-6); correct the invalid data-version hint and README (broker-305)
