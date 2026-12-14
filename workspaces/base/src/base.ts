@@ -1503,18 +1503,17 @@ export abstract class BrokerBase<
       },
       (late) => late.stop(),
     );
-    if (this.canAssignPartitions) {
-      // A group joins before it reads: give the join its time, then wait idleMs from it.
-      timer = setTimeout(finish, Math.max(idleMs, REPLAY_ASSIGN_MS));
-    } else {
-      idle();
-    }
+    // `onAssigned` or a first dead letter may have started the wait while the consumer started;
+    // it is never replaced, or its timer would be lost and end the replay early (broker-6).
+    // A group joins before it reads: give the join its time, then wait idleMs from it.
+    timer ??= setTimeout(
+      finish,
+      this.canAssignPartitions ? Math.max(idleMs, REPLAY_ASSIGN_MS) : idleMs,
+    );
     try {
       await done;
     } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
+      clearTimeout(timer);
       await consumer.stop();
     }
     log.info('dead letters replayed', { broker: this.name, driver: this.tech, topic, moved });
@@ -2534,7 +2533,7 @@ export abstract class BrokerBase<
         {
           broker: this.name,
           dataVersion,
-          hint: 'The data version tells consumers which shape the payload has; it starts at 1 and grows with each breaking change. Consumers drop a message with another one.',
+          hint: 'The data version tells consumers which shape the payload has; it starts at 1 and grows with each breaking change. A consumer reads every version and may handle several; only a message whose data-version is not a positive integer goes to the dead letters untried.',
           fix: 'Give a whole number of 1 or more: publish(topic, { data, dataVersion: 2 }), or leave it out for 1.',
         },
       );

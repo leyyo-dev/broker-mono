@@ -121,7 +121,8 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   Service Bus moves it into the subscription's own dead-letter queue after 10 deliveries, where it
   is kept but no replay reads it. Fix the reader, or stop it.
 - A received message without `data-version` is version 1; one whose `data-version` is not a
-  positive integer is dropped with a warning (`result` `dropped`). `publish` refuses such a
+  positive integer goes to the dead letters untried (`BrokerDataVersionInvalidError`, `result`
+  `dead-letter`); every other version reaches the handler. `publish` refuses such a
   `dataVersion` (`leyyo.broker.invalid-data-version`).
 - `broker.replay(topic, { limit, idleMs })` moves the dead letters of `<topic>.dlq` back to
   `<topic>` (key, data and headers, without the `dlq-*` ones and the credentials), so its consumers try them again; it

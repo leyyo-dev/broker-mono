@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.72 (2026-12-14)
+
+Keep the replay wait started by onAssigned (broker-6); correct the invalid data-version hint and README (broker-305)
+
 ## 2.0.71 (2026-12-11)
 
 broker: unique suite prefixes, abort of a shared first open
