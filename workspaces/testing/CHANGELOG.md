@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.10 (2026-12-14)
+
+Mark the Node.js-only packages: the node-only keyword and the runtime line of the README (key.1.8)
+
 ## 2.0.9 (2026-12-11)
 
 broker: unique suite prefixes, abort of a shared first open

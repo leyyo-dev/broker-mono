@@ -24,6 +24,7 @@
 🟩 broker
 🟩 kafka
 🟩 stable
+🟩 node-only
 
 🟦 typescript
 
@@ -31,6 +32,8 @@
 🟥 x-mr-child
 
 Stability: stable — follows semantic versioning from 1.0.
+
+Runtime: Node.js only (@confluentinc/kafka-javascript).
 
 # @leyyo/broker-kafka
 

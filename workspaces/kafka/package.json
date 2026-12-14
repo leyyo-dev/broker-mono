@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/broker-kafka",
-  "version": "2.0.38",
+  "version": "2.0.39",
   "description": "The Kafka driver of the Leyyo broker, through the official Confluent client",
   "keywords": [
     "leyyo",
     "broker",
     "kafka",
     "stable",
+    "node-only",
     "typescript",
     "x-be-component",
     "x-mr-child"
