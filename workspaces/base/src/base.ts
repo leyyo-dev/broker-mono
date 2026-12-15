@@ -2847,45 +2847,51 @@ export abstract class BrokerBase<
         lastError = e;
         if (isLost()) {
           // Another consumer has it now (fencing): failed back, never tried again or dead-lettered.
-          log.warn(
-            'a message lost its lease while its handler ran; it is not tried again here',
-            e,
-            {
-              broker: this.name,
-              driver: this.tech,
-              topic,
-              group,
-              attempt,
-            },
-          );
+          await this._lineOfTry(topic, group, wire, attempt, () => {
+            log.warn(
+              'a message lost its lease while its handler ran; it is not tried again here',
+              e,
+              {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                group,
+                attempt,
+              },
+            );
+          });
           throw e;
         }
         if (overrun !== undefined) {
           // A second try would run next to the first: the message fails back to the driver, and
           // the broker's own redelivery decides when it comes again.
-          log.error(
-            'a timed-out handler did not end within its grace; the message is not tried again in this process',
-            e,
-            {
+          await this._lineOfTry(topic, group, wire, attempt, () => {
+            log.error(
+              'a timed-out handler did not end within its grace; the message is not tried again in this process',
+              e,
+              {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                group,
+                attempt,
+                timeoutMs: retry.timeoutMs,
+                graceMs: retry.graceMs,
+              },
+            );
+          });
+          throw e;
+        }
+        if (isStopping()) {
+          // The consumer stopped while the try ran: not tried again, never a dead letter here.
+          await this._lineOfTry(topic, group, wire, attempt, () => {
+            log.warn('a consumer stopped while its handler ran; the message comes again', e, {
               broker: this.name,
               driver: this.tech,
               topic,
               group,
               attempt,
-              timeoutMs: retry.timeoutMs,
-              graceMs: retry.graceMs,
-            },
-          );
-          throw e;
-        }
-        if (isStopping()) {
-          // The consumer stopped while the try ran: not tried again, never a dead letter here.
-          log.warn('a consumer stopped while its handler ran; the message comes again', e, {
-            broker: this.name,
-            driver: this.tech,
-            topic,
-            group,
-            attempt,
+            });
           });
           throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
         }
@@ -2906,25 +2912,29 @@ export abstract class BrokerBase<
           );
           if (how.isSingleTry) {
             // The platform tries it again: given back with the wait, never waited for here.
-            log.warn('a pushed message failed its try; the platform delivers it again', e, {
-              broker: this.name,
-              driver: this.tech,
-              topic,
-              group,
-              attempt,
-              retryDelayMs: delayMs,
+            await this._lineOfTry(topic, group, wire, attempt, () => {
+              log.warn('a pushed message failed its try; the platform delivers it again', e, {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                group,
+                attempt,
+                retryDelayMs: delayMs,
+              });
             });
             return { kind: 'retry', error: e, retryDelayMs: delayMs };
           }
           await retryTool.wait(delayMs, signal);
           if (signal.aborted) {
             // The consumer stops: the message is not handled and comes again.
-            log.warn('a consumer stops between two tries; the message comes again', e, {
-              broker: this.name,
-              driver: this.tech,
-              topic,
-              group,
-              attempt,
+            await this._lineOfTry(topic, group, wire, attempt, () => {
+              log.warn('a consumer stops between two tries; the message comes again', e, {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                group,
+                attempt,
+              });
             });
             throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
           }
@@ -2991,6 +3001,24 @@ export abstract class BrokerBase<
         return 'dead-letter';
       },
     );
+  }
+
+  /**
+   * Writes a line of a try after its handler span ended (a retry, a stop, a lost lease) in a step
+   * of the message, as its dead letter is written: the event context of the try and a `settle`
+   * span under the message's trace, so the line carries the `traceId` too (broker-347).
+   */
+  private _lineOfTry(
+    topic: string,
+    group: string,
+    wire: WireMessage,
+    attempt: number,
+    write: () => void,
+  ): Promise<void> {
+    return this._inEvent(topic, group, wire, attempt, 'settle', () => {
+      write();
+      return Promise.resolve();
+    });
   }
 
   /**

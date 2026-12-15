@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.75 (2026-12-15)
+
+The lines written after a handler carry the trace of the message (broker-347)
+
 ## 2.0.74 (2026-12-14)
 
 Release an event claim only while it is still ours: claim tokens and deleteIfEqual (cache-195)

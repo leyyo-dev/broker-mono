@@ -77,6 +77,17 @@ class ReceiptListener {
   }
 }
 
+let tries = 0;
+
+@Listener({ purpose: 'invoices', retries: 1, retryDelayMs: 60_000 })
+class InvoiceListener {
+  @OnEvent('rentals.bike-returned')
+  returned(): Promise<void> {
+    tries++;
+    return Promise.reject(new Error('ledger down'));
+  }
+}
+
 afterEach(async () => {
   await listeners.stop();
   listeners.$testReset();
@@ -121,5 +132,35 @@ describe('trace of a message', () => {
       assert.ok(line !== undefined, message);
       testMatch.like(JSON.parse(line), { context: { kind: 'event', traceId: TRACE_ID } });
     }
+  });
+
+  test('[broker-t464] a warning of a try written after its span (a stop) carries the trace of the message too', async () => {
+    const tracer = new FakeTracer();
+    tracing.use(tracer);
+    const printed: string[] = [];
+    const spies = (['log', 'warn', 'error'] as const).map((k) =>
+      vi.spyOn(console, k).mockImplementation((text: unknown) => {
+        printed.push(String(text));
+      }),
+    );
+    onTestFinished(() => {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    });
+    tries = 0;
+    const broker = await openMemory();
+    await listeners.mount({ listeners: [InvoiceListener] });
+    await broker.publish('rentals.bike-returned', {
+      data: {},
+      headers: { traceparent: `00-${TRACE_ID}-${PARENT_ID}-01` },
+    });
+    await testTool.until(() => tries === 1);
+    // The consumer stops after the first try failed.
+    await listeners.stop();
+    const line = await testTool.until(() =>
+      printed.find((p) => p.includes('"message":"a consumer stop')),
+    );
+    testMatch.like(JSON.parse(line), { context: { kind: 'event', traceId: TRACE_ID } });
   });
 });
