@@ -7,12 +7,14 @@ import {
   isolated,
   IsolatedAbortedError,
   testResets,
+  tracing,
   type IsolatedRunOptions,
 } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BrokerHost, brokers, type BrokerMessage } from '@leyyo/broker';
 import type { RentalReport } from './fixtures/isolated/rental-report.ts';
 import { openMemory, RefusingBroker } from './fixtures/support.ts';
+import { FakeTracer } from './fixtures/fake-tracer.ts';
 
 afterEach(async () => {
   connections.$testReset();
@@ -65,6 +67,49 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     assert.equal(isolated.relay.has('leyyo.broker.publish'), false);
   });
 
+  test('[broker-t465] the publishes a worker starts at once leave the main thread in the order it made them', async () => {
+    const main = await openMemory();
+    const host = new BrokerHost();
+    await host.connect();
+    const received: string[] = [];
+    await main.subscribe({
+      topics: 'rentals.bike-rented',
+      purpose: 'isolated-order',
+      handler: (message) => {
+        received.push((message.data as { bikeId: string }).bikeId);
+        return Promise.resolve();
+      },
+    });
+    await report.run('publishAtOnce', [20], OPTIONS);
+    await testTool.until(() => received.length === 20);
+    assert.deepEqual(
+      received,
+      Array.from({ length: 20 }, (_, index) => `b-${String(index)}`),
+    );
+    await host.close();
+  });
+
+  test('[broker-t466] the trace of the worker reaches the publish of the main thread (traceparent)', async () => {
+    tracing.use(new FakeTracer());
+    const main = await openMemory();
+    const host = new BrokerHost();
+    await host.connect();
+    const received: BrokerMessage[] = [];
+    await main.subscribe({
+      topics: 'rentals.bike-rented',
+      purpose: 'isolated-trace',
+      handler: (message) => {
+        received.push(message);
+        return Promise.resolve();
+      },
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await report.run('publishTraced', [traceId], OPTIONS);
+    await testTool.until(() => received.length === 1);
+    assert.match(String(received[0]?.headers['traceparent']), new RegExp(`^00-${traceId}-`));
+    await host.close();
+  });
+
   test('[broker-t374] brokers.get(name) in a worker stands for the main thread broker: publish and publishMany go out there, nothing opens in the worker', async () => {
     const events = await openMemory('events');
     const host = new BrokerHost();
@@ -87,6 +132,8 @@ describe('isolated workers', { timeout: 30_000 }, () => {
       attached: 0,
       isConnected: false,
       subscribe: 'leyyo.broker.worker-call',
+      connect: 'leyyo.broker.worker-call',
+      native: 'leyyo.broker.worker-call',
     });
     await testTool.until(() => received.length === 2);
     assert.deepEqual(

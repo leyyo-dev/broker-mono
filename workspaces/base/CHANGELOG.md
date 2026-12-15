@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.77 (2026-12-16)
+
+Test the relay's order, trace and refused calls in a worker (broker-356)
+
 ## 2.0.76 (2026-12-16)
 
 README: what happens before the start (broker-431)

@@ -1,4 +1,5 @@
-import { asl, DeveloperError, Fqn, Isolated } from '@leyyo/core';
+import { asl, DeveloperError, Fqn, Isolated, tracing } from '@leyyo/core';
+import { FakeTracer } from '../fake-tracer.ts';
 import {
   brokers,
   Producer,
@@ -26,6 +27,10 @@ export interface ByHand {
   readonly isConnected: boolean;
   /** The code of the error of a `subscribe` there. */
   readonly subscribe: string;
+  /** The code of the error of a `connect` there. */
+  readonly connect: string;
+  /** The code of the error of reading `native` there. */
+  readonly native: string;
 }
 
 /** A class the tests run in an isolated worker: it publishes, and the main thread sends it. */
@@ -61,7 +66,39 @@ export class RentalReport {
         () => '',
         (e: unknown) => (e instanceof DeveloperError ? e.code : String(e)),
       );
-    return { attached: brokers.list().length, isConnected: events.isConnected, subscribe };
+    const codeOf = (e: unknown): string => (e instanceof DeveloperError ? e.code : String(e));
+    const connect = await events.connect().then(() => '', codeOf);
+    let native = '';
+    try {
+      Reflect.get(events, 'native');
+    } catch (e) {
+      native = codeOf(e);
+    }
+    return {
+      attached: brokers.list().length,
+      isConnected: events.isConnected,
+      subscribe,
+      connect,
+      native,
+    };
+  }
+
+  /** Starts `count` publishes at once, without awaiting one before the next. */
+  async publishAtOnce(count: number): Promise<void> {
+    const producer = new RentalProducer();
+    await Promise.all(
+      Array.from({ length: count }, (_, index) =>
+        producer.rented({ bikeId: `b-${String(index)}` }),
+      ),
+    );
+  }
+
+  /** Publishes in a span of a trace of its own, as `@leyyo/app-otel` would in the worker. */
+  async publishTraced(traceId: string): Promise<void> {
+    const tracer = new FakeTracer(traceId);
+    tracing.use(tracer);
+    const span = tracer.start('report', 'internal', undefined);
+    await span.within(() => new RentalProducer().rented({ bikeId: 'b-t' }));
   }
 
   /** Creates topics on the main thread's broker `main`. */
