@@ -295,6 +295,21 @@ config is loaded for a broker that reads its config.
   throws the same developer error, `leyyo.broker.request-inbound`, for the same reason; a consumer
   with `mode: 'push'` is allowed.
 
+### Before the start
+
+Listeners subscribe at serve, but a message can arrive before the start of the application has
+succeeded (its activation):
+
+- A pushed delivery that comes before the activation is answered unacknowledged and unavailable,
+  so the platform delivers it again; it is never handled by a service that may still fail to
+  start.
+- A pull driver (SQS, Service Bus, Pub/Sub pull, Kafka, NATS, RabbitMQ) subscribes at serve but
+  makes its first receive only when the activation succeeded (`activationOutcome` of
+  `SubscribeOptions`); a failed start receives nothing.
+- Kafka: a consumer whose start fails with a retryable error is replaced in the same group, so the
+  committed offsets stay the point it resumes from. Check a consumer after the activation (health,
+  metrics): the transport can still fail while it starts its receive loop.
+
 ## Listeners and producers
 
 The event side of controllers and remotes: classes whose methods handle or publish events.

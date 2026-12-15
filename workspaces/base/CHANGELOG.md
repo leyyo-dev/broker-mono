@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.76 (2026-12-16)
+
+README: what happens before the start (broker-431)
+
 ## 2.0.75 (2026-12-15)
 
 The lines written after a handler carry the trace of the message (broker-347)
