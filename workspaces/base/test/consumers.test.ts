@@ -330,7 +330,7 @@ describe('pause, resume and close while a consumer starts', () => {
     inner.createTopics = (topics) => {
       if (failures > 0) {
         failures--;
-        return Promise.reject(new BrokerUnavailableError({ broker: 'race-retry', op: 'x' }));
+        return Promise.reject(new BrokerUnavailableError({ connection: 'race-retry', op: 'x' }));
       }
       return create(topics);
     };
@@ -633,7 +633,7 @@ describe('timed-out handlers', () => {
             reasons.push(m.signal.reason as unknown);
             reject(m.signal.reason as Error);
           });
-          lease.abort(new BrokerUnavailableError({ broker: 'leased', op: 'keep-hidden' }));
+          lease.abort(new BrokerUnavailableError({ connection: 'leased', op: 'keep-hidden' }));
         }),
     });
     await broker.publish('orders.order-leased', { data: 1 });

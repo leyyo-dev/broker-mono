@@ -589,7 +589,8 @@ class ListenerPoolImpl implements ListenerPool {
 
   async deliver(options: ListenerDeliverOptions): Promise<DeliveryOutcome[]> {
     const { broker: given, group, topic: target, messages, ...deliver } = options;
-    const broker = brokers.get(given).name;
+    const found = brokers.get(given);
+    const broker = found.name;
     const topic = messagingPolicyTool.nameOf(target);
     const reading = this._subscriptions.filter(
       (m) =>
@@ -608,7 +609,8 @@ class ListenerPoolImpl implements ListenerPool {
         'leyyo.broker.ambiguous-listener',
         `${String(groups.length)} listeners read ${topic}`,
         {
-          broker,
+          connection: broker,
+          driver: found.tech,
           topic,
           groups,
           hint: 'Each listener of a topic has a consumer group of its own and gets every message; the platform pushes the messages of one group, which the delivery has to name.',
@@ -624,14 +626,15 @@ class ListenerPoolImpl implements ListenerPool {
       // A shutdown: the platform delivers the messages again, to this pod's successor.
       return messages.map(() => ({
         isAcked: false,
-        error: new BrokerUnavailableError({ broker, op: 'stop' }),
+        error: new BrokerUnavailableError({ connection: broker, driver: found.tech, op: 'stop' }),
       }));
     }
     throw new DeveloperError(
       'leyyo.broker.no-push-listener',
       `No listener handles the messages of ${topic}`,
       {
-        broker,
+        connection: broker,
+        driver: found.tech,
         topic,
         ...(group === undefined ? {} : { group }),
         hint: 'listeners.deliver(...) hands a message to the @OnEvent method of its topic on its broker, mounted at the start; none is mounted for this topic (and group) here.',
@@ -679,14 +682,16 @@ class ListenerPoolImpl implements ListenerPool {
    * @throws {DeveloperError} `leyyo.broker.request-inbound`.
    */
   private _checkScope(entry: WaitingListener): void {
-    if (brokers.get(entry.broker).connectionScope !== 'request') {
+    const found = brokers.get(entry.broker);
+    if (found.connectionScope !== 'request') {
       return;
     }
     throw new DeveloperError(
       'leyyo.broker.request-inbound',
       `The listener ${entry.name} consumes on ${entry.broker}, which opens a client per request`,
       {
-        broker: entry.broker,
+        connection: entry.broker,
+        driver: found.tech,
         listener: entry.name,
         hint: 'A listener holds its consumer open for the life of the process; a connection of the request scope closes its client with each request, so the consumer would die with it.',
         fix: `Mount the listener on a broker of the process scope (leave connectionScope out of ${entry.broker}), or deliver its messages with mode: 'push'.`,

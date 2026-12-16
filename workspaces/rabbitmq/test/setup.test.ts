@@ -339,7 +339,9 @@ describe('a consumer the server never makes ready', () => {
         signal: limit.signal,
         onMessage: () => Promise.resolve(),
       });
-      limit.abort(new BrokerTimeoutError({ broker: 'never-ready', op: 'subscribe', timeoutMs: 1 }));
+      limit.abort(
+        new BrokerTimeoutError({ connection: 'never-ready', op: 'subscribe', timeoutMs: 1 }),
+      );
       await assert.rejects(consuming, BrokerTimeoutError);
       assert.equal(consumer.closed, 1);
       // A late ready of the client changes nothing; only the permanent error listener is left.

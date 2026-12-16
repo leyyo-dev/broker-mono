@@ -186,7 +186,8 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     const { brokers, clientId, ssl } = this.resolved();
     if (brokers.length === 0) {
       throw new DeveloperError('leyyo.broker.kafka.missing-brokers', 'Give at least one broker', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         hint: 'The Kafka client needs at least one bootstrap broker address to find the cluster.',
         fix: `Set BROKER_KAFKA_BROKERS=h1:9092;h2:9092 (BROKER_KAFKA_<NAME>_BROKERS for "${this.name}"), or .configure({ brokers: ['localhost:9092'] }).`,
       });
@@ -350,7 +351,8 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         'leyyo.broker.kafka.handling-too-long',
         `The tries of one message of ${group} may take ${String(maxHandlingMs)} ms, longer than Kafka lets a rebalance wait for a consumer`,
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           group,
           maxHandlingMs,
           limitMs: MAX_POLL_INTERVAL_MS - POLL_MARGIN_MS,
@@ -534,7 +536,11 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
           broker: this.name,
           group: options.group,
         });
-        throw BrokerUnavailableError.from(cleanup, { broker: this.name, op: 'consumer-cleanup' });
+        throw BrokerUnavailableError.from(cleanup, {
+          connection: this.name,
+          driver: this.tech,
+          op: 'consumer-cleanup',
+        });
       }
       throw e;
     }

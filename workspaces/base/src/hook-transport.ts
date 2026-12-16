@@ -124,7 +124,8 @@ class BrokerHookTransportImpl implements HookTransport {
     const timeoutMs = options.timeoutMs ?? 10_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
       throw new DeveloperError('leyyo.broker.invalid-options', 'timeoutMs is a positive integer', {
-        broker: broker.name,
+        connection: broker.name,
+        driver: broker.tech,
         option: 'timeoutMs',
         value: timeoutMs,
         hint: 'timeoutMs is how long a request waits for its answer, in whole milliseconds; it must be above zero.',

@@ -1101,17 +1101,17 @@ a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and ove
 
 The error classes the package defines.
 
-| Error                        | Extends                   | Message                                                                                     |
-| ---------------------------- | ------------------------- | ------------------------------------------------------------------------------------------- |
-| `BrokerReplayEndedError`     | `ConflictError`           | The replay of {{topic}} on broker {{broker}} has ended; the dead letter stays               |
-| `BrokerDeliveryLimitError`   | `LoopDetectedError`       | A message of {{topic}} on broker {{broker}} came {{deliveries}} times without being handled |
-| `BrokerUnavailableError`     | `ServiceUnavailableError` | Broker {{broker}} is unavailable ({{op}})                                                   |
-| `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{broker}} refused the call: a limit was reached ({{op}})                            |
-| `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{broker}} did not finish the call in time ({{op}})                                  |
-| `BrokerMessageTooLargeError` | `ContentTooLargeError`    | Broker {{broker}} refused a message as too large ({{op}})                                   |
-| `BrokerAuthenticationError`  | `BaseError`               | Broker {{broker}} refused the credentials or a grant ({{op}})                               |
-| `HookReplyInvalidError`      | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                                  |
-| `HookRequestTimeoutError`    | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                               |
+| Error                        | Extends                   | Message                                                                                         |
+| ---------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `BrokerReplayEndedError`     | `ConflictError`           | The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays               |
+| `BrokerDeliveryLimitError`   | `LoopDetectedError`       | A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled |
+| `BrokerUnavailableError`     | `ServiceUnavailableError` | Broker {{connection}} is unavailable ({{op}})                                                   |
+| `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{connection}} refused the call: a limit was reached ({{op}})                            |
+| `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{connection}} did not finish the call in time ({{op}})                                  |
+| `BrokerMessageTooLargeError` | `ContentTooLargeError`    | Broker {{connection}} refused a message as too large ({{op}})                                   |
+| `BrokerAuthenticationError`  | `BaseError`               | Broker {{connection}} refused the credentials or a grant ({{op}})                               |
+| `HookReplyInvalidError`      | `BadGatewayError`         | The answer on hook channel {{channel}} is not a hook reply                                      |
+| `HookRequestTimeoutError`    | `GatewayTimeoutError`     | No answer on hook channel {{channel}} within {{timeoutMs}} ms                                   |
 
 ## Developer error codes
 

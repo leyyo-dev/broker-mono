@@ -41,7 +41,7 @@ describe('listeners of an optional broker that comes back', () => {
     }
     const infra = testTool.infra();
     const events = FlakyBroker.flaky('events').configure({}).optional().attach();
-    events.failOpen = new BrokerUnavailableError({ broker: 'events', op: 'connect' });
+    events.failOpen = new BrokerUnavailableError({ connection: 'events', op: 'connect' });
     const host = new BrokerHost();
     try {
       await host.connect();
@@ -50,7 +50,7 @@ describe('listeners of an optional broker that comes back', () => {
       assert.ok(check !== undefined);
       // Back, but the first subscribe is refused with an error that is not a 503.
       events.failOpen = undefined;
-      events.failConsume = new BrokerAuthenticationError({ broker: 'events', op: 'subscribe' });
+      events.failConsume = new BrokerAuthenticationError({ connection: 'events', op: 'subscribe' });
       await vi.advanceTimersByTimeAsync(1000);
       const connection = connections.find('broker', 'events');
       assert.equal(connection?.isUp, true);

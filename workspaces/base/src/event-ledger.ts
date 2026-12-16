@@ -152,6 +152,7 @@ export function createMemoryEventLedger(): BrokerEventLedger {
 export async function createCacheEventLedger(
   broker: string,
   name: string,
+  driver: string,
 ): Promise<BrokerEventLedger> {
   let pool: CachePool;
   try {
@@ -161,7 +162,8 @@ export async function createCacheEventLedger(
       'leyyo.broker.event-ledger-missing',
       'The event ledger names a cache, but @leyyo/cache is not installed',
       {
-        broker,
+        connection: broker,
+        driver,
         cache: name,
         error: e instanceof Error ? e.name : typeof e,
         hint: 'eventLedger (BROKER_{DRIVER}_EVENT_LEDGER, BROKER_EVENT_LEDGER) names a cache connection of @leyyo/cache, an optional peer of @leyyo/broker.',

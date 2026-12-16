@@ -32,7 +32,7 @@ dataSourceContractSuite(15, {
   failOpen: (connection, isFailing) => {
     const broker = connection as FlakyBroker;
     broker.failOpen = isFailing
-      ? new BrokerUnavailableError({ broker: broker.name, op: 'connect' })
+      ? new BrokerUnavailableError({ connection: broker.name, driver: broker.tech, op: 'connect' })
       : undefined;
   },
   drop: (connection, isDropped) => {

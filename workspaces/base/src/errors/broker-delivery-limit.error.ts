@@ -9,6 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message:
-    'A message of {{topic}} on broker {{broker}} came {{deliveries}} times without being handled',
+    'A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled',
 })
 export class BrokerDeliveryLimitError extends LoopDetectedError {}

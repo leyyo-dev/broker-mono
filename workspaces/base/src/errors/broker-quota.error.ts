@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Broker {{broker}} refused the call: a limit was reached ({{op}})',
+  message: 'Broker {{connection}} refused the call: a limit was reached ({{op}})',
 })
 export class BrokerQuotaError extends TooManyRequestsError {}

@@ -189,7 +189,7 @@ describe('releases of the event ledger (cache-195)', () => {
   test('[broker-t459] the cache ledger: a late release never frees the claim another pod took', async () => {
     const events = CacheMemory.create('events').configure({}).attach();
     await events.connect();
-    const ledger = await createCacheEventLedger('main', 'events');
+    const ledger = await createCacheEventLedger('main', 'events', 'memory');
     assert.notEqual(await lateRelease(ledger, 1000), undefined);
     await events.close();
   });

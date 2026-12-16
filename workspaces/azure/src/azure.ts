@@ -271,7 +271,8 @@ export class BrokerAzure extends BrokerBase<
         'leyyo.broker.azure.repeated-credential',
         'A Service Bus broker takes one credential: credential, a connection string or Entra ID options',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           given,
           hint: 'The client authenticates one way; with more it would be unclear which one the calls use.',
           fix: `Keep one on the "${this.name}" broker: credential in .configure(...), BROKER_AZURE_CONNECTION_STRING, or the Entra ID options (BROKER_AZURE_CLIENT_SECRET, _CLIENT_CERTIFICATE_PATH, _FEDERATED_TOKEN_FILE, _MANAGED_IDENTITY_CLIENT_ID) with BROKER_AZURE_NAMESPACE.`,
@@ -301,7 +302,8 @@ export class BrokerAzure extends BrokerBase<
         'leyyo.broker.azure.missing-connection',
         'Give the Service Bus connection string, or its namespace',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The Service Bus client needs a connection string, or a namespace with an Entra ID credential, to reach the namespace.',
           fix: `Set BROKER_AZURE_CONNECTION_STRING or BROKER_AZURE_NAMESPACE (BROKER_AZURE_<NAME>_... for "${this.name}"); with the namespace the Entra ID options of @leyyo/cloud-azure, a credential in .configure(...), or DefaultAzureCredential authenticate.`,
         },
@@ -309,7 +311,9 @@ export class BrokerAzure extends BrokerBase<
     }
     const canceled = Promise.withResolvers<never>();
     const onAbort = (): void => {
-      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+      canceled.reject(
+        new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
@@ -329,7 +333,11 @@ export class BrokerAzure extends BrokerBase<
         what: 'opening client',
       });
       if (signal?.aborted) {
-        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+        throw new BrokerUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       await cleanup;
       throw e;

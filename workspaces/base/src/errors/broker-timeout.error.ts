@@ -6,6 +6,6 @@ import { FQN } from '../namespace.ts';
  * Retrying later may help (504, `dsr.10.2`); the connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Broker {{broker}} did not finish the call in time ({{op}})',
+  message: 'Broker {{connection}} did not finish the call in time ({{op}})',
 })
 export class BrokerTimeoutError extends GatewayTimeoutError {}

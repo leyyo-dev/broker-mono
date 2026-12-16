@@ -6,6 +6,6 @@ import { FQN } from '../namespace.ts';
  * help. The only class of the broker that marks an optional connection down (503, `dsr.10.1`).
  */
 @ErrorDef(FQN, {
-  message: 'Broker {{broker}} is unavailable ({{op}})',
+  message: 'Broker {{connection}} is unavailable ({{op}})',
 })
 export class BrokerUnavailableError extends ServiceUnavailableError {}

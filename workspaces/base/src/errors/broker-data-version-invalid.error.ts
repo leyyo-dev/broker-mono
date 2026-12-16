@@ -6,6 +6,6 @@ import { FQN } from '../namespace.ts';
  * again does not help, so it goes to the dead letters with this error's name (422).
  */
 @ErrorDef(FQN, {
-  message: 'A message of {{topic}} on broker {{broker}} has an invalid data-version',
+  message: 'A message of {{topic}} on broker {{connection}} has an invalid data-version',
 })
 export class BrokerDataVersionInvalidError extends UnprocessableContentError {}

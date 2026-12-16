@@ -6,6 +6,6 @@ import { FQN } from '../namespace.ts';
  * connection stays up.
  */
 @ErrorDef(FQN, {
-  message: 'Broker {{broker}} refused a message as too large ({{op}})',
+  message: 'Broker {{connection}} refused a message as too large ({{op}})',
 })
 export class BrokerMessageTooLargeError extends ContentTooLargeError {}

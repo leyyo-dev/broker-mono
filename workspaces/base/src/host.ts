@@ -135,7 +135,8 @@ export class BrokerHost {
       open: (signal?: AbortSignal) => broker.connect(signal),
       probe: () => connections.probe(broker),
       restore: () => this._restore(broker.name),
-      unavailable: () => new BrokerUnavailableError({ broker: broker.name, op: 'down' }),
+      unavailable: () =>
+        new BrokerUnavailableError({ connection: broker.name, driver: broker.tech, op: 'down' }),
       direction: broker.direction,
       isEager: broker.$leyyo.isEager(),
     };

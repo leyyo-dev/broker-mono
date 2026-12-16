@@ -228,7 +228,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     const { servers, user, password, token } = this.resolved();
     if (servers.length === 0) {
       throw new DeveloperError('leyyo.broker.nats.missing-servers', 'Give at least one server', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         hint: 'The NATS client needs at least one server address to connect to.',
         fix: `Set BROKER_NATS_SERVERS=h1:4222;h2:4222 (BROKER_NATS_<NAME>_SERVERS for "${this.name}"), or .configure({ servers: ['localhost:4222'] }).`,
       });
@@ -259,7 +260,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     } catch (e) {
       await close();
       if (signal.aborted) {
-        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+        throw new BrokerUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       throw e;
     } finally {
@@ -347,7 +352,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
 
   protected async disconnect(): Promise<void> {
     // What an open that is still running throws from `signal.throwIfAborted()`.
-    this._closing.abort(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    this._closing.abort(
+      new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+    );
     const connected = this._connected;
     this._connected = undefined;
     if (connected !== undefined) {
@@ -366,8 +373,12 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     this._connected = undefined;
     const error =
       cause === undefined
-        ? new BrokerUnavailableError({ broker: this.name, op: 'connection' })
-        : BrokerUnavailableError.from(cause, { broker: this.name, op: 'connection' });
+        ? new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connection' })
+        : BrokerUnavailableError.from(cause, {
+            connection: this.name,
+            driver: this.tech,
+            op: 'connection',
+          });
     log.error('the connection closed; opening a new one', error, { broker: this.name });
     connections.find('broker', this.name)?.report(error);
     const signal = this._closing.signal;
@@ -513,7 +524,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
           'leyyo.broker.nats.invalid-stream-limits',
           `${option} is an integer from ${String(least)} to ${String(most)}`,
           {
-            broker: this.name,
+            connection: this.name,
+            driver: this.tech,
             option,
             value,
             hint: 'The streams of the application keep a message for streamMaxAgeMs (dead letters for dlqMaxAgeMs) and at most streamMaxBytes each; without limits JetStream keeps every message until its storage is full.',
@@ -825,7 +837,13 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
             topic,
             group: options.group,
           });
-          lease.abort(BrokerUnavailableError.from(e, { broker: this.name, op: 'working' }));
+          lease.abort(
+            BrokerUnavailableError.from(e, {
+              connection: this.name,
+              driver: this.tech,
+              op: 'working',
+            }),
+          );
         }
       },
       Math.max(1000, Math.floor(ackWaitMs / 2)),

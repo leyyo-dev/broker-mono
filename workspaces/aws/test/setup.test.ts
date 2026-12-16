@@ -1067,7 +1067,7 @@ describe('the health check, refused grants and failed receives', () => {
       area: 'broker',
       name: 'receiving',
       open: () => Promise.resolve(),
-      unavailable: () => new BrokerUnavailableError({ broker: 'receiving', op: 'down' }),
+      unavailable: () => new BrokerUnavailableError({ connection: 'receiving', op: 'down' }),
     });
     const inner = broker as unknown as {
       _client: unknown;

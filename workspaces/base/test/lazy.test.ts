@@ -565,7 +565,7 @@ describe('the signal of connect', () => {
     });
     const controller = new AbortController();
     const connecting = broker.connect(controller.signal);
-    controller.abort(new BrokerUnavailableError({ broker: 'signalled', op: 'connect' }));
+    controller.abort(new BrokerUnavailableError({ connection: 'signalled', op: 'connect' }));
     release();
     await assert.rejects(connecting, BrokerUnavailableError);
     assert.equal(broker.isConnected, false);
@@ -580,7 +580,7 @@ describe('the signal of connect', () => {
     });
     const controller = new AbortController();
     const connecting = broker.connect(controller.signal);
-    controller.abort(new BrokerUnavailableError({ broker: 'deaf', op: 'connect' }));
+    controller.abort(new BrokerUnavailableError({ connection: 'deaf', op: 'connect' }));
     release();
     await assert.rejects(connecting, BrokerUnavailableError);
     assert.equal(broker.isConnected, false);

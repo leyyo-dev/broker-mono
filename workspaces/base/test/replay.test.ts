@@ -78,7 +78,7 @@ describe('replay', () => {
       await codeOf(() => broker.replay('orders.order-created', { limit: 0 })),
       'leyyo.broker.invalid-options',
     );
-    assert.ok(new BrokerReplayEndedError({ broker: 'main', topic: 't' }).message.includes('t'));
+    assert.ok(new BrokerReplayEndedError({ connection: 'main', topic: 't' }).message.includes('t'));
   });
 });
 
@@ -181,7 +181,7 @@ describe('a replay whose send fails', () => {
       .spyOn(inner, 'send')
       .mockImplementation((topic, messages) =>
         topic === 'orders.order-paid'
-          ? Promise.reject(new BrokerUnavailableError({ broker: 'replay-send', op: 'publish' }))
+          ? Promise.reject(new BrokerUnavailableError({ connection: 'replay-send', op: 'publish' }))
           : send(topic, messages),
       );
     const failed = await own

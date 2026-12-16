@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.40 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.39 (2026-12-16)
 
 CloudEvents 1.0: binary and structured mode, read in both (broker-10)

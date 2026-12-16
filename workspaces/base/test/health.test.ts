@@ -66,7 +66,7 @@ describe('health checks', () => {
     }
     const infra = testTool.infra();
     const events = FlakyBroker.flaky('events').configure({}).optional().attach();
-    events.failOpen = new BrokerUnavailableError({ broker: 'events', op: 'connect' });
+    events.failOpen = new BrokerUnavailableError({ connection: 'events', op: 'connect' });
     const host = new BrokerHost();
     await host.connect();
     assert.equal(listeners.list().length, 0);
@@ -184,7 +184,12 @@ describe('the time limit of a call and the health check', () => {
         .catch((e: unknown) => e);
       assert.ok(late instanceof BrokerTimeoutError);
       assert.equal(late.params['$status'], 504);
-      testMatch.like(late.params, { broker: 'events', op: 'publish', timeoutMs: 20 });
+      testMatch.like(late.params, {
+        connection: 'events',
+        driver: 'memory',
+        op: 'publish',
+        timeoutMs: 20,
+      });
       assert.equal(connections.find('broker', 'events')?.isUp, true);
     } finally {
       events.sendGate = undefined;

@@ -75,7 +75,8 @@ export class BrokerRelayed extends BrokerBase<never> {
       'leyyo.broker.worker-call',
       `A broker in an isolated worker does not ${call}`,
       {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         call,
         hint: 'An isolated worker opens no broker connection: brokers.get(name) there stands for the main thread broker of the name, and only publish, publishMany, ensureTopics and replay go to it.',
         fix: `Call ${call} on the main thread (a listener there, or the code that starts the isolated call), or use publish, publishMany, ensureTopics or replay of brokers.get('${this.name}') in the worker.`,

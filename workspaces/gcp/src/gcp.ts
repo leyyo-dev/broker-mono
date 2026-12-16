@@ -203,7 +203,9 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     signal.throwIfAborted();
     const canceled = Promise.withResolvers<never>();
     const onAbort = (): void => {
-      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+      canceled.reject(
+        new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     signal.addEventListener('abort', onAbort, { once: true });
     try {
@@ -493,7 +495,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       }
       const error =
         lastError === undefined
-          ? new BrokerUnavailableError({ broker: this.name, op: 'receive' })
+          ? new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'receive' })
           : this.mapError(lastError, 'receive');
       lastError = undefined;
       log.error('a subscription closed; opening it again', error, {

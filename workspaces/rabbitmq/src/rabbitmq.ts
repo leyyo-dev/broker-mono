@@ -200,9 +200,13 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     // server) would end the process; the client reconnects on its own.
     client.on('error', (e: unknown) => {
       log.error('the RabbitMQ connection failed; it reconnects', e, { broker: this.name });
-      connections
-        .find('broker', this.name)
-        ?.report(BrokerUnavailableError.from(e, { broker: this.name, op: 'connection' }));
+      connections.find('broker', this.name)?.report(
+        BrokerUnavailableError.from(e, {
+          connection: this.name,
+          driver: this.tech,
+          op: 'connection',
+        }),
+      );
     });
     client.on('connection', () => {
       connections.find('broker', this.name)?.report();
@@ -213,7 +217,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
     } catch (e) {
       client.unsafeDestroy();
-      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'connect' });
+      throw BrokerUnavailableError.from(e, {
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
     }
   }
 
@@ -230,10 +238,18 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       resolve(undefined);
     };
     const onAbort = (): void => {
-      reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+      reject(
+        new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     const timer = setTimeout(() => {
-      reject(BrokerUnavailableError.from(lastFailure, { broker: this.name, op: 'connect' }));
+      reject(
+        BrokerUnavailableError.from(lastFailure, {
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        }),
+      );
     }, this._connectTimeoutMs());
     client.on('error', onError);
     client.once('connection', onReady);
@@ -363,7 +379,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         'leyyo.broker.rabbitmq.invalid-delivery-limit',
         'deliveryLimit is an integer from 1 to 1000',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           value: deliveryLimit,
           hint: 'deliveryLimit is the delivery-limit of the quorum queues (20 by default since RabbitMQ 4.0, or the one of a policy); a message not handled on that delivery goes to the dead letters.',
           fix: 'Set BROKER_RABBITMQ_DELIVERY_LIMIT to the delivery-limit of the queues, e.g. 20, or leave it out.',
@@ -460,7 +477,13 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           tech: 'rabbitmq',
           what: 'consumer',
         });
-        reject(BrokerUnavailableError.from(e, { broker: this.name, op: 'subscribe' }));
+        reject(
+          BrokerUnavailableError.from(e, {
+            connection: this.name,
+            driver: this.tech,
+            op: 'subscribe',
+          }),
+        );
       };
       const onAbort = (): void => {
         // The call ran out of time while the client still sets the consumer up (it tries again
@@ -475,7 +498,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         reject(
           reason instanceof Error
             ? reason
-            : new BrokerUnavailableError({ broker: this.name, op: 'subscribe' }),
+            : new BrokerUnavailableError({
+                connection: this.name,
+                driver: this.tech,
+                op: 'subscribe',
+              }),
         );
       };
       const onReady = (): void => {
@@ -513,7 +540,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
    */
   override async ping(): Promise<void> {
     if (this._connected?.client.ready !== true) {
-      throw new BrokerUnavailableError({ broker: this.name, op: 'ping' });
+      throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'ping' });
     }
     await super.ping();
   }
@@ -734,7 +761,13 @@ class ChannelLeases {
           });
         }
         for (const lease of fresh) {
-          lease.abort(new BrokerUnavailableError({ broker: this._broker, op: 'channel' }));
+          lease.abort(
+            new BrokerUnavailableError({
+              connection: this._broker,
+              driver: 'rabbitmq',
+              op: 'channel',
+            }),
+          );
         }
         fresh.clear();
       });

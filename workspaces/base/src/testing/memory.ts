@@ -105,7 +105,8 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
     if (list === undefined) {
       return Promise.reject(
         new DeveloperError('leyyo.broker.memory.unknown-topic', 'The topic was never created', {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           topic,
           hint: 'The base creates a topic before its first publish; a driver that sends to a topic it never created skipped createTopics.',
           fix: 'Publish through BrokerBase.publish, or call ensureTopics([topic]) before a send of your own.',

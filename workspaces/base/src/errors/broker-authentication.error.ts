@@ -7,6 +7,6 @@ import { FQN } from '../namespace.ts';
  * it never marks the connection down.
  */
 @ErrorDef(FQN, {
-  message: 'Broker {{broker}} refused the credentials or a grant ({{op}})',
+  message: 'Broker {{connection}} refused the credentials or a grant ({{op}})',
 })
 export class BrokerAuthenticationError extends BaseError {}

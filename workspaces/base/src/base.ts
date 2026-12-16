@@ -866,8 +866,8 @@ export abstract class BrokerBase<
       'leyyo.broker.unsupported-scope',
       `${driver} (${this.name}) does not run with the connection scope ${scope}`,
       {
-        broker: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         scope,
         scopes: [...this.connectionScopes],
         hint: 'A client per request is for runtimes that forbid reusing a socket across requests (Cloudflare Workers); the drivers of Node.js open one client for the process.',
@@ -886,8 +886,8 @@ export abstract class BrokerBase<
       'leyyo.broker.eager-request',
       `${driver} (${this.name}) opens a client per request, so it cannot open at start`,
       {
-        broker: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         source,
         hint: 'A connection of the request scope opens a client for each request and closes it with the request; at start there is no request, so eager has nothing to open.',
         fix:
@@ -912,8 +912,8 @@ export abstract class BrokerBase<
       'leyyo.broker.request-inbound',
       `${driver} (${this.name}) opens a client per request, so subscribe cannot pull on it`,
       {
-        broker: this.name,
-        driver,
+        connection: this.name,
+        driver: this.tech,
         call: 'subscribe',
         hint: 'A consumer that pulls holds its client open until it stops; a broker of the request scope closes its client with each request, so the consumer would close with it.',
         fix: `Subscribe on a broker of the process scope (leave connectionScope out of ${this.name}), or give the consumer mode: 'push' and hand its messages in from the platform.`,
@@ -938,7 +938,8 @@ export abstract class BrokerBase<
         'leyyo.broker.not-open',
         `No ${subject} before the broker is connected`,
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           hint: 'The client of the library is made when the broker connects: at bootstrap for a broker with listeners or eager, else on its first publish.',
           fix: 'Await broker.connect() before reading .native, read it after a publish, or open the broker at start with .configure({ eager: true }) (BROKER_EAGER=true).',
         },
@@ -1053,7 +1054,12 @@ export abstract class BrokerBase<
     } finally {
       clearTimeout(timer);
     }
-    const error = new BrokerTimeoutError({ broker: this.name, op, timeoutMs });
+    const error = new BrokerTimeoutError({
+      connection: this.name,
+      driver: this.tech,
+      op,
+      timeoutMs,
+    });
     controller.abort(error);
     running
       .then(
@@ -1178,7 +1184,11 @@ export abstract class BrokerBase<
     // A late open (past `callTimeoutMs`) still ends as an open broker, told to the hooks.
     await this.bounded('connect', () => {
       if (epoch !== this._brokerEpoch || this._brokerOpenAbort?.signal.aborted) {
-        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+        throw new BrokerUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       if (this._brokerOpening === undefined) {
         const controller = new AbortController();
@@ -1216,7 +1226,9 @@ export abstract class BrokerBase<
     this._brokerEpoch++;
     // The reason is what a driver's `signal.throwIfAborted()` throws: the opening `connect()`
     // rejects with a leyyo error, never with the platform's `AbortError`.
-    this._brokerOpenAbort?.abort(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+    this._brokerOpenAbort?.abort(
+      new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+    );
     this._brokerIsClosed = true;
     // A reader that is starting sees that it is gone and stops its consumer itself.
     const readers = [...this._brokerReaders];
@@ -1288,7 +1300,7 @@ export abstract class BrokerBase<
    */
   async ping(): Promise<void> {
     if (!this.isConnected) {
-      throw new BrokerUnavailableError({ broker: this.name, op: 'ping' });
+      throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'ping' });
     }
     if (this.pingServer === undefined) {
       return;
@@ -1442,7 +1454,8 @@ export abstract class BrokerBase<
           'leyyo.broker.invalid-options',
           `${option} of a replay is a positive integer`,
           {
-            broker: this.name,
+            connection: this.name,
+            driver: this.tech,
             option,
             value,
             hint: 'A replay moves at most limit dead letters and ends when none came for idleMs milliseconds.',
@@ -1483,7 +1496,7 @@ export abstract class BrokerBase<
           onMessage: async (_topic, wire) => {
             if (moved >= limit) {
               // Not handled: it stays among the dead letters for the next replay.
-              throw new BrokerReplayEndedError({ broker: this.name, topic });
+              throw new BrokerReplayEndedError({ connection: this.name, driver: this.tech, topic });
             }
             moved++;
             idle();
@@ -1610,7 +1623,7 @@ export abstract class BrokerBase<
       return e;
     }
     const cls = this.errorClassOf?.(e) ?? BrokerUnavailableError;
-    return cls.from(e, { broker: this.name, op });
+    return cls.from(e, { connection: this.name, driver: this.tech, op });
   }
 
   /**
@@ -1708,7 +1721,7 @@ export abstract class BrokerBase<
     await this.open(signal);
     if (epoch !== this._brokerEpoch) {
       await this.disconnect();
-      throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+      throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });
     }
     if (signal.aborted) {
       // The open was given up (its caller's signal); a driver whose library took no signal opened
@@ -1840,7 +1853,8 @@ export abstract class BrokerBase<
     });
     if (!NAME.test(options.purpose)) {
       throw new DeveloperError('leyyo.broker.invalid-purpose', 'A purpose is kebab-case', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         purpose: options.purpose,
         hint: 'The purpose is the second part of the consumer group <service>.<purpose>; group names are kebab-case segments.',
         fix: "Give a kebab-case purpose: broker.subscribe({ topics, purpose: 'invoice-generator', handler }), or @Listener({ purpose: 'invoice-generator' }).",
@@ -1848,7 +1862,8 @@ export abstract class BrokerBase<
     }
     if (service !== undefined && !NAME.test(service)) {
       throw new DeveloperError('leyyo.broker.invalid-group', 'A group service is kebab-case', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         service,
         hint: 'The service is the first part of the consumer group <service>.<purpose>; group names are kebab-case segments.',
         fix: "Pass a kebab-case service name, e.g. brokerHookTransport(broker, { group: 'billing-service' }), or leave it out for the service's own name.",
@@ -1856,7 +1871,8 @@ export abstract class BrokerBase<
     }
     if (instance !== undefined && !NAME.test(instance)) {
       throw new DeveloperError('leyyo.broker.invalid-instance', 'A group instance is kebab-case', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         instance,
         hint: 'A broadcast group is <service>.<purpose>.<instance>, one per pod; group names are kebab-case segments.',
         fix: "Pass a kebab-case instance, e.g. brokerHookTransport(broker, { instance: 'orders-7d9f-x2k' }), or leave it out to use the pod's HOSTNAME.",
@@ -2010,7 +2026,11 @@ export abstract class BrokerBase<
               pushActive
                 ? run(topic, wire, signal, { isPushed: true, isSingleTry })
                 : Promise.reject(
-                    new BrokerUnavailableError({ broker: this.name, op: 'activation' }),
+                    new BrokerUnavailableError({
+                      connection: this.name,
+                      driver: this.tech,
+                      op: 'activation',
+                    }),
                   ),
             );
             this._brokerPushes.set(push, push);
@@ -2025,7 +2045,11 @@ export abstract class BrokerBase<
         // The broker closed while the consumer started: it must not keep reading.
         controller.abort();
         await consumer.stop();
-        throw new BrokerUnavailableError({ broker: this.name, op: 'subscribe' });
+        throw new BrokerUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'subscribe',
+        });
       }
       this._brokerConsumers.set(consumer, { controller, turns });
       await this._assignment(isAssigned, group);
@@ -2080,7 +2104,8 @@ export abstract class BrokerBase<
             'leyyo.broker.unknown-topic',
             `The consumer ${group} does not read ${topic}`,
             {
-              broker: this.name,
+              connection: this.name,
+              driver: this.tech,
               group,
               topic,
               topics,
@@ -2184,7 +2209,9 @@ export abstract class BrokerBase<
     const own = this._brokerTurns.getStore();
     for (const turn of turns.active) {
       if (turn !== own) {
-        turn.stopping.abort(new BrokerUnavailableError({ broker: this.name, op: 'stop' }));
+        turn.stopping.abort(
+          new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'stop' }),
+        );
       }
     }
   }
@@ -2279,7 +2306,9 @@ export abstract class BrokerBase<
       return undefined;
     } catch (e) {
       reader.isPaused = true;
-      return e ?? new BrokerUnavailableError({ broker: this.name, op: 'resume' });
+      return (
+        e ?? new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'resume' })
+      );
     }
   }
 
@@ -2362,7 +2391,8 @@ export abstract class BrokerBase<
     const mode = options.mode ?? 'pull';
     if (!(DeliveryModeItems as readonly string[]).includes(mode)) {
       throw new DeveloperError('leyyo.broker.invalid-options', "A mode is 'pull' or 'push'", {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         option: 'mode',
         value: mode,
         hint: 'pull starts a consumer of the driver; push takes the messages a platform hands over through deliver(...).',
@@ -2376,7 +2406,8 @@ export abstract class BrokerBase<
           ? 'A pushed consumer is no broadcast'
           : "Leyyo's own topics are not pushed",
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           option: options.isBroadcast === true ? 'isBroadcast' : 'mode',
           hint: "A platform pushes a message to one place, never to every instance; Leyyo's own topics (the hook transport) are read by a consumer of the driver.",
           fix: 'Leave isBroadcast out of a consumer of mode push (a broadcast stays pulled), and leave mode out where Leyyo subscribes.',
@@ -2397,7 +2428,8 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-options',
         "A retry mode is 'single-try' or 'in-process'",
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           option: 'retryMode',
           value: mode,
           hint: 'single-try gives a failed try back for the platform to deliver again; in-process tries it again here, waiting between the tries.',
@@ -2414,7 +2446,8 @@ export abstract class BrokerBase<
       'leyyo.broker.not-push',
       'The consumer takes its messages from the broker itself',
       {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         group,
         hint: 'A consumer of mode pull reads through the driver; a message pushed to it as well could be handled twice.',
         fix: "Subscribe it with mode: 'push' (or listeners.useMode('push') before the start) where the platform pushes the messages.",
@@ -2452,7 +2485,8 @@ export abstract class BrokerBase<
       });
     if (!isValid) {
       throw new DeveloperError('leyyo.broker.invalid-options', 'Pushed messages are WireMessages', {
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         group,
         option: 'messages',
         hint: 'A host builds each pushed message from the platform: value the JSON body as text, headers a record of strings, key and messageId text, deliveryCount the delivery of this message from 1.',
@@ -2465,7 +2499,7 @@ export abstract class BrokerBase<
   private _stoppedOutcome(): DeliveryOutcome {
     return {
       isAcked: false,
-      error: new BrokerUnavailableError({ broker: this.name, op: 'stop' }),
+      error: new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'stop' }),
     };
   }
 
@@ -2543,7 +2577,8 @@ export abstract class BrokerBase<
       const lower = name.toLowerCase();
       if (RESERVED_HEADERS.includes(lower) || (mode !== 'off' && lower.startsWith(prefix))) {
         throw new DeveloperError('leyyo.broker.reserved-header', 'The broker writes this header', {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           header: name,
           hint: `The broker writes ${RESERVED_HEADERS.join(', ')} itself; a header of the caller would break correlation, versions or dead letters.`,
           fix: `Remove the ${name} header from headers; give the version as dataVersion and the key as key: publish(topic, { key, data, dataVersion: 2 }).`,
@@ -2556,7 +2591,8 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-data-version',
         'A data version is a positive integer',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           dataVersion,
           hint: 'The data version tells consumers which shape the payload has; it starts at 1 and grows with each breaking change. A consumer reads every version and may handle several; only a message whose data-version is not a positive integer goes to the dead letters untried.',
           fix: 'Give a whole number of 1 or more: publish(topic, { data, dataVersion: 2 }), or leave it out for 1.',
@@ -2701,7 +2737,7 @@ export abstract class BrokerBase<
       const made =
         name === undefined
           ? Promise.resolve(createMemoryEventLedger())
-          : createCacheEventLedger(this.name, name);
+          : createCacheEventLedger(this.name, name, this.tech);
       // A failed one is made again on its next use (the cache may be attached later in a test).
       this._brokerLedger = made.catch((e: unknown) => {
         this._brokerLedger = undefined;
@@ -2748,7 +2784,11 @@ export abstract class BrokerBase<
         group,
         eventId,
       });
-      throw BrokerUnavailableError.from(e, { broker: this.name, op: 'event-ledger' });
+      throw BrokerUnavailableError.from(e, {
+        connection: this.name,
+        driver: this.tech,
+        op: 'event-ledger',
+      });
     }
     if (claim === undefined) {
       log.info('a message whose event was settled or runs in another delivery is dropped', {
@@ -2879,7 +2919,8 @@ export abstract class BrokerBase<
           retries,
         });
         lastError = new BrokerDeliveryLimitError({
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           topic,
           deliveries: String(deliveries),
         });
@@ -2888,7 +2929,8 @@ export abstract class BrokerBase<
     } else {
       // No version a handler knows: trying it does not help, and dropping it would lose it.
       lastError = new BrokerDataVersionInvalidError({
-        broker: this.name,
+        connection: this.name,
+        driver: this.tech,
         topic,
         dataVersion: version.slice(0, 32),
       });
@@ -2910,13 +2952,18 @@ export abstract class BrokerBase<
           attempts,
         });
         throw BrokerUnavailableError.from(wire.leaseLost?.reason, {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           op: 'lease',
         });
       }
       if (isStopping()) {
         // The consumer stops: no try begins, the message comes again.
-        throw BrokerUnavailableError.from(stopping.reason, { broker: this.name, op: 'consume' });
+        throw BrokerUnavailableError.from(stopping.reason, {
+          connection: this.name,
+          driver: this.tech,
+          op: 'consume',
+        });
       }
       attempts++;
       const current = message;
@@ -2984,7 +3031,11 @@ export abstract class BrokerBase<
               attempt,
             });
           });
-          throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
+          throw BrokerUnavailableError.from(e, {
+            connection: this.name,
+            driver: this.tech,
+            op: 'consume',
+          });
         }
         // Data that breaks its type does not get better by trying again.
         if (e instanceof ValidationError) {
@@ -3027,7 +3078,11 @@ export abstract class BrokerBase<
                 attempt,
               });
             });
-            throw BrokerUnavailableError.from(e, { broker: this.name, op: 'consume' });
+            throw BrokerUnavailableError.from(e, {
+              connection: this.name,
+              driver: this.tech,
+              op: 'consume',
+            });
           }
         }
       }
@@ -3187,7 +3242,8 @@ export abstract class BrokerBase<
           'leyyo.broker.invalid-options',
           `${option} is an integer from ${String(least)} to ${String(most)}`,
           {
-            broker: this.name,
+            connection: this.name,
+            driver: this.tech,
             option,
             value,
             hint: 'Retries are counted and their waits and the handler timeout are whole milliseconds; the limits keep a message from waiting for hours or being tried without end.',
@@ -3260,7 +3316,7 @@ export abstract class BrokerBase<
     const error = isLost
       ? reason instanceof Error
         ? reason
-        : new BrokerUnavailableError({ broker: this.name, op: 'lease' })
+        : new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'lease' })
       : new HandlerTimeoutError({ timeoutMs: retry.timeoutMs });
     controller.abort(error);
     const ended = running.then(
@@ -3282,7 +3338,8 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-topic',
         'A topic is <domain>.<event-name> in kebab-case; only the broker publishes to .dlq',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           topic,
           hint: 'Topics are <domain>.<event-name> in kebab-case; <topic>.dlq topics are made and written only by the broker.',
           fix: isDlq
@@ -3313,7 +3370,8 @@ export abstract class BrokerBase<
         'leyyo.broker.invalid-topic',
         "Topics starting with leyyo. are Leyyo's",
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           topic,
           hint: 'Topics starting with leyyo. carry the hooks of Leyyo itself; an application topic there could mix with them.',
           fix: "Name the topic after your own domain: 'orders.order-created' instead of 'leyyo.orders.order-created'.",
@@ -3383,7 +3441,7 @@ export abstract class BrokerBase<
         await connection.ensureOpen();
       }
       if (!this.isConnected) {
-        throw new BrokerUnavailableError({ broker: this.name, op });
+        throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op });
       }
       const result = await this.bounded(op, call, onLate);
       connection?.report();

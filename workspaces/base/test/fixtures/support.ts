@@ -63,7 +63,9 @@ export class FlakyBroker extends BrokerMemory {
   }
 
   private _dropped(op: string): Promise<never> {
-    return Promise.reject(new BrokerUnavailableError({ broker: this.name, op }));
+    return Promise.reject(
+      new BrokerUnavailableError({ connection: this.name, driver: this.tech, op }),
+    );
   }
 }
 

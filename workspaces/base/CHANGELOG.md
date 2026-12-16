@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.82 (2026-12-16)
+
+Errors about a connection carry connection, driver and op (dsr.10.4)
+
 ## 2.0.81 (2026-12-16)
 
 CloudEvents HTTP binding for event triggers: cloudEventsHttp.deliver to the pushed listeners (server-36)

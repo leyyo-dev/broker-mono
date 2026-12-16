@@ -274,7 +274,9 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     };
     const canceled = Promise.withResolvers<never>();
     const onAbort = (): void => {
-      canceled.reject(new BrokerUnavailableError({ broker: this.name, op: 'connect' }));
+      canceled.reject(
+        new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' }),
+      );
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
@@ -290,7 +292,11 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     } catch (e) {
       this._destroy(client);
       if (signal?.aborted) {
-        throw new BrokerUnavailableError({ broker: this.name, op: 'connect' });
+        throw new BrokerUnavailableError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'connect',
+        });
       }
       throw e;
     } finally {
@@ -734,7 +740,13 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       clearInterval(timer);
       if (!lease.signal.aborted) {
         log.warn('a message could not be kept hidden; its handler is stopped', { group });
-        lease.abort(new BrokerUnavailableError({ broker: this.name, op: 'keep-hidden' }));
+        lease.abort(
+          new BrokerUnavailableError({
+            connection: this.name,
+            driver: this.tech,
+            op: 'keep-hidden',
+          }),
+        );
       }
     };
     // A plain timer on purpose (CONTRIBUTING, backgroundWork): the lease lives inside this one message's
@@ -963,7 +975,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
           'leyyo.broker.aws.invalid-broadcast-limits',
           `${option} is an integer from ${String(least)} to ${String(most)}`,
           {
-            broker: this.name,
+            connection: this.name,
+            driver: this.tech,
             option,
             value,
             hint: 'The broadcast settings keep the queues of running instances alive and remove those of gone ones.',
@@ -977,7 +990,8 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
         'leyyo.broker.aws.broadcast-stale-too-short',
         'broadcastStaleMs is at least twice broadcastHeartbeatMs',
         {
-          broker: this.name,
+          connection: this.name,
+          driver: this.tech,
           staleMs,
           heartbeatMs,
           hint: 'A queue not seen for broadcastStaleMs is removed; with less than two heartbeats in it, one late heartbeat would remove the queue of a running instance.',
@@ -993,7 +1007,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
    */
   private _answered(value: string | undefined, op: string): string {
     if (value === undefined || value === '') {
-      throw new BrokerUnavailableError({ broker: this.name, op });
+      throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op });
     }
     return value;
   }
