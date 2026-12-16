@@ -16,6 +16,8 @@ import {
 export interface BrokerSuiteTarget {
   readonly broker: BrokerBase;
   readonly dispose?: (topics: readonly string[], groups: readonly string[]) => Promise<void>;
+  /** The driver reads the lag of its consumers (`WireConsumer.lag`): the suite then requires it. */
+  readonly readsLag?: boolean;
 }
 
 /** The suites set up in this process, so two set up in one millisecond still differ. */
@@ -229,7 +231,10 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
         assert.equal(others.length, 0);
         testMatch.like(state, { topics: [name], status: 'running', handling: 1 });
         // The three behind the one in hand wait at least; a driver that cannot read it leaves it out.
-        assert.ok(state?.lag === undefined || state.lag >= 3, `lag ${String(state?.lag)}`);
+        assert.ok(
+          state?.lag === undefined ? target?.readsLag !== true : state.lag >= 3,
+          `lag ${String(state?.lag)}`,
+        );
       } finally {
         release();
         await sub.stop();

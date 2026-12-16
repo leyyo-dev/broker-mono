@@ -62,6 +62,11 @@ interface Connected {
 /** The loop of a consumer on one stream. */
 interface StreamLoop {
   readonly stop: () => Promise<void>;
+  /**
+   * The messages of the stream not yet done by the group: `num_pending` and `num_ack_pending` of
+   * the consumer's info.
+   */
+  readonly lag: () => Promise<number>;
 }
 
 /** A partial stream config with its name. */
@@ -540,6 +545,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       throw failed.reason;
     }
     return {
+      // One question per topic: the info of the group's consumer on its stream.
+      lag: async () => (await Promise.all(loops.map((l) => l.lag()))).reduce((a, b) => a + b, 0),
       stop: async () => {
         await Promise.all(loops.map((l) => l.stop()));
       },
@@ -578,6 +585,11 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     };
     watch(run);
     return {
+      lag: async () => {
+        const info = await this._ready().jsm.consumers.info(run.stream, run.name);
+        // The ones pulled but not yet acknowledged wait too, as the uncommitted offsets of Kafka.
+        return info.num_pending + info.num_ack_pending;
+      },
       stop: async () => {
         stopping.abort();
         await restarting;

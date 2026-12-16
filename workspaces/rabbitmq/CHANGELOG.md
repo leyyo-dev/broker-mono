@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.39 (2026-12-16)
+
+Consumer lag on RabbitMQ, NATS, SQS and Service Bus (broker-298)
+
 ## 2.0.38 (2026-12-14)
 
 Name the external standards the code follows with @see tags (common-155)

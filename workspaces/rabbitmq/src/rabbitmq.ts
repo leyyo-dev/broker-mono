@@ -434,6 +434,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         });
       return Promise.resolve({
         isRunning: () => ready && !stopping.signal.aborted,
+        lag: () => this._lagOf(client, queue),
         stop: async () => {
           stopping.abort();
           await starting;
@@ -477,6 +478,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       const onReady = (): void => {
         settle();
         resolve({
+          lag: () => this._lagOf(client, queue),
           stop: async () => {
             await consumer.close();
           },
@@ -490,6 +492,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       consumer.once('error', onError);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
+  }
+
+  /**
+   * The messages waiting in the group's queue: the `messageCount` of a passive declare, one
+   * question of the server. The ones in hand (delivered, not yet acknowledged) are not counted.
+   */
+  private async _lagOf(client: Connection, queue: string): Promise<number> {
+    const { messageCount } = await client.queueDeclare({ queue, passive: true });
+    return messageCount;
   }
 
   /**

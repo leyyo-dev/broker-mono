@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.78 (2026-12-16)
+
+Consumer lag on RabbitMQ, NATS, SQS and Service Bus (broker-298)
+
 ## 2.0.77 (2026-12-16)
 
 Test the relay's order, trace and refused calls in a worker (broker-356)

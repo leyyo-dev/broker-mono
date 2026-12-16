@@ -447,6 +447,24 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
     return {
       // The loop ends only on a stop or a failure: ended without a stop, it takes nothing.
       isRunning: () => !hasEnded || abort.signal.aborted,
+      // The approximate counts of the queue: waiting, and taken but not yet deleted.
+      lag: async (signal) => {
+        const { GetQueueAttributesCommand } = await awsSdk.sqs();
+        const out = await sqs.send(
+          new GetQueueAttributesCommand({
+            QueueUrl: bound.url,
+            AttributeNames: [
+              'ApproximateNumberOfMessages',
+              'ApproximateNumberOfMessagesNotVisible',
+            ],
+          }),
+          { abortSignal: signal },
+        );
+        return (
+          Number(out.Attributes?.ApproximateNumberOfMessages ?? 0) +
+          Number(out.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0)
+        );
+      },
       stop: async () => {
         abort.abort();
         await done;

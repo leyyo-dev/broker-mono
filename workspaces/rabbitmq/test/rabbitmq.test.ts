@@ -24,6 +24,7 @@ describe.skipIf(url === undefined)(
         await broker.connect();
         return {
           broker,
+          readsLag: true,
           // The suite closes the broker first, so the cleanup opens a connection of its own.
           dispose: async (topics, groups) => {
             const client = new Connection(url ?? '');

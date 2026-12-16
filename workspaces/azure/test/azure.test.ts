@@ -23,6 +23,7 @@ describe.skipIf(connectionString === undefined)(
         await broker.connect();
         return {
           broker,
+          readsLag: true,
           // The suite closes the broker first, so the cleanup opens a client of its own.
           dispose: async (topics) => {
             const admin = new serviceBus.ServiceBusAdministrationClient(adminConnectionString);

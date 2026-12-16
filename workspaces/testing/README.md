@@ -58,7 +58,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/broker/testing`.
 
 ## Exports
 
-- `brokerSuite`: the behaviour every broker driver must have; it closes the broker at the end, after `dispose`.
+- `brokerSuite`: the behaviour every broker driver must have; it closes the broker at the end, after `dispose`. A target with `readsLag: true` must report the lag of its consumers (broker-t300).
 
 Types:
 

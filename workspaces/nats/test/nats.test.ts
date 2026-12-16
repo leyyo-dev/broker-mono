@@ -32,7 +32,7 @@ describe.skipIf(servers === undefined)(
           .attach();
         await broker.connect();
         // The suite closes the broker first, so the cleanup connects on its own.
-        return { broker, dispose: (topics) => dropStreams(topics) };
+        return { broker, readsLag: true, dispose: (topics) => dropStreams(topics) };
       },
       15_000,
     );

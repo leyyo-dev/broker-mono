@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.38 (2026-12-16)
+
+Consumer lag on RabbitMQ, NATS, SQS and Service Bus (broker-298)
+
 ## 2.0.37 (2026-12-11)
 
 broker: unique suite prefixes, abort of a shared first open

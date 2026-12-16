@@ -823,11 +823,15 @@ critical, so the service turns `DEGRADED` and keeps its traffic (with `INFRA_CRI
 required broker is critical). Listeners held back (`listeners: false`) are listed as `held` and are
 never down (broker-t323). A pod without consumers and held listeners reports the ping alone.
 
-| Driver | Lag                                                                         |
-| ------ | --------------------------------------------------------------------------- |
-| Kafka  | the end offsets less the group's committed ones (the admin client, 2 calls) |
-| memory | the messages after the group's offset                                       |
-| others | not read yet                                                                |
+| Driver      | Lag                                                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------- |
+| Kafka       | the end offsets less the group's committed ones (the admin client, 2 calls)                    |
+| memory      | the messages after the group's offset                                                          |
+| RabbitMQ    | `messageCount` of a passive declare of the group's queue (the ones in hand are not counted)    |
+| NATS        | `num_pending` and `num_ack_pending` of the group's consumer, one call per topic                |
+| AWS         | `ApproximateNumberOfMessages` and `ApproximateNumberOfMessagesNotVisible` of the group's queue |
+| Azure       | `activeMessageCount` of the group's subscription, one call per topic                           |
+| GCP Pub/Sub | not read: Pub/Sub tells it only through Cloud Monitoring                                       |
 
 A lag that could not be read is left out, never a failure (broker-t407). The lag read at a check is also the
 gauge `broker_consumer_lag_messages`; Kafka commits the offset of a message once it is handled,

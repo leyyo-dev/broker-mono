@@ -472,6 +472,20 @@ export class BrokerAzure extends BrokerBase<
     return {
       // A worker ends only on a stop or a failure: one ended without a stop takes nothing.
       isRunning: () => ended === 0 || abort.signal.aborted,
+      // One question per topic: the active messages of the group's subscription.
+      lag: async (signal) => {
+        const counts = await Promise.all(
+          options.topics.map(
+            async (t) =>
+              (
+                await admin.getSubscriptionRuntimeProperties(t, subscription, {
+                  abortSignal: signal,
+                })
+              ).activeMessageCount,
+          ),
+        );
+        return counts.reduce((a, b) => a + b, 0);
+      },
       stop: async () => {
         abort.abort();
         await done;
