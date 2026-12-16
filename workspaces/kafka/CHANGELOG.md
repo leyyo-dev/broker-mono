@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.40 (2026-12-16)
+
+kafka: the poll-interval limit speaks of the revoke that waits, not of polling (broker-352)
+
 ## 2.0.39 (2026-12-14)
 
 Mark the Node.js-only packages: the node-only keyword and the runtime line of the README (key.1.8)

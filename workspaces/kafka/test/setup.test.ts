@@ -157,7 +157,7 @@ describe('tries that outlast the poll interval', () => {
     return settings;
   };
 
-  test('[broker-t214] tries that may take longer than Kafka lets a member go without polling are refused', async () => {
+  test('[broker-t214] tries that may take longer than a rebalance may wait for a member are refused', async () => {
     const broker = BrokerKafka.create('evicted')
       .configure({ brokers: ['localhost:1'], retries: 100, handlerTimeoutMs: 3_600_000 })
       .attach();

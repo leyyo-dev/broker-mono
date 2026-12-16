@@ -68,9 +68,11 @@ BrokerKafka.create('events')
   `BROKER_LISTENERS=off`) holds its listeners back until `listeners.start(...)` of `@leyyo/broker`.
 - Missing topics are created with `partitions` partitions (3 by default), so the cluster's automatic
   topic creation can stay off.
-- The retries run in the process and hold the partition, so a consumer's poll interval (the
-  library's `rebalanceTimeout`, 300 s by default; librdkafka gets twice it as
-  `max.poll.interval.ms`) must outlast all the tries of a message: `(retries + 1) x
+- Polling never waits for a handler: the partition reader queues each message and the library goes
+  on fetching. A rebalance that revokes a partition does wait: the messages in hand finish with
+  all their tries and are committed before the partition goes, and the consumer does not poll
+  meanwhile. So a consumer's poll interval (the library's `rebalanceTimeout`, 300 s by default;
+  librdkafka gets twice it as `max.poll.interval.ms`) must outlast all the tries of a message: `(retries + 1) x
 (handlerTimeoutMs + handlerGraceMs)` plus the waits between them and 30 s. When they may take longer, the driver
   raises it for that consumer (and warns: a rebalance then waits as long for a busy member); beyond
   12 h, what librdkafka allows, `subscribe` fails with `leyyo.broker.kafka.handling-too-long`.

@@ -52,10 +52,12 @@ interface Connected {
 }
 
 /**
- * The time the library gives one message between two polls: its `rebalanceTimeout`, 300 s by
- * default. It hands librdkafka twice the value as `max.poll.interval.ms`, so a last message in
- * hand may still finish; past that the group drops the member and hands the message to another.
- * Retries run in the process, so one message may hold its partition for all its tries.
+ * The library's `rebalanceTimeout`, 300 s by default; it hands librdkafka twice the value as
+ * `max.poll.interval.ms`. Polling no longer waits for a message (the partition reader queues it
+ * and `eachMessage` returns at once, broker-326), but a revoke does: it waits for the messages in
+ * hand of the revoked partitions, with all their tries, before the partitions go, and the
+ * consumer does not poll meanwhile. Past the interval the group drops the member and hands the
+ * message to another (broker-352).
  */
 const POLL_INTERVAL_MS = 300_000;
 /**
@@ -334,21 +336,22 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   protected override readonly canAssignPartitions: boolean = true;
 
   /**
-   * A message is handled in the process with all its tries, so the poll interval must outlast
-   * them; beyond what librdkafka allows the consumer would be dropped from its group every time.
+   * A message is handled in the process with all its tries, and a revoke waits for it, so the
+   * poll interval must outlast them (broker-352); beyond what librdkafka allows the consumer
+   * would be dropped from its group at every rebalance that finds a message in hand.
    * @throws {DeveloperError} `leyyo.broker.kafka.handling-too-long`.
    */
   protected override checkHandling(maxHandlingMs: number, group: string): void {
     if (maxHandlingMs + POLL_MARGIN_MS > MAX_POLL_INTERVAL_MS) {
       throw new DeveloperError(
         'leyyo.broker.kafka.handling-too-long',
-        `The tries of one message of ${group} may take ${String(maxHandlingMs)} ms, longer than Kafka lets a consumer go without polling`,
+        `The tries of one message of ${group} may take ${String(maxHandlingMs)} ms, longer than Kafka lets a rebalance wait for a consumer`,
         {
           broker: this.name,
           group,
           maxHandlingMs,
           limitMs: MAX_POLL_INTERVAL_MS - POLL_MARGIN_MS,
-          hint: 'Retries run in the process and hold the partition; a member that does not poll within max.poll.interval.ms (at most 24 h in librdkafka, half of it as the consumer setting) is dropped from its group and the message is handled again by another.',
+          hint: 'Retries run in the process, and a rebalance that revokes the partition waits for the message in hand with all its tries; a member that does not poll within max.poll.interval.ms meanwhile (at most 24 h in librdkafka, half of it as the consumer setting) is dropped from its group and the message is handled again by another.',
           fix: 'Lower retries or handlerTimeoutMs so that (retries + 1) x (handlerTimeoutMs + handlerGraceMs) plus the waits stays under 12 h, e.g. .configure({ retries: 3, handlerTimeoutMs: 60000 }) or subscribe({ ..., retries: 5, handlerTimeoutMs: 600000 }).',
         },
       );
