@@ -1,0 +1,12 @@
+{
+  "runs": [
+    {
+      "package": "@leyyo/broker-gcp",
+      "target": "Pub/Sub emulator (gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators)",
+      "kind": "emulator",
+      "date": "2026-12-16",
+      "result": "pass",
+      "tests": 14
+    }
+  ]
+}
