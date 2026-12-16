@@ -123,6 +123,9 @@ const TIMEOUT_NAMES = new Set(['KafkaJSTimeout', 'KafkaJSRequestTimeoutError']);
  * idempotent; a consumer handles up to `concurrency` partitions at once, each in its order.
  */
 export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
+  /** The prefix of the CloudEvents binding of this protocol. */
+  protected override readonly cloudEventsPrefix = 'ce_';
+
   private readonly _library: BrokerKafkaNative;
   private _connected: Connected | undefined;
 

@@ -92,6 +92,9 @@ interface Connected {
  * @see AMQP 0-9-1
  */
 export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOptions> {
+  /** The prefix of the CloudEvents binding of this protocol. */
+  protected override readonly cloudEventsPrefix = 'cloudEvents:';
+
   private readonly _library: BrokerRabbitmqNative;
   private _connected: Connected | undefined;
 

@@ -33,7 +33,7 @@ import {
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
@@ -48,6 +48,7 @@ import { brokerHooks, type BrokerHook } from './hooks.ts';
 import type { ConsumeResult } from './consume-result.ts';
 import type { ConsumerStatus } from './consumer-status.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
+import type { CloudEventsMode } from './cloud-events-mode.ts';
 import { brokerMetrics } from './metrics.ts';
 import {
   createCacheEventLedger,
@@ -128,6 +129,14 @@ export interface BrokerOptions {
    * its handler. A message without the header is never dropped.
    */
   readonly eventWindowMs?: number | undefined;
+  /**
+   * How the broker writes its messages as CloudEvents 1.0: `off` (the default), `binary` (the
+   * attributes as headers of the driver's binding: `ce_` on Kafka, `cloudEvents:` on AMQP,
+   * `ce-` elsewhere) or `structured` (one JSON body, `application/cloudevents+json`).
+   * `BROKER_CLOUD_EVENTS` wins over it. A listener reads all of them, and messages of other
+   * producers that follow the bindings.
+   */
+  readonly cloudEvents?: CloudEventsMode | undefined;
   /**
    * Whether a listener takes the context fields of a message's W3C `baggage` header (the fields
    * marked `propagate`, `propagation` of `@leyyo/core`). The broker's own setting wins; without one
@@ -284,6 +293,8 @@ const LIMITED_OPTIONS = {
 
 /** The header the outbox's relay writes its id into (`OUTBOX_EVENT_ID_HEADER` of `@leyyo/outbox`). */
 const EVENT_ID_HEADER = 'event-id';
+/** The content type of a CloudEvent in structured mode. */
+const STRUCTURED_TYPE = 'application/cloudevents+json';
 /** How long a settled event is remembered without `eventWindowMs`: 24 hours. */
 const DEFAULT_EVENT_WINDOW_MS = 86_400_000;
 
@@ -297,6 +308,11 @@ export interface PublishInput<D = unknown> {
   readonly dataVersion?: number;
   /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The `type` of the message as a CloudEvent, when the broker writes CloudEvents (`cloudEvents`):
+   * the FQN of the event (`company.orders.OrderCreated`); the topic when missing.
+   */
+  readonly type?: string;
 }
 
 /** A received message. */
@@ -1542,6 +1558,12 @@ export abstract class BrokerBase<
    * Whether a consumer reads only after the driver assigned it its share (Kafka's partitions,
    * told by `onAssigned`); a replay then waits for that before it counts the idle time.
    */
+  /**
+   * The prefix of the CloudEvents attributes as headers, by the protocol binding of the driver:
+   * `ce-` (HTTP, NATS, Pub/Sub, and the drivers without a binding of their own), `ce_` on Kafka,
+   * `cloudEvents:` on AMQP (RabbitMQ, Service Bus).
+   */
+  protected readonly cloudEventsPrefix: string = 'ce-';
   protected readonly canAssignPartitions: boolean = false;
 
   /**
@@ -1755,7 +1777,7 @@ export abstract class BrokerBase<
     if (inputs.length === 0) {
       return;
     }
-    const messages = inputs.map((i) => this._wire(i));
+    const messages = inputs.map((i) => this._wire(i, topic));
     await this._run('publish', async () => {
       await this._ensure([topic]);
       await this.send(topic, messages);
@@ -2513,10 +2535,13 @@ export abstract class BrokerBase<
     }
   }
 
-  private _wire<D>(input: PublishInput<D>): WireMessage {
+  private _wire<D>(input: PublishInput<D>, topic: string): WireMessage {
     const own = input.headers ?? {};
+    const mode = this._cloudEventsMode();
+    const prefix = this.cloudEventsPrefix.toLowerCase();
     for (const name of Object.keys(own)) {
-      if (RESERVED_HEADERS.includes(name.toLowerCase())) {
+      const lower = name.toLowerCase();
+      if (RESERVED_HEADERS.includes(lower) || (mode !== 'off' && lower.startsWith(prefix))) {
         throw new DeveloperError('leyyo.broker.reserved-header', 'The broker writes this header', {
           broker: this.name,
           header: name,
@@ -2545,10 +2570,72 @@ export abstract class BrokerBase<
     };
     correlation.toEvent(headers);
     propagation.toHeaders(headers);
+    const key = input.key === undefined ? {} : { key: input.key };
+    if (mode === 'off') {
+      return { ...key, value: JSON.stringify(input.data), headers };
+    }
+    const attributes: Record<string, string> = {
+      specversion: '1.0',
+      id: headers[EVENT_ID_HEADER] ?? randomUUID(),
+      source: `/${systemInfo.serviceName ?? 'service'}`,
+      type: input.type ?? topic,
+      time: new Date().toISOString(),
+      datacontenttype: 'application/json',
+      dataversion: String(dataVersion),
+    };
+    if (mode === 'binary') {
+      // The content type of the data is the `content-type` header in binary mode.
+      for (const [name, value] of Object.entries(attributes)) {
+        if (name !== 'datacontenttype') {
+          headers[`${this.cloudEventsPrefix}${name}`] = value;
+        }
+      }
+      return { ...key, value: JSON.stringify(input.data), headers };
+    }
+    headers['content-type'] = STRUCTURED_TYPE;
+    return { ...key, value: JSON.stringify({ ...attributes, data: input.data }), headers };
+  }
+
+  /** The CloudEvents mode: `BROKER_CLOUD_EVENTS`, the broker's own, else `off`. */
+  private _cloudEventsMode(): CloudEventsMode {
+    return this._areaSettings()?.cloudEvents ?? this.resolved().cloudEvents ?? 'off';
+  }
+
+  /**
+   * The data and the version of a message: Leyyo's own (`data-version`), a CloudEvent in binary
+   * mode (the version of the `dataversion` attribute when `data-version` is missing), or one in
+   * structured mode, whose attributes are added to the headers with the driver's prefix.
+   * @throws {SyntaxError} when the body is no JSON (the caller sends it to the dead letters).
+   */
+  private _decode(wire: WireMessage): {
+    data: unknown;
+    version: string | undefined;
+    headers: Readonly<Record<string, string>>;
+  } {
+    const prefix = this.cloudEventsPrefix;
+    const type = wire.headers['content-type'] ?? '';
+    if (type.toLowerCase().startsWith(STRUCTURED_TYPE)) {
+      const event: unknown = JSON.parse(wire.value);
+      const fields =
+        typeof event === 'object' && event !== null ? (event as Record<string, unknown>) : {};
+      const headers: Record<string, string> = { ...wire.headers };
+      for (const [name, value] of Object.entries(fields)) {
+        if (name !== 'data' && name !== 'data_base64' && typeof value === 'string') {
+          headers[`${prefix}${name}`] = value;
+        }
+      }
+      const version = fields['dataversion'];
+      return {
+        data: fields['data'],
+        version:
+          wire.headers['data-version'] ?? (typeof version === 'string' ? version : undefined),
+        headers,
+      };
+    }
     return {
-      ...(input.key === undefined ? {} : { key: input.key }),
-      value: JSON.stringify(input.data),
-      headers,
+      data: JSON.parse(wire.value),
+      version: wire.headers['data-version'] ?? wire.headers[`${prefix}dataversion`],
+      headers: wire.headers,
     };
   }
 
@@ -2757,24 +2844,28 @@ export abstract class BrokerBase<
       isDeadLetter || deliveries === undefined || !Number.isSafeInteger(deliveries)
         ? 0
         : Math.max(0, deliveries - 1);
-    const version = wire.headers['data-version'];
+    let lastError: unknown;
+    let decoded: ReturnType<BrokerBase['_decode']> | undefined;
+    try {
+      decoded = this._decode(wire);
+    } catch (e) {
+      lastError = e;
+    }
+    const version = decoded?.version;
     const dataVersion = version === undefined ? 1 : Number(version);
     const isVersionValid =
       version === undefined || (/^[1-9][0-9]*$/.test(version) && Number.isSafeInteger(dataVersion));
-    let lastError: unknown;
     let attempts = Math.min(spent, retries + 1);
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
     if (isVersionValid) {
-      try {
+      if (decoded !== undefined) {
         message = {
           topic,
           key: wire.key,
-          data: JSON.parse(wire.value) as D,
+          data: decoded.data as D,
           dataVersion,
-          headers: wire.headers,
+          headers: decoded.headers,
         };
-      } catch (e) {
-        lastError = e;
       }
       if (message !== undefined && attempts > retries) {
         // The broker gave it back as often as it may be tried: no further try runs next to a

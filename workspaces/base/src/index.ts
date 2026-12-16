@@ -58,6 +58,7 @@ export { brokerMetrics, type BrokerMetrics } from './metrics.ts';
 export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
 export { ConsumerStatusItems, type ConsumerStatus } from './consumer-status.ts';
 export { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
+export { CloudEventsModeItems, type CloudEventsMode } from './cloud-events-mode.ts';
 export { RetryModeItems, type RetryMode } from './retry-mode.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';

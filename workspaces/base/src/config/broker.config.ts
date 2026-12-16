@@ -1,4 +1,5 @@
 import { Config, Field } from '@leyyo/core';
+import type { CloudEventsMode } from '../cloud-events-mode.ts';
 
 /** The FQN of `BrokerConfig`. */
 export const BROKER_CONFIG = 'leyyo.broker.BrokerConfig';
@@ -31,4 +32,10 @@ export class BrokerConfig {
    */
   @Field('leyyo.core.PlainText | undefined')
   eventLedger: string | undefined;
+  /**
+   * `BROKER_CLOUD_EVENTS`: how every broker writes its messages as CloudEvents (`off`, `binary`,
+   * `structured`); wins over a broker's own `cloudEvents`. A listener reads every mode.
+   */
+  @Field('leyyo.broker.CloudEventsMode | undefined')
+  cloudEvents: CloudEventsMode | undefined;
 }

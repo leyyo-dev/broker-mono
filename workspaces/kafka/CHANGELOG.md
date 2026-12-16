@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.41 (2026-12-16)
+
+CloudEvents 1.0: binary and structured mode, read in both (broker-10)
+
 ## 2.0.40 (2026-12-16)
 
 kafka: the poll-interval limit speaks of the revoke that waits, not of polling (broker-352)

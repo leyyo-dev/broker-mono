@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.80 (2026-12-16)
+
+CloudEvents 1.0: binary and structured mode, read in both (broker-10)
+
 ## 2.0.79 (2026-12-16)
 
 Host starts its connections with connections.startAll (llm-12)

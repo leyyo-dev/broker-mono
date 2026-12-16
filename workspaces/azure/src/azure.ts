@@ -120,6 +120,9 @@ export class BrokerAzure extends BrokerBase<
   BrokerAzureOptions,
   BrokerAzureConf
 > {
+  /** The prefix of the CloudEvents binding of this protocol. */
+  protected override readonly cloudEventsPrefix = 'cloudEvents:';
+
   private readonly _library: BrokerAzureNative;
   private _client: AzureServiceBusClient | undefined;
   /** The senders of the topics (`maxTopics` of them, one AMQP link each); an evicted one is closed. */

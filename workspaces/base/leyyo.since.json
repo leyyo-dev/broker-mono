@@ -1,6 +1,7 @@
 {
   "leyyo.broker.BrokerAuthenticationError": "2.0.0",
   "leyyo.broker.BrokerConfig": "2.0.0",
+  "leyyo.broker.BrokerConfig.cloudEvents": "2.0.0",
   "leyyo.broker.BrokerConfig.eager": "2.0.0",
   "leyyo.broker.BrokerConfig.eventLedger": "2.0.0",
   "leyyo.broker.BrokerConfig.listeners": "2.0.0",
@@ -14,6 +15,10 @@
   "leyyo.broker.BrokerReplayEndedError": "2.0.0",
   "leyyo.broker.BrokerTimeoutError": "2.0.0",
   "leyyo.broker.BrokerUnavailableError": "2.0.0",
+  "leyyo.broker.CloudEventsMode": "2.0.0",
+  "leyyo.broker.CloudEventsMode#binary": "2.0.0",
+  "leyyo.broker.CloudEventsMode#off": "2.0.0",
+  "leyyo.broker.CloudEventsMode#structured": "2.0.0",
   "leyyo.broker.ConsumeResult": "2.0.0",
   "leyyo.broker.ConsumeResult#dead-letter": "2.0.0",
   "leyyo.broker.ConsumeResult#kept": "2.0.0",

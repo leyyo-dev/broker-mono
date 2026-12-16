@@ -854,6 +854,26 @@ deliveries as `BrokerDeliveryLimitError`), or `kept` (a dead letter that failed 
 The duration covers the retries. Without a metrics package plugged into the core (the application
 imports no `@leyyo/app-infra`) nothing is measured.
 
+## CloudEvents
+
+A broker writes its messages as CloudEvents 1.0 (CNCF) with `cloudEvents` in `.configure(...)` or
+`BROKER_CLOUD_EVENTS` for every broker (it wins): `off` (the default, Leyyo's own headers),
+`binary` or `structured`.
+
+- `binary`: the data stays the JSON body; the attributes are headers with the prefix of the
+  protocol binding: `ce_` on Kafka, `cloudEvents:` on AMQP (RabbitMQ, Service Bus), `ce-` on NATS,
+  Pub/Sub and SQS/SNS. Leyyo's own headers (`data-version`, `correlation-id`, `traceparent`) stay.
+- `structured`: the body is the whole event, `application/cloudevents+json`, the data in `data`.
+- The attributes: `specversion` `1.0`; `id` the `event-id` of the outbox's relay, else a UUID;
+  `source` `/{service}`; `type` the `type` of the publish (`publish(topic, { data, type:
+'company.orders.OrderPlaced' })`), else the topic; `time`; `datacontenttype`
+  `application/json`; and the extension `dataversion`, the `dataVersion` of the publish.
+- A listener reads every mode, also events of other producers: the data of a structured event is
+  its `data`, its attributes come as headers with the driver's prefix, and its version is
+  `data-version`, else `dataversion`, else 1. Own headers with the prefix are refused while the
+  broker writes CloudEvents (`leyyo.broker.reserved-header`).
+- The AsyncAPI document of `@leyyo/doc-asyncapi` writes the same with its `cloudEvents` option.
+
 ## Tracing
 
 With a tracer plugged into the core (`@leyyo/app-otel`), every try of a received message runs in a
@@ -1040,11 +1060,12 @@ The hub subscribes again with the whole list of a mode when its needs change.
 
 ## Environment variables
 
-| Key                   | Type                 | Default    | Secret | Aliases |
-| --------------------- | -------------------- | ---------- | ------ | ------- |
-| `BROKER_EAGER`        | boolean \| undefined | (optional) |        |         |
-| `BROKER_LISTENERS`    | boolean \| undefined | (optional) |        |         |
-| `BROKER_EVENT_LEDGER` | string \| undefined  | (optional) |        |         |
+| Key                   | Type                                           | Default    | Secret | Aliases |
+| --------------------- | ---------------------------------------------- | ---------- | ------ | ------- |
+| `BROKER_EAGER`        | boolean \| undefined                           | (optional) |        |         |
+| `BROKER_LISTENERS`    | boolean \| undefined                           | (optional) |        |         |
+| `BROKER_EVENT_LEDGER` | string \| undefined                            | (optional) |        |         |
+| `BROKER_CLOUD_EVENTS` | `off` \| `binary` \| `structured` \| undefined | (optional) |        |         |
 
 `BrokerConfig` (`BROKER_CONFIG`), for every broker of the process; each wins over the same key of
 a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and over `.configure(...)`.
