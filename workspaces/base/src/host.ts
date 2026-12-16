@@ -83,7 +83,7 @@ export class BrokerHost {
     if (!tasks.isTask) {
       listeners.prepare({ container });
     }
-    await Promise.all(specs.map((s) => connections.start(s)));
+    await connections.startAll(specs);
     this._registerChecks();
     producers.declare(container);
   }

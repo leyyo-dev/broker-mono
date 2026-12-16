@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.79 (2026-12-16)
+
+Host starts its connections with connections.startAll (llm-12)
+
 ## 2.0.78 (2026-12-16)
 
 Consumer lag on RabbitMQ, NATS, SQS and Service Bus (broker-298)
