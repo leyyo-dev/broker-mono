@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.81 (2026-12-16)
+
+CloudEvents HTTP binding for event triggers: cloudEventsHttp.deliver to the pushed listeners (server-36)
+
 ## 2.0.80 (2026-12-16)
 
 CloudEvents 1.0: binary and structured mode, read in both (broker-10)

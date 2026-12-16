@@ -83,3 +83,11 @@ export {
   type ProducerPool,
   type PublishSpec,
 } from './producer.ts';
+export {
+  cloudEventsHttp,
+  type CloudEventsHttp,
+  type CloudEventsHttpEvent,
+  type CloudEventsHttpOptions,
+  type CloudEventsHttpRequest,
+  type CloudEventsHttpResult,
+} from './cloud-events-http.ts';

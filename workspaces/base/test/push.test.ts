@@ -21,6 +21,7 @@ import {
   BrokerHost,
   brokers,
   BrokerUnavailableError,
+  cloudEventsHttp,
   Listener,
   listeners,
   OnEvent,
@@ -448,5 +449,71 @@ describe('push delivery', () => {
     } finally {
       await host.close();
     }
+  });
+
+  test('[broker-t470] HTTP CloudEvents in binary, structured and batch mode go to the pushed listener of their type', async () => {
+    config.load({ sources: [testTool.source()] });
+    listeners.useMode('push');
+    BrokerMemory.create().configure({ eager: false }).attach();
+    const host = new BrokerHost();
+    await host.connect();
+    try {
+      const before = got.length;
+      const binary = await cloudEventsHttp.deliver({
+        headers: {
+          'Ce-Id': 'e-1',
+          'ce-source': '//eventarc/orders',
+          'ce-type': 'orders.push-created',
+          'ce-specversion': '1.0',
+          'content-type': 'application/json',
+        },
+        body: '"bin"',
+      });
+      testMatch.same([binary.status, binary.events[0]?.id], [200, 'e-1']);
+      const structured = await cloudEventsHttp.deliver({
+        headers: { 'content-type': 'application/cloudevents+json; charset=utf-8' },
+        body: JSON.stringify({
+          id: 'e-2',
+          source: '/grid',
+          type: 'orders.push-created',
+          specversion: '1.0',
+          dataschema: 'https://schemas.example/orders/v2',
+          data: 'str',
+        }),
+      });
+      testMatch.same(structured.status, 200);
+      const batch = await cloudEventsHttp.deliver(
+        {
+          headers: { 'content-type': 'application/cloudevents-batch+json' },
+          body: [
+            { id: 'e-3', source: '/k', type: 'x.y', specversion: '1.0', data: 'b1' },
+            { id: 'e-4', source: '/k', type: 'x.z', specversion: '1.0', data: 'b2' },
+          ],
+        },
+        { topic: 'orders.push-created' },
+      );
+      testMatch.same(
+        batch.outcomes.map((o) => o.isAcked),
+        [true, true],
+      );
+      // The event id is the correlation id when the request carries none.
+      testMatch.same(got.slice(before), ['bin:e-1', 'str:e-2', 'b1:e-3', 'b2:e-4']);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('[broker-t471] a request without a CloudEvent is refused', async () => {
+    await assert.rejects(
+      cloudEventsHttp.deliver({ headers: { 'ce-id': 'x' }, body: '1' }),
+      testMatch.error({ code: 'leyyo.broker.not-cloud-event' }),
+    );
+    await assert.rejects(
+      cloudEventsHttp.deliver({
+        headers: { 'content-type': 'application/cloudevents+json' },
+        body: '{not',
+      }),
+      testMatch.error({ code: 'leyyo.broker.not-cloud-event' }),
+    );
   });
 });

@@ -700,6 +700,31 @@ export default {
   pushed consumer, since the platform holds its messages. `deliver` never rejects for a message:
   an error is in its outcome (broker-t357, broker-t358).
 
+#### CloudEvents over HTTP
+
+Event triggers that post CloudEvents 1.0 over HTTP (Eventarc, Event Grid with the CloudEvents
+schema, Knative, any sender of the HTTP binding) reach the pushed listeners through
+`cloudEventsHttp.deliver(request, options?)`, on a route of the application's own:
+
+```ts
+import { cloudEventsHttp } from '@leyyo/broker';
+
+app.post('/events', async (req, res) => {
+  const { status } = await cloudEventsHttp.deliver({ headers: req.headers, body: req.body });
+  res.status(status).end();
+});
+```
+
+- It reads binary mode (`ce-*` headers, the body the data), structured mode
+  (`application/cloudevents+json`) and batches (`application/cloudevents-batch+json`).
+- Each event is a broker message of the topic `options.topic` (a name, a policy, or a function of
+  the event), else of its `type`: the data as the JSON body (`data_base64` is refused), the
+  `event-id` and, when the request carries none, the correlation id from `id`, the data version
+  from `dataversion` or a `dataschema` ending in `v<n>`, every attribute as a `ce-*` header.
+- `status` is 200 when every event was acknowledged, else 503, so the sender delivers again;
+  `outcomes` holds the `DeliveryOutcome` of each. A request with no CloudEvent (or one without
+  `id`, `source`, `type`, `specversion`) is `leyyo.broker.not-cloud-event`.
+
 #### `DeliveryOutcome`
 
 How a pushed message ended. A stable public contract: a host maps it to the platform's own answer
