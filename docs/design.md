@@ -102,9 +102,11 @@ this file gathers the reasons.
 
 ## 4. Topics and groups
 
-- A topic is `<domain>.<event-name>` in kebab-case (`nam.9.1`), never with a version: the version
-  of the payload travels in the `data-version` header (`nam.9.2`). A topic with a version segment
-  (`v2`) is warned about once, not refused.
+- A topic is `<domain>.<event-name>` in kebab-case (`nam.9.1`); the version of the payload
+  travels in the `data-version` header (`nam.9.2`). A breaking change that consumers cannot read
+  side by side on the old topic may move to a topic ending in one version segment, `v2`, `v3`,
+  ...; the first version has none. A `v0` or `v1`, or a version anywhere but at the end, is warned
+  about once, not refused.
 - A consumer group is `<service>.<purpose>` (`nam.9.6`): the developer gives only the purpose
   (`purpose`, `@Listener({ purpose })`), the service is the service's own name. Every group gets
   every message; the instances of a group share them. So two purposes of one service (an invoice
@@ -302,9 +304,11 @@ Each driver's README has its options, its mapping and its errors. The choices:
    the developer gives the purpose, the library adds the service and, for a broadcast, the pod's
    `HOSTNAME`, so shared and broadcast consumers are one flag apart and no one builds group names
    by hand or forgets the instance.
-4. **No version in a topic** (`nam.9.2`): `dataVersion` travels in a header, so a breaking change
-   of the payload keeps its topic; a `v2` segment is warned about, not refused, so topics in use
-   keep working.
+4. **A version in a topic only at its end, from `v2`** (`nam.9.2`, 2026-12-16): `dataVersion`
+   travels in a header, so a breaking change of the payload usually keeps its topic. One that
+   consumers cannot read side by side moves to `<topic>.v2`, `.v3`, ..., as the developer culture
+   does (the user's decision); refusing it would push such a change into a new event name. `v0`, `v1` or a version elsewhere is warned about, not refused,
+   so topics in use keep working.
 5. **Retries in the process, dead letters on a topic**: the broker's own redrive is not used. A
    RabbitMQ group reads several topics, and a dead-letter exchange added later as a queue argument
    would fail every queue declared before it with `PRECONDITION_FAILED`; SQS queues have no
@@ -367,7 +371,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
     `BrokerHost` opens nothing there, so the worker publishes as it would on the main thread. A
     connection of its own in the worker would cost its start on every run, add a client to the
     server per worker alive, and make a second copy of the headers, metrics and policies; the relay
-    costs about 30 µs a publish against the tens of milliseconds a worker costs anyway. The data
+    costs about 30 to 35 µs a publish (`bench/relay.bench.ts` of the base, 2026-12-16) against the tens of milliseconds a worker costs anyway. The data
     crosses as the JSON the connection would send, not as a structured clone, which would drop the
     methods of a class (a `toJSON`). The calls are made on the main thread in the order of the
     worker, in the context of its call. A publish the main thread began is not stopped by an

@@ -304,7 +304,11 @@ export interface PublishInput<D = unknown> {
   readonly key?: string;
   /** The payload; sent as JSON. */
   readonly data: D;
-  /** The version of the payload's shape; 1 by default. Topics never carry a version. */
+  /**
+   * The version of the payload's shape; 1 by default. A breaking change raises it on the same
+   * topic; only one that consumers cannot read side by side moves to a topic ending in `v2`, `v3`,
+   * ... (`nam.9.2`).
+   */
   readonly dataVersion?: number;
   /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
   readonly headers?: Readonly<Record<string, string>>;
@@ -658,8 +662,13 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SEGMENT = '[a-z0-9]+(-[a-z0-9]+)*';
 const TOPIC = new RegExp(`^${SEGMENT}(\\.${SEGMENT})+$`);
 const DLQ = BROKER_DLQ_SUFFIX;
-/** A segment of a topic name that is a version (`v1`, `v2`), which topics never carry (`nam.9.2`). */
+/** A segment of a topic name that is a version (`v1`, `v2`, `v02`). */
 const VERSION_SEGMENT = /^v[0-9]+$/;
+/**
+ * The version a topic may end with (`nam.9.2`): `v2`, `v3`, ... for a breaking change that
+ * consumers cannot read side by side on the old topic; the first version has none.
+ */
+const TOPIC_VERSION = /^v([2-9]|[1-9][0-9]+)$/;
 /** How long a replay waits for the next dead letter before it ends. */
 const REPLAY_IDLE_MS = 5000;
 /** The longest wait of `subscribe` for the assignment (`SubscribeOptions.waitsForAssignment`). */
@@ -747,8 +756,8 @@ export abstract class BrokerBase<
   private readonly _brokerWriters: BrokerTopicCache<() => void>;
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
   /**
-   * The topics with a version segment warned about once (`_checkTopic`); at most `MAX_TOPICS`, the
-   * later ones are not warned about.
+   * The topics with a misplaced version segment warned about once (`_checkTopic`); at most
+   * `MAX_TOPICS`, the later ones are not warned about.
    */
   private readonly _brokerVersioned = new Set<string>();
   /** The open under way, shared by the callers of `connect` meanwhile. */
@@ -3329,7 +3338,13 @@ export abstract class BrokerBase<
     throw error;
   }
 
-  /** Waits for `work` to settle, at most `ms`; answers whether the time ran out first. */
+  /**
+   * Checks a topic name: `<domain>.<event-name>` in kebab-case, `<topic>.dlq` only where allowed,
+   * `leyyo.` topics only for Leyyo. A last segment `v2`, `v3`, ... is a version the topic may carry
+   * (`nam.9.2`); any other version segment (`v0`, `v1`, a version not at the end) is warned about
+   * once, not refused, so the topics in use keep working.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`.
+   */
   private _checkTopic(topic: string, isDlqAllowed: boolean, isLeyyoAllowed: boolean): void {
     const isDlq = topic.endsWith(DLQ);
     const base = isDlq ? topic.slice(0, -DLQ.length) : topic;
@@ -3348,7 +3363,7 @@ export abstract class BrokerBase<
         },
       );
     }
-    const version = base.split('.').find((s) => VERSION_SEGMENT.test(s));
+    const version = this._misplacedVersionOf(base);
     if (
       version !== undefined &&
       !this._brokerVersioned.has(base) &&
@@ -3356,13 +3371,13 @@ export abstract class BrokerBase<
     ) {
       // A warning, not an error: a topic in use today keeps working (`nam.9.2`).
       this._brokerVersioned.add(base);
-      log.warn('a topic name carries a version; the version belongs in dataVersion', {
+      log.warn('a topic name carries a version where none belongs; only a last v2, v3, ... may', {
         broker: this.name,
         driver: this.tech,
         topic: base,
         segment: version,
-        hint: 'Topic names never carry a version (nam.9.2): a breaking change of the payload raises dataVersion on the same topic, and consumers handle each version.',
-        fix: `Publish to the topic without "${version}" and give the version as dataVersion: publish('orders.order-created', { data, dataVersion: 2 }).`,
+        hint: 'A topic may end with one version segment, v2, v3, ..., for a breaking change that consumers cannot read side by side on the old topic; the first version has none, so v0 and v1 are never written (nam.9.2). The usual way is dataVersion in the header, on the same topic.',
+        fix: `Give the version as dataVersion on the same topic: publish('orders.order-created', { data, dataVersion: 2 }). Or, when consumers cannot read both versions side by side, end the topic with it: 'orders.order-created.v2'.`,
       });
     }
     if (!isLeyyoAllowed && topic.startsWith(LEYYO_TOPIC)) {
@@ -3378,6 +3393,20 @@ export abstract class BrokerBase<
         },
       );
     }
+  }
+
+  /**
+   * The version segment of a topic that is out of place: any but a last `v2`, `v3`, ... after
+   * `<domain>.<event-name>`; `undefined` when the topic has none.
+   */
+  private _misplacedVersionOf(topic: string): string | undefined {
+    const segments = topic.split('.');
+    const last = segments.length - 1;
+    return segments.find(
+      (segment, index) =>
+        VERSION_SEGMENT.test(segment) &&
+        !(index === last && index >= 2 && TOPIC_VERSION.test(segment)),
+    );
   }
 
   /** Waits for the assignment of a new consumer (`waitsForAssignment`), at most `ASSIGN_WAIT_MS`. */

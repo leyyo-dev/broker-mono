@@ -46,8 +46,11 @@ await main.subscribe({
 });
 ```
 
-- Topics are `<domain>.<event-name>` in kebab-case, never with a version (one with a version segment, `v2`, still works and is warned about once; broker-t113, broker-t87); `dataVersion` travels in
-  a header. Missing topics are created when first used.
+- Topics are `<domain>.<event-name>` in kebab-case; `dataVersion` travels in a header, so a
+  breaking change of the payload keeps its topic. One that consumers cannot read side by side may
+  move to a topic ending in `v2`, `v3`, ... (`orders.order-created.v2`, broker-t472); the first
+  version has none. A `v0` or `v1`, or a version anywhere else, still works and is warned about
+  once (broker-t113, broker-t87). Missing topics are created when first used.
 - Headers `correlation-id`, `data-version` and `content-type` are written by the broker; a handler
   runs in a context with the message's correlation id.
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the broker
@@ -487,8 +490,9 @@ export class RentalReport {
   thread has not fails there with `leyyo.broker.not-found`. What would open a connection in the
   worker (`connect`, `subscribe`, `native`) is `leyyo.broker.worker-call`: listeners belong to the
   main thread. `brokers.list()` lists only what the worker attached.
-- A relayed publish takes about 30 µs awaited one by one and about 13 µs each when many go at
-  once, against about 4 µs on the main thread (memory broker).
+- A relayed publish takes about 34 µs awaited one by one and about 30 µs each when many go at
+  once, against about 1.6 µs on the main thread (memory broker, 5000 a round; `bench/relay.bench.ts`, `npm run bench`; Apple M3 Max, Node.js 26.12.1, 2026-12-16;
+  the worker's start taken off).
 
 ### Lazy listeners
 

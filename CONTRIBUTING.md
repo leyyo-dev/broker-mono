@@ -61,10 +61,14 @@ standard TC39 decorators, `@leyyo/core` imported first.
   (`propagation`); the broker writes both and sets them again in the listener's context, the
   baggage only when the broker trusts it (`propagation.fromInbound`: the broker's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); `isBaggageTrusted`). Dead letters drop the
   headers the logger masks (`logger.piiKeys()`), so no credential is kept.
-- Topics and groups follow `nam.9`: `<domain>.<event-name>`, no version in the name (`dataVersion`
-  travels in a header), groups `<service>.<purpose>`, one group per instance for a broadcast, and
-  `<topic>.dlq` created and written only by the broker. A topic with a version segment (`v2`) is
-  warned about once, not refused, so the topics in use keep working.
+- Topics and groups follow `nam.9`: `<domain>.<event-name>`, groups `<service>.<purpose>`, one
+  group per instance for a broadcast, and `<topic>.dlq` created and written only by the broker. A
+  breaking change of the payload raises `dataVersion` (a header) on the same topic; only one that
+  consumers cannot read side by side moves to a topic ending in one version segment, `v2`, `v3`,
+  ... (`nam.9.2`, decided 2026-12-16 after the developer culture: a version in the name is
+  allowed, not refused). The first version has none, so `v0` and `v1` are never written; such a
+  segment, or a version anywhere but at the end, is warned about once, not refused, so the topics
+  in use keep working (broker-t113, broker-t472).
 - An error is logged once (`log.5.3`): the base logs why `onMessage` rejects (an overrun, a stop
   between tries or during one, a dead letter that could not be published), so a driver logs the redelivery
   without the error; a driver logs only its own failures (an ack, a delete, a completion).
@@ -133,12 +137,12 @@ to one of them is made in all four:
   that reads and writes no data; a driver whose library has none only checks the connection, and
   its README says so. The host probes a connection known to be down with
   `isConnected ? ping() : connect()`. Past the ping the check looks at the readers of the pod
-  (2026-11-26, broker and queue): a reader that should take messages and does not (its loop
-  ended by itself, a resume failed) makes the check `DOWN` with the readers in its details, so the
-  service turns `DEGRADED`; a paused one is not down. What waits for a reader (the lag) is read
-  only where the driver asks it in one cheap call, at the check, and set on a gauge; never a
-  failure of the check. pubsub and mqtt have no backlog to read; their readers are not checked
-  yet.
+  (2026-11-26, broker and queue; 2026-12-16, pubsub and mqtt): a reader that should take messages
+  and does not (its loop ended by itself, a resume failed, its subscription was lost and not
+  restored) makes the check `DOWN` with the readers in its details, so the service turns
+  `DEGRADED`; a paused one is not down. What waits for a reader (the lag) is read only where the
+  driver asks it in one cheap call, at the check, and set on a gauge; never a failure of the
+  check. pubsub and mqtt check their readers without a lag: they have no backlog to read.
 - Pause and resume of readers: a reader is registered before it starts, so a pause or a close
   that comes while it starts reaches it; a resume that fails is logged, the reader stays paused
   and is tried again in the background with the waits of `retryDelayOf` until it runs, a pause
@@ -178,9 +182,11 @@ to one of them is made in all four:
   main thread publishes on its connection of the same name and answers the result or the error,
   revived by FQN. JSON data crosses as the JSON that would be sent. The host registers the main
   thread's side at bootstrap and removes it at shutdown; in a worker the host does nothing (no
-  connection, no listener, worker, subscriber or embedded broker). Measured 2026-11-28 (memory
-  broker, Node 26, Apple silicon): a relayed publish takes about 30 µs awaited one by one and about
-  13 µs when many go at once, against about 4 µs on the main thread.
+  connection, no listener, worker, subscriber or embedded broker). The cost is measured by
+  `workspaces/base/bench/relay.bench.ts` of each area (`npm run bench`, tst.3; Apple M3 Max, Node.js 26.12.1, 2026-12-16; the
+  worker's start taken off): a relayed call takes about 27 to 43 µs awaited one by one and about
+  22 to 30 µs when many go at once, against about 1.3 to 3.6 µs on the main thread; each base
+  README gives its area's numbers.
 - Connection scope (sql-22, 2026-11-28): `connectionScope` of the options (`{Area}ConnectionScope`,
   `process` or `request`), given in code only; `connectionScopes` of the driver says which it runs,
   and the base refuses another at attach (options in code) or at the config read

@@ -717,15 +717,45 @@ describe('wave 4 leftovers', () => {
     await broker.close();
   });
 
-  test('[broker-t113] a topic with a version segment still works and is warned about once', async () => {
+  test('[broker-t113] a topic with a version segment out of place still works and is warned about once', async () => {
     const lines = logger.$testCapture();
     const broker = BrokerMemory.create('versioned').configure({}).attach();
     await broker.connect();
-    await broker.publish('orders.order-created.v2', { data: 1 });
-    await broker.publish('orders.order-created.v2', { data: 2 });
+    // Not at the end, the first version written out, a version as the event name.
+    const misplaced = ['orders.v2.order-created', 'orders.order-created.v1', 'orders.v3'];
+    for (const topic of misplaced) {
+      await broker.publish(topic, { data: 1 });
+      await broker.publish(topic, { data: 2 });
+    }
     const warned = lines.filter((l) => l.message.startsWith('a topic name carries a version'));
-    assert.equal(warned.length, 1);
-    assert.equal(broker.native.get('orders.order-created.v2')?.length, 2);
+    testMatch.same(
+      warned.map((l) => l.fields?.['topic']),
+      misplaced,
+    );
+    for (const topic of misplaced) {
+      assert.equal(broker.native.get(topic)?.length, 2);
+    }
+    await broker.close();
+  });
+
+  test('[broker-t472] a topic that ends with v2, v3, ... carries its version without a warning, its .dlq too', async () => {
+    const lines = logger.$testCapture();
+    const broker = BrokerMemory.create('next-version').configure({}).attach();
+    await broker.connect();
+    for (const topic of ['orders.order-created.v2', 'payments.refund-requested.v10']) {
+      await broker.publish(topic, { data: 1 });
+      assert.equal(broker.native.get(topic)?.length, 1);
+    }
+    const sub = await broker.subscribe({
+      topics: 'orders.order-created.v2.dlq',
+      purpose: 'dead-orders',
+      handler: () => Promise.resolve(),
+    });
+    await sub.stop();
+    testMatch.same(
+      lines.filter((l) => l.message.startsWith('a topic name carries a version')),
+      [],
+    );
     await broker.close();
   });
 

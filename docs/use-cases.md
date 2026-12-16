@@ -150,8 +150,9 @@ await main.publish('orders.order-created', { key: order.id, data: order, dataVer
 **What it brings.**
 
 - Logs of the publisher and the consumer join on one correlation id with no code in handlers.
-- Topics stay `<domain>.<event-name>` without a version; consumers branch on `dataVersion` and may
-  support two versions at once during a change.
+- Topics stay `<domain>.<event-name>`; consumers branch on `dataVersion` and may support two
+  versions at once during a change. Only a change they cannot read side by side moves to a topic
+  ending in `v2`, `v3`, ...; a misplaced version segment (`v1`, not at the end) is warned about.
 - A message with an invalid `data-version` goes to the dead letters untried
   (`BrokerDataVersionInvalidError`) instead of crashing a handler or being lost.
 - Baggage from an untrusted publisher cannot set fields of the consumer's context.
@@ -161,6 +162,8 @@ await main.publish('orders.order-created', { key: order.id, data: order, dataVer
 **broker-e269** broker-t102, broker-t128, broker-t129, broker-t203, broker-t221
 
 **broker-d270** broker-t113, broker-t210, broker-t230
+
+**broker-e473** broker-t472 — a topic that ends with `v2`, `v3`, ... passes without a warning, its `.dlq` too
 
 ## Broadcast groups, one per pod
 
@@ -710,7 +713,7 @@ subscribes in the worker.
 
 - A class moves into a worker without changing how it publishes.
 - One broker per pod, whatever runs in its workers.
-- About 30 µs a call, against the tens of milliseconds a worker costs anyway.
+- About 30 to 35 µs a call (`bench/relay.bench.ts` of the base), against the tens of milliseconds a worker costs anyway.
 
 **broker-u355** broker-t353
 

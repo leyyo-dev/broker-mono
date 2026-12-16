@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.83 (2026-12-16)
+
+Allow trailing topic versions and add the relay bench
+
 ## 2.0.82 (2026-12-16)
 
 Errors about a connection carry connection, driver and op (dsr.10.4)
