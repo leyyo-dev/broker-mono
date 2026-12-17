@@ -33,6 +33,8 @@ export class FlakyBroker extends BrokerMemory {
   isDropped = false;
   /** The error its consumers fail to start with while set (another than `isDropped`'s). */
   failConsume: Error | undefined;
+  /** Holds the next open until it settles, so first operations surely meet while it opens. */
+  openGate: Promise<void> | undefined;
 
   /** The setup of a flaky broker. */
   static flaky(name?: string): BrokerSetup<FlakyBroker, BrokerMemoryOptions> {
@@ -43,8 +45,14 @@ export class FlakyBroker extends BrokerMemory {
     );
   }
 
-  protected override open(): Promise<void> {
-    return this.failOpen === undefined ? super.open() : Promise.reject(this.failOpen);
+  protected override async open(): Promise<void> {
+    if (this.failOpen !== undefined) {
+      throw this.failOpen;
+    }
+    const gate = this.openGate;
+    this.openGate = undefined;
+    await gate;
+    return super.open();
   }
 
   protected override pingServer(): Promise<void> {

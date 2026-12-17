@@ -11,6 +11,8 @@ dataSourceContractSuite(15, {
   area: 'broker',
   tech: 'memory',
   pool: brokers,
+  // The contract opens every connection at bootstrap: the memory broker is eager by default; `lazy`
+  // tests the open on the first use (dsr.3.8), the tests of lazy.test.ts what is the area's own.
   setup: (name) => FlakyBroker.flaky(name).configure({}),
   bare: (name) => BrokerMemory.create(name),
   host: () => new BrokerHost(),
@@ -39,6 +41,19 @@ dataSourceContractSuite(15, {
     (connection as FlakyBroker).isDropped = isDropped;
   },
   infra: true,
+  lazy: {
+    setup: (name) => FlakyBroker.flaky(name).configure({ eager: false }),
+    native: (connection) => (connection as FlakyBroker).native,
+    hold: (connection) => {
+      let release = (): void => undefined;
+      (connection as FlakyBroker).openGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        release();
+      };
+    },
+  },
   reset: () => {
     connections.$testReset();
     brokerMetrics.$testReset(); // forgets its metrics; they are created again at their first use

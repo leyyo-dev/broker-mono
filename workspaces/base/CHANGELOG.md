@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.84 (2026-12-17)
+
+Lazy part of the data-source contract suite (test-153)
+
 ## 2.0.83 (2026-12-16)
 
 Allow trailing topic versions and add the relay bench

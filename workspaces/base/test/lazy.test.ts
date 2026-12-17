@@ -115,53 +115,6 @@ class SendOnlyMemory extends BrokerMemory {
 }
 
 describe('brokers opened on their first use', () => {
-  test('[broker-t319] a broker without listeners stays closed at start, healthy while optional (a required one is opened by its check), and opens on its first publish, once for concurrent ones', async () => {
-    config.load({ sources: [testTool.source()] });
-    const infra = testTool.infra();
-    const main = RefusingBroker.refusing().configure({ eager: false }).optional().attach();
-    const needed = BrokerMemory.create('needed').configure({ eager: false }).attach();
-    const host = new BrokerHost();
-    await host.connect();
-    try {
-      // A required idle connection is opened by its health check (the leyyo rule dsr.3.8).
-      assert.equal(needed.isConnected, false);
-      const neededCheck = infra.checks.get('broker-needed');
-      assert.ok(neededCheck !== undefined);
-      // The check resolves (UP) with what the ping gives, nothing.
-      assert.equal(await neededCheck.check(new AbortController().signal), undefined);
-      assert.equal(needed.isConnected, true);
-      assert.equal(main.isConnected, false);
-      assert.equal(connections.find('broker', 'main')?.isIdle, true);
-      const check = infra.checks.get('broker-main');
-      assert.ok(check !== undefined);
-      testMatch.same(await check.check(new AbortController().signal), {
-        status: 'UP',
-        details: { connection: 'idle' },
-      });
-      let release = (): void => undefined;
-      main.openGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const open = vi.spyOn(main, 'connect');
-      const sends = [1, 2, 3].map((i) => main.publish('orders.order-created', { data: i }));
-      release();
-      await Promise.all(sends);
-      assert.equal(main.isConnected, true);
-      // One open of the connection: `connect` is called by its first use only.
-      assert.equal(open.mock.calls.length, 1);
-      assert.equal(main.native.get('orders.order-created')?.length, 3);
-      assert.equal(connections.find('broker', 'main')?.isIdle, false);
-      // Opened, the broker is checked as usual: its server answers the ping.
-      const answers = vi.spyOn(main, 'answer');
-      const after = await check.check(new AbortController().signal);
-      // A check that ran and found nothing to add answers nothing: `UP`, without `idle`.
-      assert.equal(after, undefined);
-      assert.equal(answers.mock.calls.length, 1);
-    } finally {
-      await host.close();
-    }
-  });
-
   test('[broker-t320] a wrong config still stops the start of a broker that would open later', async () => {
     config.load({ sources: [testTool.source({ BROKER_LAZY_MEMORY_RETRIES: 'many' })] });
     const lazy = LazyMemory.createLazy().configure(LazyMemoryConfig).attach();
@@ -342,37 +295,6 @@ describe('brokers opened on their first use', () => {
     }
   });
 
-  test('[broker-t331] a required broker whose first open fails fails the call as unavailable; its next use opens it again', async () => {
-    config.load({ sources: [testTool.source()] });
-    const main = FlakyBroker.flaky().configure({ eager: false }).attach();
-    // The listener of broker-t321 is still bound to the broker `events`.
-    BrokerMemory.create('events').configure({}).attach();
-    const open = vi.spyOn(main, 'connect');
-    const host = new BrokerHost();
-    await host.connect();
-    try {
-      assert.equal(main.isConnected, false);
-      main.failOpen = new Error('connection refused');
-      await assert.rejects(
-        main.publish('orders.order-created', { data: 1 }),
-        BrokerUnavailableError,
-      );
-      assert.equal(main.isConnected, false);
-      // A required broker is not failed at once: its next use reaches the server again.
-      await assert.rejects(main.ensureTopics(['orders.order-created']), BrokerUnavailableError);
-      assert.equal(open.mock.calls.length, 2);
-      main.failOpen = undefined;
-      await main.publish('orders.order-created', { data: 2 });
-      assert.equal(main.isConnected, true);
-      assert.equal(open.mock.calls.length, 3);
-      assert.equal(connections.find('broker', 'main')?.isUp, true);
-      // Only the second publish reached the server.
-      assert.equal(main.native.get('orders.order-created')?.length, 1);
-    } finally {
-      await host.close();
-    }
-  });
-
   test('[broker-t332] an optional broker whose first open fails is marked down, fails at once and is opened again in the background', async () => {
     config.load({ sources: [testTool.source()] });
     vi.useFakeTimers();
@@ -439,18 +361,13 @@ describe('brokers opened on their first use', () => {
     assert.equal(held.$leyyo.isEager(), false);
   });
 
-  test('[broker-t334] the native store of a memory broker is a developer error while it is not open, before the first open and after the close', async () => {
+  test('[broker-t334] the native store of a memory broker opened on its first use is a developer error again after the close', async () => {
     config.load({ sources: [testTool.source()] });
     const lazy = BrokerMemory.create('lazy').configure({ eager: false }).attach();
     BrokerMemory.create('events').configure({}).attach();
     const host = new BrokerHost();
     await host.connect();
     try {
-      assert.equal(lazy.isConnected, false);
-      assert.equal(
-        testTool.codeOf(() => lazy.native),
-        'leyyo.broker.not-open',
-      );
       await lazy.publish('orders.order-created', { data: 1 });
       assert.equal(lazy.native.get('orders.order-created')?.length, 1);
     } finally {
@@ -461,6 +378,7 @@ describe('brokers opened on their first use', () => {
       'leyyo.broker.not-open',
     );
   });
+
   test('[broker-t371] a stop closes only the brokers that opened; one never opened stays closed and fails its calls after the stop', async () => {
     config.load({ sources: [testTool.source()] });
     const closed: string[] = [];
