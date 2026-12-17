@@ -117,7 +117,8 @@ export class BrokerHost {
       log.warn('broker listeners did not stop in time', { timeoutMs: phaseMs });
     }
     await Promise.all(
-      brokers.list().map(async (connection) => {
+      // A close builds nothing: a setup left without .attach() was never started.
+      brokers.$leyyo.attached().map(async (connection) => {
         const fields = { area: 'broker', connection: connection.name };
         const disconnecting = closing.quietly(() => connection.close(phaseMs), fields);
         if (await timeLimits.outlasts(disconnecting, phaseMs)) {
