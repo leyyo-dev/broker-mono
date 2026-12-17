@@ -500,7 +500,7 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
   broker, which opens at start by default), a pulled listener on one stops the start, and a direct
   `subscribe` in pull mode on one throws; a pushed listener or consumer is allowed.
 
-**broker-u327** broker-t319, broker-t320, broker-t321, broker-t322, broker-t324, broker-t325, broker-t330, broker-t331, broker-t332, broker-t333, broker-t334
+**broker-u327** test-t150, test-t158, test-t151, broker-t320, test-t165, broker-t322, broker-t324, broker-t325, broker-t330, test-t152, broker-t332, broker-t333, broker-t334
 
 **broker-d363** broker-t361 — `connectionScope: 'request'` on a driver that runs `process` only:
 refused at attach, or at start when the options come from a config, never ignored.
@@ -551,7 +551,7 @@ BROKER_LISTENERS=off
 - An operator sees on `/infra/ready` which listeners a pod holds back.
 - A wrong listener is still caught at start on every pod, held back or not.
 
-**broker-u328** broker-t323
+**broker-u328** test-t163, test-t164
 
 ## A rarely used listener loaded on its first message
 
