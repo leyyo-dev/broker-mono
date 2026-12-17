@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker",
-  "version": "2.0.84",
+  "version": "2.0.85",
   "description": "The message broker base of the Leyyo platform for Node.js: named brokers, publishing, consumer groups, retries and dead letters, and the shared driver tests",
   "keywords": [
     "leyyo",
@@ -78,7 +78,7 @@
     "@leyyo/core": "^2.0.249",
     "@leyyo/http": "^2.0.52",
     "@leyyo/server": "^2.0.93",
-    "@leyyo/test": "^2.0.27",
+    "@leyyo/test": "^2.0.40",
     "@leyyo/util-retry": "^2.0.0"
   }
 }

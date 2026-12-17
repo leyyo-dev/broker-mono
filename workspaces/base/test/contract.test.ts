@@ -1,8 +1,41 @@
-import { connections } from '@leyyo/core';
-import { BrokerHost, brokerMetrics, brokers, BrokerUnavailableError } from '@leyyo/broker';
-import { BrokerMemory } from '@leyyo/broker/testing';
+import { connections, type ConnectionDirection, Input, Output } from '@leyyo/core';
+import {
+  BrokerHost,
+  brokerMetrics,
+  brokers,
+  BrokerSetup,
+  BrokerUnavailableError,
+  Listener,
+  listeners,
+  OnEvent,
+  type BrokerSettings,
+} from '@leyyo/broker';
+import { BrokerMemory, type BrokerMemoryOptions } from '@leyyo/broker/testing';
 import { dataSourceContractSuite } from '@leyyo/test/vitest';
 import { FlakyBroker } from './fixtures/support.ts';
+
+/** What the listener of the `listen` part got. */
+const audits: string[] = [];
+
+/** A memory broker of a driver that only publishes. */
+class SendOnlyMemory extends BrokerMemory {
+  static override direction: ConnectionDirection = 'outbound';
+
+  static createSendOnly(name?: string): BrokerSetup<SendOnlyMemory, BrokerMemoryOptions> {
+    return new BrokerSetup<SendOnlyMemory, BrokerMemoryOptions>(
+      name,
+      (settings, n) => new SendOnlyMemory(n, settings),
+      undefined,
+    );
+  }
+
+  protected constructor(
+    name: string,
+    settings: BrokerSettings<BrokerMemoryOptions, BrokerMemoryOptions>,
+  ) {
+    super(name, settings);
+  }
+}
 
 /** A purpose of its own for every operation, so a broker tried again subscribes anew. */
 let operations = 0;
@@ -52,6 +85,39 @@ dataSourceContractSuite(15, {
       return () => {
         release();
       };
+    },
+  },
+  listen: {
+    define: (name) => {
+      @Listener({ broker: name, purpose: 'audit' })
+      class AuditListener {
+        @OnEvent('audits.entry-written')
+        @Input('string')
+        @Output('undefined')
+        written(data: string): Promise<void> {
+          audits.push(data);
+          return Promise.resolve();
+        }
+      }
+      return AuditListener.name;
+    },
+    setup: (name, isListening) =>
+      BrokerMemory.create(name).configure({ listeners: isListening, eager: false }),
+    deliver: async (connection) => {
+      const broker = connection as BrokerMemory;
+      const before = audits.length;
+      await broker.publish('audits.entry-written', { data: 'checked' });
+      await broker.drain();
+      return audits.length > before;
+    },
+    start: (name) => listeners.start(name),
+    held: (name) => listeners.held(name),
+    running: () => listeners.list().length,
+    heldLine: 'listeners held back',
+    sendOnly: (name) => SendOnlyMemory.createSendOnly(name).configure({}),
+    reset: async () => {
+      await listeners.stop();
+      listeners.$testReset();
     },
   },
   reset: () => {
