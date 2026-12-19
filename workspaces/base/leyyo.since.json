@@ -9,6 +9,7 @@
   "leyyo.broker.BrokerConnectionScope#process": "2.0.0",
   "leyyo.broker.BrokerConnectionScope#request": "2.0.0",
   "leyyo.broker.BrokerDataVersionInvalidError": "2.0.0",
+  "leyyo.broker.BrokerDeadlinePassedError": "2.0.0",
   "leyyo.broker.BrokerDeliveryLimitError": "2.0.0",
   "leyyo.broker.BrokerMessageTooLargeError": "2.0.0",
   "leyyo.broker.BrokerQuotaError": "2.0.0",

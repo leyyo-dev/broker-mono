@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, DeveloperError, messaging } from '@leyyo/core';
+import { asl, callDeadline, DeveloperError, messaging } from '@leyyo/core';
 import {
   brokerHookReplier,
   brokerHookTransport,
@@ -340,6 +340,82 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
       // Nothing is left: a replay moves nothing more.
       assert.equal((await broker.replay(name, { idleMs: 500 })).moved, 0);
       await sub.stop();
+    });
+  });
+
+  describe(`deadline of a message`, () => {
+    test(`[broker-t474] a message within its deadline runs with the time left, and the deadline of the publishing call is not sent`, async () => {
+      const name = topic('order-timed');
+      used.push(name);
+      const got: { header: string | undefined; leftMs: number | undefined; data: number }[] = [];
+      const sub = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('timed'),
+        fromBeginning: true,
+        handler: (m) => {
+          got.push({
+            // A driver may change the case of a header name.
+            header: Object.entries(m.headers).find(([h]) => h.toLowerCase() === 'deadline')?.[1],
+            leftMs: callDeadline.remainingMs,
+            data: m.data,
+          });
+          return Promise.resolve();
+        },
+      });
+      const at = new Date(Date.now() + 600_000);
+      await asl.run('test', async () => {
+        // The publisher's own deadline: a message outlives the call that publishes it.
+        callDeadline.set(waitMs);
+        await broker.publish(name, { key: 'k', data: 1, deadline: at });
+        await broker.publish(name, { key: 'k', data: 2 });
+      });
+      await testTool.until(() => got.length === 2, { timeoutMs: waitMs, intervalMs: 50 });
+      const [timed, plain] = [...got].sort((a, b) => a.data - b.data);
+      assert.equal(timed?.header, at.toISOString());
+      const leftMs = timed.leftMs;
+      assert.ok(leftMs !== undefined && leftMs > 0 && leftMs <= 600_000, `left ${String(leftMs)}`);
+      testMatch.same(plain, { header: undefined, leftMs: undefined, data: 2 });
+      await sub.stop();
+    });
+
+    test(`[broker-t475] a message past its deadline is not run and goes to the dead letters`, async () => {
+      const name = topic('order-expired');
+      used.push(name);
+      const dead: BrokerMessage[] = [];
+      const run: number[] = [];
+      const deadSub = await broker.subscribe({
+        topics: `${name}.dlq`,
+        purpose: purpose('expired-letters'),
+        fromBeginning: true,
+        handler: (m) => {
+          dead.push(m);
+          return Promise.resolve();
+        },
+      });
+      const sub = await broker.subscribe<number>({
+        topics: name,
+        purpose: purpose('expired'),
+        fromBeginning: true,
+        handler: (m) => {
+          run.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      await broker.publish(name, { key: 'k', data: 1, deadline: Date.now() - 1000 });
+      await broker.publish(name, { key: 'k', data: 2 });
+      await testTool.until(() => dead.length === 1 && run.length === 1, {
+        timeoutMs: waitMs,
+        intervalMs: 50,
+      });
+      testMatch.same(run, [2]);
+      testMatch.like(dead[0], { key: 'k', data: 1 });
+      testMatch.like(dead[0]?.headers, {
+        'dlq-error': 'leyyo.broker.BrokerDeadlinePassedError',
+        'dlq-attempts': '0',
+        'dlq-topic': name,
+      });
+      await sub.stop();
+      await deadSub.stop();
     });
   });
 

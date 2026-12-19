@@ -1,6 +1,7 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  BrokerDeadlinePassedError,
   BrokerDeliveryLimitError,
   BrokerMessageTooLargeError,
   BrokerQuotaError,
@@ -28,6 +29,7 @@ describe('en texts', () => {
       BrokerTimeoutError,
       BrokerMessageTooLargeError,
       BrokerDeliveryLimitError,
+      BrokerDeadlinePassedError,
     ]) {
       assert.equal(typeof errors[cls.name], 'string', cls.name);
     }

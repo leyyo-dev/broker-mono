@@ -39,6 +39,11 @@ export interface ProduceOptions {
   readonly key?: string;
   /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The time after which the message is not run anymore (`PublishInput.deadline`): a `Date` or
+   * epoch milliseconds, given for this message; never taken from the deadline of the call.
+   */
+  readonly deadline?: Date | number;
 }
 
 declare module '@leyyo/core' {
@@ -210,6 +215,7 @@ function install(cls: AnyClass, options: ProducerOptions): void {
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
           ...(produce.key === undefined ? {} : { key: produce.key }),
           ...(produce.headers === undefined ? {} : { headers: produce.headers }),
+          ...(produce.deadline === undefined ? {} : { deadline: produce.deadline }),
         };
         // An isolated worker has no broker of its own: the main thread publishes (common-1463).
         if (brokerRelay.isActive) {

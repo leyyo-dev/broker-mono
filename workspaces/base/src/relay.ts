@@ -90,7 +90,12 @@ class BrokerRelayImpl implements BrokerRelay {
     const call: RelayedPublish = {
       broker,
       topic,
-      inputs: inputs.map((i) => ({ ...i, data: this._json(i.data) })),
+      inputs: inputs.map((i) => ({
+        ...i,
+        data: this._json(i.data),
+        // A time crosses as epoch milliseconds, whatever the relay does with a Date.
+        ...(i.deadline instanceof Date ? { deadline: i.deadline.getTime() } : {}),
+      })),
       isLeyyo,
     };
     await isolated.relay.call(PUBLISH, call);

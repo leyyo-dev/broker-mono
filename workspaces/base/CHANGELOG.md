@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.87 (2026-12-19)
+
+broker: a deadline per message, a late message goes to the dead letters untried; replay leaves late letters (server-441)
+
 ## 2.0.86 (2026-12-18)
 
 Move the pool onto core's dataSourcePools (common-1980)

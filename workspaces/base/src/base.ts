@@ -3,6 +3,7 @@ import {
   asl,
   callHandler,
   BaseError,
+  callDeadline,
   closing,
   config,
   type ConnectionDirection,
@@ -12,6 +13,7 @@ import {
   DeveloperError,
   getFqn,
   HandlerTimeoutError,
+  headerAliases,
   type HookSet,
   logger,
   messaging,
@@ -39,6 +41,7 @@ import type { BrokerMessageTooLargeError } from './errors/broker-message-too-lar
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
+import { BrokerDeadlinePassedError } from './errors/broker-deadline-passed.error.ts';
 import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
@@ -312,6 +315,16 @@ export interface PublishInput<D = unknown> {
   readonly dataVersion?: number;
   /** Own headers; the names of `RESERVED_HEADERS` are written by the broker. */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The time after which the message is not run anymore: a `Date` or epoch milliseconds, written
+   * to its `Deadline` header as ISO 8601 in UTC (`callDeadline.toMessage` of `@leyyo/core`). A
+   * consumer gets it as the deadline of the message's call (`callDeadline.remainingMs`,
+   * `callDeadline.signal`); a message that comes, or whose next try would begin, past it is not
+   * run and goes to `<topic>.dlq` as `BrokerDeadlinePassedError`. It is given for this message
+   * and never taken from the deadline of the call that publishes: an event published by a request
+   * is meant to outlive it. Without it a message has no deadline.
+   */
+  readonly deadline?: Date | number;
   /**
    * The `type` of the message as a CloudEvent, when the broker writes CloudEvents (`cloudEvents`):
    * the FQN of the event (`company.orders.OrderCreated`); the topic when missing.
@@ -613,7 +626,17 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'dlq-error',
   'dlq-attempts',
   'dlq-topic',
+  'dlq-replay',
+  // Written from `deadline` of the publish (`callDeadline.messageHeader`, `Deadline`).
+  callDeadline.messageHeader.toLowerCase(),
 ]);
+
+/**
+ * The header of a dead letter past its deadline that a replay put back: the id of that replay, so
+ * it knows the letters it has already seen. A later replay that moves the letter drops it, as
+ * every `dlq-*` header.
+ */
+const REPLAY_HEADER = 'dlq-replay';
 
 /** A dead letter whose handler failed: given back to the driver with the handler's error. */
 interface KeptDeadLetter {
@@ -1436,7 +1459,9 @@ export abstract class BrokerBase<
   /**
    * Moves the dead letters of `<topic>.dlq` back to `<topic>`, with their key, data and headers
    * but without the `dlq-*` headers and the credentials (`logger.piiKeys()`), so the consumers of the topic try them again (a message that
-   * fails again goes back to the dead letters). Each one is sent before it leaves the dead letters:
+   * fails again goes back to the dead letters). A dead letter past its deadline (`Deadline`) is
+   * not moved, since it would not be run: it is put back among the dead letters and not counted.
+   * Each one is sent before it leaves the dead letters:
    * a stop between the two sends it twice, never loses it. Ends after `limit` messages or when
    * none came for `idleMs`. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
    * once the cause of the failures is fixed; never by a service while it serves. In an isolated
@@ -1476,6 +1501,9 @@ export abstract class BrokerBase<
     const dlq = topic + DLQ;
     const owner = systemInfo.serviceName ?? 'service';
     let moved = 0;
+    // The dead letters past their deadline, put back; `run` marks them as seen by this replay.
+    let late = 0;
+    const run = randomUUID();
     let finish: () => void = () => undefined;
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -1506,6 +1534,32 @@ export abstract class BrokerBase<
             if (moved >= limit) {
               // Not handled: it stays among the dead letters for the next replay.
               throw new BrokerReplayEndedError({ connection: this.name, driver: this.tech, topic });
+            }
+            if (this._isLate(wire.headers)) {
+              if (wire.headers[REPLAY_HEADER] === run) {
+                // Put back by this replay: every dead letter before it was read, so it ends here
+                // and this one stays, not handled.
+                finish();
+                throw new BrokerReplayEndedError({
+                  connection: this.name,
+                  driver: this.tech,
+                  topic,
+                });
+              }
+              // On the topic it would not be run and come straight back, without end: it is put
+              // back among the dead letters, behind the others, marked with this replay.
+              idle();
+              await this.bounded('replay', () =>
+                this.send(dlq, [
+                  {
+                    ...(wire.key === undefined ? {} : { key: wire.key }),
+                    value: wire.value,
+                    headers: { ...this._storedHeaders(wire.headers), [REPLAY_HEADER]: run },
+                  },
+                ]),
+              );
+              late++;
+              return;
             }
             moved++;
             idle();
@@ -1554,7 +1608,7 @@ export abstract class BrokerBase<
       clearTimeout(timer);
       await consumer.stop();
     }
-    log.info('dead letters replayed', { broker: this.name, driver: this.tech, topic, moved });
+    log.info('dead letters replayed', { broker: this.name, driver: this.tech, topic, moved, late });
     return { topic, moved: Math.min(moved, limit) };
   }
 
@@ -2568,6 +2622,17 @@ export abstract class BrokerBase<
     };
   }
 
+  /**
+   * Whether a message is past its deadline, read in a context of its own: `fromMessage` also sets
+   * the deadline of the active context, which here may be the caller's (a replay, a memory driver).
+   */
+  private _isLate(headers: Readonly<Record<string, string>>): boolean {
+    if (headerAliases.find(headers, callDeadline.messageHeader) === undefined) {
+      return false;
+    }
+    return asl.run('event', () => callDeadline.fromMessage(headers)) === 0;
+  }
+
   private async _ensure(topics: readonly string[]): Promise<void> {
     const missing = topics.filter((t) => !this._brokerTopics.has(t));
     if (missing.length > 0) {
@@ -2590,7 +2655,7 @@ export abstract class BrokerBase<
           driver: this.tech,
           header: name,
           hint: `The broker writes ${RESERVED_HEADERS.join(', ')} itself; a header of the caller would break correlation, versions or dead letters.`,
-          fix: `Remove the ${name} header from headers; give the version as dataVersion and the key as key: publish(topic, { key, data, dataVersion: 2 }).`,
+          fix: `Remove the ${name} header from headers; give the version as dataVersion, the key as key and the deadline as deadline: publish(topic, { key, data, dataVersion: 2 }).`,
         });
       }
     }
@@ -2615,6 +2680,10 @@ export abstract class BrokerBase<
     };
     correlation.toEvent(headers);
     propagation.toHeaders(headers);
+    if (input.deadline !== undefined) {
+      // The time given for this message; the deadline of the publishing call is never written.
+      callDeadline.toMessage(headers, input.deadline);
+    }
     const key = input.key === undefined ? {} : { key: input.key };
     if (mode === 'off') {
       return { ...key, value: JSON.stringify(input.data), headers };
@@ -2977,9 +3046,25 @@ export abstract class BrokerBase<
       attempts++;
       const current = message;
       const attempt = attempts;
+      // Set in the context of the try, where the deadline of the message is read.
+      const late = { isPassed: false };
       try {
-        await this._inEvent(topic, group, wire, attempt, 'process', () =>
-          this._timed(
+        await this._inEvent(topic, group, wire, attempt, 'process', () => {
+          // The deadline of the message is the deadline of its call (`callDeadline`); a dead
+          // letter is read whatever its deadline.
+          if (!isDeadLetter && callDeadline.fromMessage(wire.headers) === 0) {
+            late.isPassed = true;
+            throw new BrokerDeadlinePassedError({
+              connection: this.name,
+              driver: this.tech,
+              topic,
+              deadline: (headerAliases.find(wire.headers, callDeadline.messageHeader) ?? '').slice(
+                0,
+                32,
+              ),
+            });
+          }
+          return this._timed(
             (signal) => handler({ ...current, signal }),
             retry,
             (running) => {
@@ -2987,10 +3072,29 @@ export abstract class BrokerBase<
             },
             wire.leaseLost,
             stopping,
-          ),
-        );
+          );
+        });
         return attempt === 1 && spent === 0 ? 'ok' : 'retried';
       } catch (e) {
+        if (late.isPassed) {
+          // Past the time its publisher gave it: nobody waits for it, so the try never began.
+          attempts--;
+          const failure = lastError;
+          if (failure !== undefined) {
+            // The failure of its last try, which the dead letter no longer names.
+            await this._lineOfTry(topic, group, wire, attempt, () => {
+              log.warn('a message passed its deadline between two tries; no further try', failure, {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                group,
+                attempts,
+              });
+            });
+          }
+          lastError = e;
+          break;
+        }
         lastError = e;
         if (isLost()) {
           // Another consumer has it now (fencing): failed back, never tried again or dead-lettered.

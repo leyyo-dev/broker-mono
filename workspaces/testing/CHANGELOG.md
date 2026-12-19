@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.12 (2026-12-19)
+
+broker: a deadline per message, a late message goes to the dead letters untried; replay leaves late letters (server-441)
+
 ## 2.0.11 (2026-12-16)
 
 Consumer lag on RabbitMQ, NATS, SQS and Service Bus (broker-298)

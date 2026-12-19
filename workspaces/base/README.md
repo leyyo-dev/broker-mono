@@ -53,6 +53,34 @@ await main.subscribe({
   once (broker-t113, broker-t87). Missing topics are created when first used.
 - Headers `correlation-id`, `data-version` and `content-type` are written by the broker; a handler
   runs in a context with the message's correlation id.
+- A message may have a deadline, the time after which nobody waits for its work: `deadline` of
+  the publish (`PublishInput`, `ProduceOptions` of a `@Publish` method), a `Date` or epoch
+  milliseconds, written to the `Deadline` header as ISO 8601 in UTC (`callDeadline.toMessage` of
+  `@leyyo/core`; broker-t476, broker-t480). It is given per message and never taken from the
+  deadline of the call that publishes (`Request-Timeout`, `callDeadline`): an event published by a
+  request is meant to outlive it (broker-t477). A consumer reads it into the context of each try
+  (`callDeadline.fromMessage`), so a handler sees the time left (`callDeadline.remainingMs`), may
+  pass `callDeadline.signal` on, and its outgoing calls send the time left (broker-t474). A
+  message that comes past its deadline, or whose next try would begin past it, is not run: it goes
+  to `<topic>.dlq` as `BrokerDeadlinePassedError` (`dlq-attempts` the tries it had, `0` when it
+  came late; broker-t475, broker-t478), on every driver and for a pushed message, which is
+  acknowledged as a `dead-letter` (broker-t481). A try that began in time is not ended at the
+  deadline by the broker; its time limit stays `handlerTimeoutMs`. A reader of `<topic>.dlq` reads
+  a dead letter past its deadline, without a deadline in its call. A replay does not move one: on
+  the topic it would not be run and come straight back, so the replay puts it back among the dead
+  letters (behind the others, with the id of the replay in `dlq-replay`, not counted in `moved`)
+  and ends once it meets one it put back (broker-t479). Where the dead letters are a log (Kafka,
+  NATS, the memory broker) each replay so writes one more copy of it; publish the event again with
+  a new deadline when its work is still wanted. A header that is not such a time is no deadline. The clocks
+  of the publisher and the consumer must agree (NTP); a `Deadline` header of the caller is refused
+  (`leyyo.broker.reserved-header`).
+  ```ts
+  await main.publish('orders.offer-made', {
+    key: offer.id,
+    data: offer,
+    deadline: new Date(Date.now() + 15 * 60_000),
+  });
+  ```
 - The context fields marked `propagate` travel in the W3C `baggage` header, which the broker
   always writes (broker-t127). A listener takes them only when the broker trusts it: `isBaggageTrusted: true`
   (`BROKER_{DRIVER}_IS_BAGGAGE_TRUSTED`). The broker's own setting wins; without one `PROPAGATION_TRUSTED_KINDS` of `@leyyo/core` decides (none by default); listeners run in the `event` kind
@@ -1109,6 +1137,7 @@ The error classes the package defines.
 | ---------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------- |
 | `BrokerReplayEndedError`     | `ConflictError`           | The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays               |
 | `BrokerDeliveryLimitError`   | `LoopDetectedError`       | A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled |
+| `BrokerDeadlinePassedError`  | `GatewayTimeoutError`     | A message of {{topic}} on broker {{connection}} passed its deadline {{deadline}}                |
 | `BrokerUnavailableError`     | `ServiceUnavailableError` | Broker {{connection}} is unavailable ({{op}})                                                   |
 | `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{connection}} refused the call: a limit was reached ({{op}})                            |
 | `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{connection}} did not finish the call in time ({{op}})                                  |
