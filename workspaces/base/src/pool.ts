@@ -5,6 +5,7 @@ import {
   messagingCommandTool,
   type DataSourcePool,
 } from '@leyyo/core';
+import { brokerAttachWatch } from './attach-watch.ts';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 import { BrokerRelayed } from './broker-relayed.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
@@ -48,6 +49,8 @@ class BrokerPoolImpl extends DataSourcePoolImpl<BrokerBase, BrokerHook> {
       resetKey: 'leyyo.broker.brokers',
       onAdd: (broker) => {
         stereotypes.$leyyo.mark(broker, 'broker', { sub: broker.tech });
+        // One attached after the host started joins the lifecycle too (record-39).
+        brokerAttachWatch.added(broker);
       },
       errors: {
         notFound: (name, attached) =>
@@ -81,6 +84,7 @@ class BrokerPoolImpl extends DataSourcePoolImpl<BrokerBase, BrokerHook> {
 
   override $testReset(): void {
     this._relayed.clear();
+    brokerAttachWatch.unwatch();
     brokerEventLedgers.$testReset();
     brokerPayloadChecks.$testReset();
     super.$testReset();

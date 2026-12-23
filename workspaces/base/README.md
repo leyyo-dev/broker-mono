@@ -255,6 +255,27 @@ BrokerKafka.configure({ brokers, eager: true }); // opens at bootstrap without l
 BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its listeners held back
 ```
 
+- A broker attached after `BrokerHost` ran its bootstrap hook (inside a bootstrap hook of the
+  application that runs after it, a ready hook, or while the application runs) joins the lifecycle
+  as it is attached (broker-t533 … broker-t542): it is known to `connections` and gets its health
+  check `broker-<name>` at once, so its first publish opens it; its config is read, the `@Listener`
+  and `@Producer` classes that name it are prepared and declared as for one attached in time (a
+  listener opens it at start and subscribes at serve, held back when its listeners are off), its
+  payload check is told of its events (`prepare`, once), and an eager one opens, once. During the
+  start `BrokerHost.connectLate` (a hook of `ready` and of `verify`) waits for all of it: a wrong
+  config, an open that fails or a declaration that is refused stops the start with its own error.
+  After the start a failure is logged as an error (`A broker attached after the start failed`) and
+  the next call on the broker fails with it. The shutdown stops its consumers and closes it; one
+  attached after the shutdown is not opened. `@OnBootstrap({ before: [BrokerHost] })` is not
+  needed (it works too). The module of `@leyyo/broker` (or a driver) must be imported before the
+  start, so that `BrokerHost` is part of the application.
+  - A listener or a producer whose broker is still not attached when the ready hooks are over
+    stops the start with `leyyo.broker.not-found`, as it always did; the error now comes from
+    `connectLate` at `verify` (or from `listeners.mount`) instead of the bootstrap hook.
+  - So a broker attached while the application runs has no `@Listener` or `@Producer` class of
+    its own: use `subscribe` and `publish` on it. A lazy listener is still declared before the
+    start (`leyyo.broker.lazy-after-start`).
+  - In an isolated worker nothing joins: the worker opens no broker.
 - A broker that opens on its first publish loads its driver's library then (the driver imports it
   with `await import(...)`), so a publish-only service that never publishes never loads it (broker-t324, broker-t319). That
   first publish pays the connect and the load, and a wrong secret or an unreachable server shows on

@@ -1,6 +1,7 @@
 import {
   closing,
   type Connection,
+  type Container,
   connections,
   type ConnectionSpec,
   containerOf,
@@ -9,11 +10,14 @@ import {
   Injectable,
   logger,
   OnBootstrap,
+  OnReady,
   OnServe,
   OnShutdown,
+  OnVerify,
   tasks,
   timeLimits,
 } from '@leyyo/core';
+import { brokerAttachWatch } from './attach-watch.ts';
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
@@ -33,16 +37,26 @@ const DEFAULT_SHUTDOWN_MS = 10_000;
  * makes the check `DOWN`, so the service `DEGRADED`), with the consumers and their lag in its
  * details, and `brokerMetrics` measures the messages; both reach the endpoints once the
  * application plugs a health and metrics package into the core.
+ * A broker attached after `bootstrap` ran (inside a bootstrap hook that runs after it, or while the
+ * application runs) joins the same way as it is attached, with the listeners and producers that
+ * name it.
  * Joins the application when the package is imported; never call it yourself.
  */
 @Injectable()
 export class BrokerHost {
   /** Removes the main thread's side of the relays of isolated workers. */
   private _unserve: (() => void) | undefined;
+  /** The starts of the brokers attached after `bootstrap`, not waited for yet. */
+  private _late: Promise<unknown>[] = [];
+  /** Whether the start still waits for the late ones (`connectLate` at `verify` has not run). */
+  private _isStarting = true;
+  /** The brokers whose payload check was told its events (`prepare`), once per start. */
+  private readonly _checked = new Set<string>();
 
   /** Starts the host explicitly outside the application lifecycle. */
   async connect(): Promise<void> {
     await this.bootstrap();
+    await this.connectLate();
     await this.activate();
   }
 
@@ -60,6 +74,8 @@ export class BrokerHost {
    * the relays of isolated workers (`isolated.relay` of `@leyyo/core`): `leyyo.broker.publish`,
    * `leyyo.broker.ensure-topics` and `leyyo.broker.replay`; in an isolated worker it does nothing:
    * the worker opens no broker, mounts no listener, and its broker calls go to the main thread.
+   * A listener or a producer of a broker that is not attached yet waits for it until `connectLate`
+   * at `verify`, which refuses the ones still left (`leyyo.broker.not-found`).
    * @throws {DeveloperError} `leyyo.broker.eager-request` for `BROKER_EAGER=true` on a broker of
    * the request scope, and the checks of `listeners.prepare` (`leyyo.broker.request-inbound`).
    */
@@ -74,6 +90,13 @@ export class BrokerHost {
     this._unserve = brokerRelay.serve((name) => brokers.get(name));
     brokers.$leyyo.verify();
     const list = brokers.list();
+    // From here on a broker joins as it is attached (record-39).
+    this._late = [];
+    this._isStarting = true;
+    this._checked.clear();
+    brokerAttachWatch.watch((b) => {
+      this._startLate(b);
+    });
     // Read and checked at start, also for a broker that opens later.
     list.forEach((b) => b.$leyyo.options());
     const specs = list.map((b) => this._specOf(b));
@@ -86,14 +109,119 @@ export class BrokerHost {
     }
     await connections.startAll(specs);
     this._registerChecks();
-    producers.declare(container);
-    if (!tasks.isTask) {
-      // The payload checks learn of the events before the first publish (broker-11); a task
-      // (`leyyo run`) registers nothing.
-      const events = producers.events(container);
-      for (const name of brokerPayloadChecks.names()) {
-        await brokerPayloadChecks.find(name)?.prepare?.(events.filter((e) => e.broker === name));
+    // Broker by broker: the producers of one not attached yet are declared as it is attached.
+    list.forEach((b) => {
+      producers.declare(container, b.name);
+    });
+    for (const name of brokerPayloadChecks.names()) {
+      await this._prepareCheck(name, container);
+    }
+  }
+
+  /**
+   * Waits for the brokers attached after `bootstrap` (inside a bootstrap or a ready hook): the
+   * config of each was read as it was attached, its listeners prepared, its producers declared and
+   * its payload check told of its events, and it opened then when it has a listener or is eager.
+   * A wrong config, a required broker that cannot open or a declaration that is refused stops the
+   * start here, as in `bootstrap`. Runs at `ready` and again at `verify`, after every ready hook;
+   * at `verify` a listener or a producer whose broker is still not attached stops the start, as it
+   * did at bootstrap. A broker attached later still joins (its failure logged as an error).
+   * @throws {ConfigLoadError}, the errors of a broker's open, the checks of `listeners.prepare`
+   * and `producers.declare`, what a payload check's `prepare` rejects with, and
+   * {DeveloperError} `leyyo.broker.not-found`.
+   */
+  @OnReady()
+  @OnVerify()
+  async connectLate(call?: HookCall): Promise<void> {
+    if (brokerRelay.isActive) {
+      return;
+    }
+    try {
+      while (this._late.length > 0) {
+        const batch = this._late;
+        this._late = [];
+        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
       }
+      if (call?.stage !== 'ready') {
+        this._assertAttached();
+      }
+    } finally {
+      if (call?.stage !== 'ready') {
+        this._isStarting = false;
+      }
+    }
+  }
+
+  /**
+   * Brings a broker attached after `bootstrap` into the lifecycle: known to `connections` at
+   * once, so its first publish opens it; the rest (`_joinLate`) in the background, waited for by
+   * `connectLate` during the start and logged as an error after it.
+   */
+  private _startLate(broker: BrokerBase): void {
+    const spec = this._specOf(broker, false);
+    connections.register(spec);
+    this._registerChecks([broker]);
+    // After the code that attached it: a payload check or a ledger attached right after is there.
+    const starting = Promise.resolve().then(() => this._joinLate(broker));
+    if (this._isStarting) {
+      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
+      starting.catch(() => undefined);
+      this._late.push(starting);
+      return;
+    }
+    starting.catch((e: unknown) => {
+      log.error('A broker attached after the start failed', e, {
+        connection: broker.name,
+        driver: broker.tech,
+      });
+    });
+  }
+
+  /**
+   * What `bootstrap` does for a broker attached in time, for one attached late, in its order: the
+   * config read, its listeners prepared (they decide whether it opens), the broker started, its
+   * producers declared and its payload check told of its events. The serve hook subscribes its
+   * listeners with the others; one attached after the start has none (`connectLate` refused the
+   * listeners and producers of a broker still missing at `verify`).
+   */
+  private async _joinLate(broker: BrokerBase): Promise<void> {
+    broker.$leyyo.options();
+    const container = containerOf(this);
+    if (!tasks.isTask) {
+      listeners.prepareLate(broker.name);
+    }
+    await connections.start(this._specOf(broker));
+    producers.declare(container, broker.name);
+    await this._prepareCheck(broker.name, container);
+  }
+
+  /**
+   * Tells the payload check of a broker the events of its `@Publish` methods, once per start,
+   * before the first publish (broker-11); a task (`leyyo run`) registers nothing.
+   */
+  private async _prepareCheck(name: string, container: Container): Promise<void> {
+    if (tasks.isTask || this._checked.has(name)) {
+      return;
+    }
+    this._checked.add(name);
+    const events = producers.events(container).filter((e) => e.broker === name);
+    await brokerPayloadChecks.find(name)?.prepare?.(events);
+  }
+
+  /**
+   * Refuses a listener or a producer whose broker was not attached by the end of the start.
+   * @throws {DeveloperError} `leyyo.broker.not-found`.
+   */
+  private _assertAttached(): void {
+    const named = [
+      ...(tasks.isTask ? [] : listeners.unattached()),
+      ...producers.brokers(containerOf(this)),
+    ];
+    for (const name of named) {
+      brokers.get(name);
     }
   }
 
@@ -116,6 +244,8 @@ export class BrokerHost {
   async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
+    brokerAttachWatch.unwatch();
+    this._late = [];
     connections.stop('broker');
     const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
     const stopping = closing.quietly(() => listeners.stop(), {
@@ -138,7 +268,7 @@ export class BrokerHost {
   }
 
   /** How `connections` opens a broker, and when (its direction, whether it is eager). */
-  private _specOf(broker: BrokerBase): ConnectionSpec {
+  private _specOf(broker: BrokerBase, isEager = broker.$leyyo.isEager()): ConnectionSpec {
     return {
       area: 'broker',
       name: broker.name,
@@ -148,13 +278,13 @@ export class BrokerHost {
       unavailable: () =>
         new BrokerUnavailableError({ connection: broker.name, driver: broker.tech, op: 'down' }),
       direction: broker.direction,
-      isEager: broker.$leyyo.isEager(),
+      isEager,
     };
   }
 
   /** A non-critical health check per broker, once per process. */
-  private _registerChecks(): void {
-    for (const connection of brokers.list()) {
+  private _registerChecks(list: readonly BrokerBase[] = brokers.list()): void {
+    for (const connection of list) {
       const name = `broker-${connection.name}`;
       if (!healthChecks.has(name)) {
         healthChecks.register({

@@ -78,6 +78,10 @@ this file gathers the reasons.
   `@leyyo/core` on the first message, once, and compiled against those topics
   (`leyyo.broker.lazy-topics-mismatch`). A failed load is a failed try of that message (retries,
   then `<topic>.dlq`) and is forgotten, so the next try loads again; the consumer keeps running.
+- **Attached late.** A broker attached after the host's bootstrap hook (in a later bootstrap
+  hook, a ready hook, or while the application runs) joins as it is attached: `connections`, its
+  health check, its config, its listeners and producers, its payload check, the open of an eager
+  one; `connectLate` (at `ready` and `verify`) fails the start on a failure of it (decision 28).
 - In a task of `leyyo run` no listener is mounted, so every broker that is not eager opens on the
   task's first publish.
 - `static direction` is `mixed` for a broker; a listener on a driver that only publishes
@@ -582,3 +586,54 @@ Each driver's README has its options, its mapping and its errors. The choices:
     - **Not done.** Avro, Protobuf, the wire format, Glue, schema references, a health check and
       metrics of its own, a registration by `leyyo-build` at build time, Confluent's own registry
       as a test server (the fake follows its documented answers).
+28. **A broker attached after the host's bootstrap hook joins as it is attached** (2026-12-23,
+    record-39; the agent's own decision, after the same fix in the record, SQL, cache, document
+    and search hosts). Before, such a broker was never known to `connections`, had no health
+    check, never opened when eager, and a `@Listener` or `@Producer` class that named it stopped
+    the start with `leyyo.broker.not-found` at the host's bootstrap hook, so attaching in an
+    application's own hook needed `before: [BrokerHost]`.
+    - **The watch.** The pool tells the host of every attach through `onAdd` and
+      `brokerAttachWatch` (`src/attach-watch.ts`, internal; watched from the moment the host took
+      its list until its shutdown hook, and forgotten by `brokers.$testReset()`). In the attach
+      itself the host registers the broker with `connections` (not eager yet, since its config is
+      not read) and its health check, so its first publish opens it (`ensureOpen`, one shared
+      open) whichever hook uses it first.
+    - **The rest in the background**, one microtask later (`_joinLate`), so a payload check or an
+      event ledger attached right after `.attach()` is there: the config read, `listeners
+.prepareLate(name)`, `connections.start` (a listener or `eager` opens it), `producers
+.declare(container, name)`, the payload check's `prepare` (once per start and name; the
+      host remembers the names it told). The order is the one of bootstrap: the listeners first,
+      since they decide the open.
+    - **`connectLate`**, a hook of `ready` and of `verify` (after every ready hook), waits for
+      them and throws the first failure: a `ConfigLoadError`, the broker's own error of a failed
+      open, a refused declaration (`leyyo.core.messaging.not-allowed`, `inbound-on-outbound`,
+      `request-inbound`) or what a payload check rejects with. `BrokerHost.connect()` (the start
+      outside a lifecycle) runs it between bootstrap and serve. After `verify` nothing waits: a
+      failure is logged as an error (`A broker attached after the start failed`).
+    - **Listeners are prepared once, globally; only their assignment to a broker is per broker.**
+      `listeners.prepare` still compiles every listener class of the container at bootstrap
+      (topics, duplicate checks, lazy records). What moved is the last step: a compiled listener
+      whose broker is not attached is kept (`listeners.unattached()`) instead of refused, and
+      `prepareLate(broker)` runs that step (the user of the connection, inbound or held back)
+      when the broker comes; the serve hook's `mount` subscribes it with the others.
+      `producers.declare` takes a broker name the same way, and the host declares broker by
+      broker.
+    - **A broker that never comes still stops the start**, with the same
+      `leyyo.broker.not-found`: `connectLate` at `verify` asks the pool for every name in
+      `listeners.unattached()` and `producers.brokers(container)`, and `listeners.mount` refuses
+      to subscribe anything while one is left (for a caller without the host). What changed is
+      the stage: `verify` instead of `bootstrap`, so a ready hook runs before the refusal. The
+      alternative, keeping the refusal at bootstrap, would have made a late broker with decorated
+      listeners impossible, which is the case this item is about.
+    - **The limit.** After `verify` no prepared listener is left, so a broker attached while the
+      application runs joins without `@Listener` or `@Producer` classes (it is opened, checked
+      and closed; `subscribe` and `publish` work on it). Starting decorated listeners for it
+      would need the start to pass with listeners that may never get a broker, which hides a
+      typo in a broker name; not done. A lazy listener declared after the start stays refused
+      (`leyyo.broker.lazy-after-start`).
+    - **Shutdown.** The watch ends, `listeners.stop()` stops every subscription (late ones are in
+      the same list) and every attached broker closes, late ones included; one attached after it
+      is not opened.
+    - **Not done here:** the same trap in pubsub-mono, queue-mono and mqtt-mono (their hosts
+      prepare subscribers, workers and publishers only in the bootstrap hook too), and the shared
+      helper in `@leyyo/core` that record-39 names.

@@ -37,6 +37,13 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `BrokerBase` opens it). A driver's `static direction` is `mixed` unless it only publishes. Its
   `static defaultEager` is `false` unless it opens nothing real: `BrokerMemory` sets `true`, so it
   opens at bootstrap when neither `eager` nor `BROKER_EAGER` says otherwise.
+- A broker attached after the host's bootstrap hook (record-39): the pool's `onAdd` tells
+  `brokerAttachWatch` (`src/attach-watch.ts`), the host registers it with `connections` and its
+  health check at once and runs the rest of bootstrap for it in the background
+  (`_joinLate`: config, `listeners.prepareLate`, `connections.start`, `producers.declare(container,
+name)`, the payload check's `prepare`); `connectLate` (`ready`, `verify`) waits for it and
+  refuses the listeners and producers whose broker is still missing (`docs/design.md`, decision
+  28). Drivers need no code for it.
 - No package reads environment variables itself; a broker reads its config section at bootstrap.
 - A lazy listener (`listeners.lazy(entry, options)`, broker-309) is declared through `lazyHost` of
   `@leyyo/core` (`handler/lazy-host.ts`), as `scheduler.lazy` is: the consumer subscribes at

@@ -29,13 +29,14 @@ import {
   type MessagingTarget,
   testResets,
 } from '@leyyo/core';
-import type {
-  BrokerMessage,
-  DeliverOptions,
-  DeliveryOutcome,
-  SubscribeOptions,
-  Subscription,
-  WireMessage,
+import {
+  BROKER_DEFAULT_NAME,
+  type BrokerMessage,
+  type DeliverOptions,
+  type DeliveryOutcome,
+  type SubscribeOptions,
+  type Subscription,
+  type WireMessage,
 } from './base.ts';
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
@@ -242,8 +243,10 @@ export interface ListenerPool {
    * its broker (`use(cls, 'inbound')` of `@leyyo/core`), so the broker opens at start, and
    * `mount` subscribes it. The listeners of a broker whose listeners are off (`listeners: false`,
    * `BROKER_<DRIVER>_LISTENERS=off`, `BROKER_LISTENERS=off`) are held back instead, logged once at
-   * `info`, until `start`. `BrokerHost` calls it at bootstrap.
-   * @throws {DeveloperError} `leyyo.broker.duplicate-topic`, `leyyo.broker.not-found`,
+   * `info`, until `start`. `BrokerHost` calls it at bootstrap. A listener whose broker is not
+   * attached yet is compiled and kept (`unattached`) until `prepareLate` of its broker; `mount`
+   * refuses the ones still left (`leyyo.broker.not-found`).
+   * @throws {DeveloperError} `leyyo.broker.duplicate-topic`,
    * `leyyo.core.connections.inbound-on-outbound` for a listener of an outbound driver, and the
    * checks of `compileHandler`; for a lazy listener `leyyo.broker.lazy-without-unit` when no unit
    * lists its FQN, and `leyyo.broker.lazy-declared-twice` for its class imported before the start
@@ -283,9 +286,24 @@ export interface ListenerPool {
    * Subscribes each prepared class with its topics (`prepare` runs first, with these options, when
    * nothing was prepared); the class becomes a user of its broker. A listener of an optional
    * broker that is down waits for it (`mountWaiting`). `BrokerHost` calls it during serve.
-   * @throws {DeveloperError} the checks of `prepare` and of `subscribe`.
+   * @throws {DeveloperError} the checks of `prepare` and of `subscribe`, and
+   * `leyyo.broker.not-found` for a listener whose broker is still not attached (nothing is
+   * subscribed then).
    */
   mount(options?: ListenerMountOptions): Promise<void>;
+  /**
+   * Takes in the listeners that `prepare` kept for a broker attached after it (record-39), as
+   * `prepare` does for one attached in time: each becomes an inbound user of the broker, so it
+   * opens at its start, or is held back when its listeners are off. The next `mount` subscribes
+   * them. `BrokerHost` calls it as the broker is attached, after it made the broker known to
+   * `connections`. After `mount` there is nothing to take in: `mount` refused what was left, so a
+   * broker attached while the application runs has no prepared listener.
+   * @throws {DeveloperError} `leyyo.core.connections.inbound-on-outbound` and
+   * `leyyo.broker.request-inbound`, as `prepare`.
+   */
+  prepareLate(broker: string): void;
+  /** The names of the brokers that prepared listeners name and that are not attached, each once. */
+  unattached(): readonly string[];
   /**
    * Starts the listeners held back at start (`prepare`), of one broker or of all; their broker
    * opens when it is not open yet. A listener of an optional broker that is down waits for it.
@@ -373,6 +391,8 @@ class ListenerPoolImpl implements ListenerPool {
   private readonly _lazy = new Map<string, LazyListener>();
   /** Whether `prepare` ran; a lazy listener declared later would never subscribe. */
   private _isPrepared = false;
+  /** The listeners compiled by `prepare` whose broker was not attached, until `prepareLate`. */
+  private readonly _unattached: WaitingListener[] = [];
 
   get mode(): DeliveryMode {
     return this._mode;
@@ -430,6 +450,7 @@ class ListenerPoolImpl implements ListenerPool {
     } = options;
     this._checkMode(mode);
     this._isPrepared = true;
+    this._unattached.length = 0;
     const records = new Map<string, LazyRecord>();
     for (const record of lazyRecords.of('listener')) {
       if (this._lazy.get(record.fqn)?.isRecorded === false) {
@@ -473,13 +494,37 @@ class ListenerPoolImpl implements ListenerPool {
       declared.compile = { ...compile, container };
       entries.push(this._prepareLazy(fqn, declared, mode));
     }
+    // One whose broker is not attached yet waits for it (`prepareLate`, record-39).
+    const attached = entries.filter((e) => brokers.find(e.broker) !== undefined);
+    this._unattached.push(...entries.filter((e) => !attached.includes(e)));
+    this._prepared = this._assign(attached);
+  }
+
+  prepareLate(broker: string): void {
+    const late = this._unattached.filter((u) => u.broker === broker);
+    for (const entry of late) {
+      this._unattached.splice(this._unattached.indexOf(entry), 1);
+    }
+    // `_prepared` is there while one is unattached: `mount` refuses to run with any left.
+    this._prepared?.push(...this._assign(late));
+  }
+
+  unattached(): readonly string[] {
+    return [...new Set(this._unattached.map((u) => u.broker))];
+  }
+
+  /**
+   * Makes each compiled listener a user of its attached broker and gives back the ones to
+   * subscribe; those of a broker whose listeners are off are held back, logged once per broker.
+   */
+  private _assign(entries: readonly WaitingListener[]): WaitingListener[] {
     const prepared: WaitingListener[] = [];
     const held = new Map<string, string[]>();
     for (const entry of entries) {
       // The class listens on the broker (`usedBy` of /infra/ready); an inbound user opens it at
       // start.
       const connection = connections.find('broker', entry.broker);
-      if (mode === 'push') {
+      if (entry.options.mode === 'push') {
         // A pushed listener takes nothing from its broker: it opens nothing at start and is never
         // held back.
         connection?.use(entry.name);
@@ -500,12 +545,17 @@ class ListenerPoolImpl implements ListenerPool {
     for (const [broker, names] of held) {
       log.info('listeners held back until listeners.start(...)', { broker, listeners: names });
     }
-    this._prepared = prepared;
+    return prepared;
   }
 
   async mount(options: ListenerMountOptions = {}): Promise<void> {
     if (this._prepared === undefined) {
       this.prepare(options);
+    }
+    const [missing] = this._unattached;
+    if (missing !== undefined) {
+      // As before record-39: a listener whose broker is never attached stops the start.
+      brokers.get(missing.broker);
     }
     const prepared = this._prepared ?? [];
     this._prepared = undefined;
@@ -647,6 +697,7 @@ class ListenerPoolImpl implements ListenerPool {
     this._isStopped = true;
     this._waiting.length = 0;
     this._held.length = 0;
+    this._unattached.length = 0;
     this._prepared = undefined;
     const running = this._subscriptions.splice(0);
     await Promise.allSettled(running.map((m) => m.subscription.stop()));
@@ -665,6 +716,7 @@ class ListenerPoolImpl implements ListenerPool {
     this._prepared = undefined;
     this._lazy.clear();
     this._isPrepared = false;
+    this._unattached.length = 0;
   }
 
   /** Keeps a subscription, findable by its broker and topics for `deliver`. */
@@ -726,7 +778,7 @@ class ListenerPoolImpl implements ListenerPool {
     const { plans, targets } = this._compile(cls, compile);
     return {
       name: cls.name,
-      broker: brokers.get(options.broker).name,
+      broker: options.broker ?? BROKER_DEFAULT_NAME,
       options: this._subscribeOptions(
         options,
         targets,
@@ -747,7 +799,7 @@ class ListenerPoolImpl implements ListenerPool {
     const container = declared.compile.container;
     return {
       name: fqn,
-      broker: brokers.get(options.broker).name,
+      broker: options.broker ?? BROKER_DEFAULT_NAME,
       options: this._subscribeOptions(
         options,
         options.topics,

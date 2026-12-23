@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.92 (2026-12-23)
+
+broker: a broker attached after the host's bootstrap is opened, checked and closed by the host, with its listeners and producers (record-39)
+
 ## 2.0.91 (2026-12-23)
 
 broker: payload checks; new @leyyo/broker-schema-registry checks payloads against a Confluent-compatible schema registry (broker-11)

@@ -136,9 +136,17 @@ export interface ProducerPool {
    * by default) are declared, so an application with its own `classes` declares only its own.
    * `BrokerHost` calls it at bootstrap, after the brokers open, with the container of the
    * application.
+   * With `broker`, only the producers of the broker of that name are declared: the host declares
+   * broker by broker, those of a broker attached after its bootstrap hook as it is attached
+   * (record-39).
    * @throws {DeveloperError} `leyyo.broker.not-found`, `leyyo.core.messaging.not-allowed`.
    */
-  declare(container?: Container): void;
+  declare(container?: Container, broker?: string): void;
+  /**
+   * The names of the brokers the `@Producer` classes of `container` (the global one by default)
+   * publish to (`main` without one), attached or not, each once.
+   */
+  brokers(container?: Container): readonly string[];
   /**
    * The events the `@Publish` methods of the `@Producer` classes of `container` (the global one by
    * default) declare: the topic, the data version and the type of the payload (`@Input`, else the
@@ -150,8 +158,11 @@ export interface ProducerPool {
 }
 
 class ProducerPoolImpl implements ProducerPool {
-  declare(container: Container = globalContainer): void {
+  declare(container: Container = globalContainer, only?: string): void {
     for (const cls of container.classesBy(producerDef)) {
+      if (only !== undefined && this._brokerOf(cls) !== only) {
+        continue;
+      }
       const [host] = registry.decoratorsOf(cls, { def: producerDef });
       const broker = brokers.get((host?.options as ProducerOptions | undefined)?.broker);
       // The class publishes to the broker (`usedBy` of /infra/ready).
@@ -160,6 +171,16 @@ class ProducerPoolImpl implements ProducerPool {
         broker.declare((entry.options as PublishSpec).topic);
       }
     }
+  }
+
+  brokers(container: Container = globalContainer): readonly string[] {
+    return [...new Set(container.classesBy(producerDef).map((cls) => this._brokerOf(cls)))];
+  }
+
+  /** The name of the broker a `@Producer` class publishes to; `main` without one. */
+  private _brokerOf(cls: AnyClass): string {
+    const [host] = registry.decoratorsOf(cls, { def: producerDef });
+    return (host?.options as ProducerOptions | undefined)?.broker ?? BROKER_DEFAULT_NAME;
   }
 
   events(container: Container = globalContainer): readonly BrokerPublishedEvent[] {
