@@ -1,0 +1,12 @@
+import { ErrorDef, BaseError } from '@leyyo/core';
+import { FQN } from '../namespace.ts';
+
+/**
+ * The schema registry refused the credentials or a grant the service needs (its 401 or 403): a
+ * problem of the setup (500), which trying again does not help.
+ */
+@ErrorDef(FQN, {
+  message:
+    'The schema registry of broker {{connection}} refused the credentials or a grant ({{op}})',
+})
+export class BrokerSchemaRegistryAuthenticationError extends BaseError {}

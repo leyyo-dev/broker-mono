@@ -31,6 +31,7 @@ import {
   systemInfo,
   timeLimits,
   tracing,
+  ServiceUnavailableError,
   ValidationError,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
@@ -58,6 +59,7 @@ import {
   type BrokerEventLedger,
 } from './event-ledger.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
+import { brokerPayloadChecks } from './payload-check.ts';
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
@@ -1841,6 +1843,29 @@ export abstract class BrokerBase<
       return;
     }
     const messages = inputs.map((i) => this._wire(i, topic));
+    // Leyyo's own topics (the hook transport) are outside the service's payload check.
+    const check = isLeyyo ? undefined : brokerPayloadChecks.find(this.name);
+    if (check !== undefined) {
+      // Before anything is sent: a refused payload fails the whole call (broker-11).
+      for (const [index, input] of inputs.entries()) {
+        const added = await check.outgoing(topic, {
+          data: input.data,
+          dataVersion: input.dataVersion ?? 1,
+          headers: {},
+        });
+        const message = messages[index];
+        // The broker's own headers stay as it wrote them.
+        const extra = Object.entries(added).filter(
+          ([name]) => !RESERVED_HEADERS.includes(name.toLowerCase()),
+        );
+        if (message !== undefined && extra.length > 0) {
+          messages[index] = {
+            ...message,
+            headers: { ...message.headers, ...Object.fromEntries(extra) },
+          };
+        }
+      }
+    }
     await this._run('publish', async () => {
       await this._ensure([topic]);
       await this.send(topic, messages);
@@ -3049,6 +3074,13 @@ export abstract class BrokerBase<
     const isLost = (): boolean => wire.leaseLost?.aborted === true;
     // A function too: the consumer stops meanwhile.
     const isStopping = (): boolean => stopping.aborted;
+    // The payload check of the broker (broker-11); a dead letter and Leyyo's own topics have none.
+    const check =
+      isDeadLetter || topic.startsWith(LEYYO_TOPIC)
+        ? undefined
+        : brokerPayloadChecks.find(this.name);
+    // Set when the check refused the payload for good: no further try, as for a broken type.
+    const refusal = { isFinal: false };
     while (message !== undefined && attempts <= retries) {
       if (isLost()) {
         // Another consumer has it now: no try here (fencing), not even a first one.
@@ -3090,7 +3122,22 @@ export abstract class BrokerBase<
             return Promise.resolve();
           }
           return this._timed(
-            (signal) => handler({ ...current, signal }),
+            async (signal) => {
+              if (check !== undefined) {
+                try {
+                  await check.incoming(topic, {
+                    data: current.data,
+                    dataVersion: current.dataVersion,
+                    headers: current.headers,
+                  });
+                } catch (e) {
+                  // What the check asks may be down for a while (503): only that is tried again.
+                  refusal.isFinal = !(e instanceof ServiceUnavailableError);
+                  throw e;
+                }
+              }
+              return handler({ ...current, signal });
+            },
             retry,
             (running) => {
               overrun = running;
@@ -3161,7 +3208,7 @@ export abstract class BrokerBase<
           });
         }
         // Data that breaks its type does not get better by trying again.
-        if (e instanceof ValidationError) {
+        if (e instanceof ValidationError || refusal.isFinal) {
           break;
         }
         if (attempts <= retries) {

@@ -1,8 +1,9 @@
 # Contributing
 
 Leyyo monorepo of message brokers (the leyyo `mon` rules). The base package `@leyyo/broker` lives in
-`workspaces/base`; every driver is `@leyyo/broker-{role}` in `workspaces/{role}`, and the inbox
-on the records `@leyyo/broker-records` in `workspaces/records`. The root
+`workspaces/base`; every driver is `@leyyo/broker-{role}` in `workspaces/{role}`, the inbox
+on the records `@leyyo/broker-records` in `workspaces/records`, and the schema registry
+`@leyyo/broker-schema-registry` in `workspaces/schema-registry`. The root
 `workspaces` field lists them in build order. The developer tools (version, commit, publish,
 banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
 `workspaces.md` lists the drivers planned; `docs/design.md` gathers the decisions and their reasons.
@@ -106,6 +107,16 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   (RabbitMQ's close waits for its consumers, so for that handler). A call from anywhere else still
   waits. `drain()` of `BrokerMemory` (a test helper) still waits for every
   group.
+- A payload check (broker-11, `src/payload-check.ts`): `brokerPayloadChecks` keeps one
+  `BrokerPayloadCheck` per broker name, as `brokerEventLedgers` keeps the inboxes. `BrokerHost`
+  calls its `prepare` at bootstrap with `producers.events(container)` (never in a task),
+  `_brokerPublish` its `outgoing` for every input before anything is sent (not for `leyyo.`
+  topics), and `_consume` its `incoming` inside each try (not for a dead letter); a rejection
+  there that is not a `ServiceUnavailableError` ends the tries like a `ValidationError`. Drivers
+  need no code for it. `@leyyo/broker-schema-registry` is the one implementation: it speaks the
+  Confluent Schema Registry REST API through `HttpClient` of `@leyyo/http` (never `fetch`),
+  makes its schemas with `SchemaBuilder` of `@leyyo/doc` and validates with `z.fromJSONSchema`
+  and `validator` of `@leyyo/rule-zod` (no `ajv`, the leyyo `zod` rule).
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 
@@ -232,15 +243,16 @@ to one of them is made in all four:
   suite come from `testTool` of `@leyyo/core/testing`. The local containers are the `ly-*` ones of
   leyyo/docker-compose (`test-containers/README.md`, with their Env blocks), started with
   `docker compose -f ~/projects/leyyo/docker-compose/test-containers/compose.yaml --profile <name> up -d`.
-  | Variable                          | Local container                                               |
-  | --------------------------------- | ------------------------------------------------------------- |
-  | `BROKER_KAFKA_BROKERS`            | `ly-kafka-test` (`localhost:39095`)                           |
-  | `BROKER_KAFKA_BROKERS` (Redpanda) | `ly-redpanda` (`localhost:49092`)                             |
-  | `BROKER_RABBITMQ_URL`             | `ly-rabbitmq` (`127.0.0.1:35672`)                             |
-  | `BROKER_NATS_SERVERS`             | `ly-nats` (`127.0.0.1:44222`)                                 |
-  | `BROKER_AWS_ENDPOINT`             | `ly-localstack` (`127.0.0.1:34566`), with `BROKER_AWS_REGION` |
-  | `BROKER_GCP_EMULATOR_HOST`        | `ly-pubsub-emulator` (`127.0.0.1:38085`)                      |
-  | `BROKER_AZURE_CONNECTION_STRING`  | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator |
+  | Variable                          | Local container                                                 |
+  | --------------------------------- | --------------------------------------------------------------- |
+  | `BROKER_KAFKA_BROKERS`            | `ly-kafka-test` (`localhost:39095`)                             |
+  | `BROKER_KAFKA_BROKERS` (Redpanda) | `ly-redpanda` (`localhost:49092`)                               |
+  | `BROKER_RABBITMQ_URL`             | `ly-rabbitmq` (`127.0.0.1:35672`)                               |
+  | `BROKER_NATS_SERVERS`             | `ly-nats` (`127.0.0.1:44222`)                                   |
+  | `BROKER_AWS_ENDPOINT`             | `ly-localstack` (`127.0.0.1:34566`), with `BROKER_AWS_REGION`   |
+  | `BROKER_GCP_EMULATOR_HOST`        | `ly-pubsub-emulator` (`127.0.0.1:38085`)                        |
+  | `BROKER_AZURE_CONNECTION_STRING`  | none; `BROKER_AZURE_ADMIN_CONNECTION_STRING` for the emulator   |
+  | `BROKER_SCHEMA_REGISTRY_URL`      | `ly-schema-registry` (`http://127.0.0.1:38089/apis/ccompat/v7`) |
 
 ## Notes from the todo (2026-11-09)
 

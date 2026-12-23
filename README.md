@@ -53,17 +53,18 @@ driver's authentication error). What tells it now:
 
 The config of every broker is still read at start: a wrong or missing key still stops it.
 
-| Workspace | Folder                | Package                  | What it is                                                            |
-| --------- | --------------------- | ------------------------ | --------------------------------------------------------------------- |
-| base      | `workspaces/base`     | `@leyyo/broker`          | the broker base and a memory broker                                   |
-| testing   | `workspaces/testing`  | `@leyyo/broker-testing`  | the shared driver tests, on Vitest; a dev dependency of tests only    |
-| records   | `workspaces/records`  | `@leyyo/broker-records`  | the inbox of a broker's consumers on the records of `@leyyo/record`   |
-| kafka     | `workspaces/kafka`    | `@leyyo/broker-kafka`    | the Kafka driver, through the official Confluent client; Redpanda too |
-| rabbitmq  | `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | the RabbitMQ driver, through rabbitmq-client                          |
-| nats      | `workspaces/nats`     | `@leyyo/broker-nats`     | the NATS JetStream driver, through the official nats.js client        |
-| aws       | `workspaces/aws`      | `@leyyo/broker-aws`      | the AWS driver: SNS topics and SQS queues, through the AWS SDK        |
-| gcp       | `workspaces/gcp`      | `@leyyo/broker-gcp`      | the Google Cloud driver: Pub/Sub topics and subscriptions             |
-| azure     | `workspaces/azure`    | `@leyyo/broker-azure`    | the Azure driver: Service Bus topics and subscriptions                |
+| Workspace       | Folder                       | Package                         | What it is                                                                                |
+| --------------- | ---------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| base            | `workspaces/base`            | `@leyyo/broker`                 | the broker base and a memory broker                                                       |
+| testing         | `workspaces/testing`         | `@leyyo/broker-testing`         | the shared driver tests, on Vitest; a dev dependency of tests only                        |
+| records         | `workspaces/records`         | `@leyyo/broker-records`         | the inbox of a broker's consumers on the records of `@leyyo/record`                       |
+| schema-registry | `workspaces/schema-registry` | `@leyyo/broker-schema-registry` | the JSON Schema of every event in a Confluent-API schema registry, its id in each message |
+| kafka           | `workspaces/kafka`           | `@leyyo/broker-kafka`           | the Kafka driver, through the official Confluent client; Redpanda too                     |
+| rabbitmq        | `workspaces/rabbitmq`        | `@leyyo/broker-rabbitmq`        | the RabbitMQ driver, through rabbitmq-client                                              |
+| nats            | `workspaces/nats`            | `@leyyo/broker-nats`            | the NATS JetStream driver, through the official nats.js client                            |
+| aws             | `workspaces/aws`             | `@leyyo/broker-aws`             | the AWS driver: SNS topics and SQS queues, through the AWS SDK                            |
+| gcp             | `workspaces/gcp`             | `@leyyo/broker-gcp`             | the Google Cloud driver: Pub/Sub topics and subscriptions                                 |
+| azure           | `workspaces/azure`           | `@leyyo/broker-azure`           | the Azure driver: Service Bus topics and subscriptions                                    |
 
 The reasons behind the design of the base and of each driver are in `docs/design.md`.
 

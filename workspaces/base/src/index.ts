@@ -50,6 +50,13 @@ export {
   type BrokerHookReplierOptions,
   type BrokerHookTransportOptions,
 } from './hook-transport.ts';
+export {
+  brokerPayloadChecks,
+  type BrokerCheckedPayload,
+  type BrokerPayloadCheck,
+  type BrokerPayloadChecks,
+  type BrokerPublishedEvent,
+} from './payload-check.ts';
 export type { BrokerTopicCache } from './topic-cache.ts';
 export { brokerHubTopics } from './hub-topics.ts';
 export { brokerReplayTask, type BrokerReplayTask } from './replay-task.ts';

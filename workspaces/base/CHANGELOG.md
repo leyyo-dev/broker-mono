@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.91 (2026-12-23)
+
+broker: payload checks; new @leyyo/broker-schema-registry checks payloads against a Confluent-compatible schema registry (broker-11)
+
 ## 2.0.90 (2026-12-23)
 
 broker: broker-records keeps the inbox of a consumer in a record store; ledgerSuite pins the ledger contract (broker-503)

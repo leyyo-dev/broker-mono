@@ -17,6 +17,7 @@ import {
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
+import { brokerPayloadChecks } from './payload-check.ts';
 import { brokers } from './pool.ts';
 import { producers } from './producer.ts';
 import { brokerRelay } from './relay.ts';
@@ -86,6 +87,14 @@ export class BrokerHost {
     await connections.startAll(specs);
     this._registerChecks();
     producers.declare(container);
+    if (!tasks.isTask) {
+      // The payload checks learn of the events before the first publish (broker-11); a task
+      // (`leyyo run`) registers nothing.
+      const events = producers.events(container);
+      for (const name of brokerPayloadChecks.names()) {
+        await brokerPayloadChecks.find(name)?.prepare?.(events.filter((e) => e.broker === name));
+      }
+    }
   }
 
   /** Starts delivery after startup verification. Subscription failures still fail startup. */

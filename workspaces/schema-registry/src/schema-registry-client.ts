@@ -1,0 +1,324 @@
+import { DeveloperError } from '@leyyo/core';
+import { HttpClient, httpClients, type HttpResponse } from '@leyyo/http';
+import type { BrokerSchemaRegistryOptions } from './config/broker-schema-registry.config.ts';
+import { BrokerSchemaIncompatibleError } from './errors/broker-schema-incompatible.error.ts';
+import { BrokerSchemaRegistryAuthenticationError } from './errors/broker-schema-registry-authentication.error.ts';
+import { BrokerSchemaRegistryUnavailableError } from './errors/broker-schema-registry-unavailable.error.ts';
+import type { SchemaCompatibility } from './schema-compatibility.ts';
+
+/** How long one call of the registry may take without `timeoutMs`. */
+const TIMEOUT_MS = 10_000;
+
+/** What the registry answers, the parts read. */
+interface RegistryAnswer {
+  readonly id?: unknown;
+  readonly schema?: unknown;
+  readonly schemaType?: unknown;
+  readonly is_compatible?: unknown;
+  readonly messages?: unknown;
+  readonly message?: unknown;
+}
+
+/** A schema the registry keeps under an id. */
+export interface StoredSchema {
+  readonly schema: string;
+  /** `JSON`, `AVRO` or `PROTOBUF`; the API leaves it out for Avro. */
+  readonly schemaType: string;
+}
+
+/** What the registry says of a schema against the latest one of its subject. */
+export interface CompatibilityAnswer {
+  readonly isCompatible: boolean;
+  /** The subject has no schema yet, so nothing can break. */
+  readonly isNew: boolean;
+  readonly messages: readonly string[];
+}
+
+/** What a call is about, for its error. */
+interface CallSubject {
+  readonly op: string;
+  readonly topic?: string;
+  readonly subject?: string;
+}
+
+/**
+ * The calls of the Confluent Schema Registry REST API this package makes, through an `HttpClient`
+ * of `@leyyo/http`: the application's own by name, else one made from the address and the
+ * credentials. Every answer is mapped to the package's errors; no credential and no body of an
+ * answer goes into their params.
+ * @see Confluent Schema Registry API reference
+ */
+export class SchemaRegistryClient {
+  private _http: HttpClient | undefined;
+
+  /** Takes the name of the broker and the options; the HTTP client is made at the first call. */
+  constructor(
+    private readonly _connection: string,
+    private readonly _options: BrokerSchemaRegistryOptions,
+  ) {}
+
+  /**
+   * Registers a JSON Schema under the subject and answers its id; the same schema again answers
+   * the same id.
+   * @throws {BrokerSchemaIncompatibleError} When the subject's compatibility refuses it (409).
+   */
+  async register(topic: string, subject: string, schema: string): Promise<number> {
+    const about = { op: 'register', topic, subject };
+    const reply = await this._call(about, (http) =>
+      http.post<RegistryAnswer>(
+        `/subjects/${encodeURIComponent(subject)}/versions`,
+        { schemaType: 'JSON', schema },
+        { shouldReturnErrorStatus: true },
+      ),
+    );
+    if (reply.status === 409) {
+      throw new BrokerSchemaIncompatibleError({
+        connection: this._connection,
+        topic,
+        subject,
+        messages: this._messagesOf(reply.body?.message),
+      });
+    }
+    if (reply.status === 422) {
+      throw new DeveloperError(
+        'leyyo.broker.schema.refused-schema',
+        `The schema registry does not take the schema of ${topic}`,
+        {
+          connection: this._connection,
+          topic,
+          subject,
+          hint: 'The registry answered 422: it could not read the JSON Schema of the DTO, or it does not know the schema type JSON.',
+          fix: 'Check that the registry supports JSON Schema (Confluent Platform 5.5 or later, Apicurio Registry through /apis/ccompat/v7), and the DTO for a type the registry refuses.',
+        },
+      );
+    }
+    return this._idOf(this._ok(reply, about), about);
+  }
+
+  /** The id of a schema registered under the subject; `undefined` when the subject lacks it. */
+  async lookup(topic: string, subject: string, schema: string): Promise<number | undefined> {
+    const about = { op: 'lookup', topic, subject };
+    const reply = await this._call(about, (http) =>
+      http.post<RegistryAnswer>(
+        `/subjects/${encodeURIComponent(subject)}`,
+        { schemaType: 'JSON', schema },
+        { shouldReturnErrorStatus: true },
+      ),
+    );
+    return reply.status === 404 ? undefined : this._idOf(this._ok(reply, about), about);
+  }
+
+  /** The schema of an id; `undefined` when the registry has none. */
+  async byId(topic: string, id: number): Promise<StoredSchema | undefined> {
+    const about = { op: 'read', topic };
+    const reply = await this._call(about, (http) =>
+      http.get<RegistryAnswer>(`/schemas/ids/${String(id)}`, { shouldReturnErrorStatus: true }),
+    );
+    if (reply.status === 404) {
+      return undefined;
+    }
+    const body = this._ok(reply, about);
+    if (typeof body.schema !== 'string') {
+      throw this._unavailable(about, 'unexpected-answer');
+    }
+    // The API leaves the type out for Avro, its first one.
+    return {
+      schema: body.schema,
+      schemaType: typeof body.schemaType === 'string' ? body.schemaType : 'AVRO',
+    };
+  }
+
+  /** Whether the schema keeps the compatibility of its subject, against its latest schema. */
+  async compatibility(
+    topic: string,
+    subject: string,
+    schema: string,
+  ): Promise<CompatibilityAnswer> {
+    const about = { op: 'compatibility', topic, subject };
+    // Asked first: for a subject it does not know, Confluent's registry answers the comparison
+    // with 404 and Apicurio's with `is_compatible: true`; only the versions tell both apart.
+    const versions = await this._call(about, (http) =>
+      http.get<RegistryAnswer>(`/subjects/${encodeURIComponent(subject)}/versions`, {
+        shouldReturnErrorStatus: true,
+      }),
+    );
+    if (
+      versions.status === 404 ||
+      (Array.isArray(versions.body) && versions.body.length === 0 && versions.status === 200)
+    ) {
+      // No subject or no version yet: the first schema breaks nothing.
+      return { isCompatible: true, isNew: true, messages: [] };
+    }
+    this._ok(versions, about);
+    const reply = await this._call(about, (http) =>
+      http.post<RegistryAnswer>(
+        `/compatibility/subjects/${encodeURIComponent(subject)}/versions/latest`,
+        { schemaType: 'JSON', schema },
+        { query: { verbose: true }, shouldReturnErrorStatus: true },
+      ),
+    );
+    if (reply.status === 404) {
+      // Deleted between the two calls.
+      return { isCompatible: true, isNew: true, messages: [] };
+    }
+    const body = this._ok(reply, about);
+    if (typeof body.is_compatible !== 'boolean') {
+      throw this._unavailable(about, 'unexpected-answer');
+    }
+    return {
+      isCompatible: body.is_compatible,
+      isNew: false,
+      messages: this._messagesOf(body.messages),
+    };
+  }
+
+  /** Sets the compatibility of a subject. */
+  async setCompatibility(
+    topic: string,
+    subject: string,
+    compatibility: SchemaCompatibility,
+  ): Promise<void> {
+    const about = { op: 'config', topic, subject };
+    const reply = await this._call(about, (http) =>
+      http.put<RegistryAnswer>(
+        `/config/${encodeURIComponent(subject)}`,
+        { compatibility: compatibility.toUpperCase().replaceAll('-', '_') },
+        { shouldReturnErrorStatus: true },
+      ),
+    );
+    this._ok(reply, about);
+  }
+
+  /**
+   * Makes the call; a failure without an answer (the network, a timeout, an open circuit) is the
+   * unavailable error.
+   */
+  private async _call(
+    about: CallSubject,
+    call: (http: HttpClient) => Promise<HttpResponse<RegistryAnswer>>,
+  ): Promise<HttpResponse<RegistryAnswer | null | undefined>> {
+    const http = this._client();
+    try {
+      return await call(http);
+    } catch (e) {
+      if (e instanceof DeveloperError) {
+        throw e;
+      }
+      throw BrokerSchemaRegistryUnavailableError.from(e, {
+        connection: this._connection,
+        ...about,
+      });
+    }
+  }
+
+  /** The body of a 2xx answer; any other status is an error of the registry. */
+  private _ok(
+    reply: HttpResponse<RegistryAnswer | null | undefined>,
+    about: CallSubject,
+  ): RegistryAnswer {
+    if (reply.status === 401 || reply.status === 403) {
+      throw new BrokerSchemaRegistryAuthenticationError({
+        connection: this._connection,
+        ...about,
+        status: reply.status,
+      });
+    }
+    if (reply.status < 200 || reply.status >= 300) {
+      throw this._unavailable(about, 'error-status', reply.status);
+    }
+    return reply.body ?? {};
+  }
+
+  private _idOf(body: RegistryAnswer, about: CallSubject): number {
+    if (typeof body.id !== 'number' || !Number.isSafeInteger(body.id) || body.id < 1) {
+      throw this._unavailable(about, 'unexpected-answer');
+    }
+    return body.id;
+  }
+
+  private _unavailable(
+    about: CallSubject,
+    reason: string,
+    status?: number,
+  ): BrokerSchemaRegistryUnavailableError {
+    return new BrokerSchemaRegistryUnavailableError({
+      connection: this._connection,
+      ...about,
+      reason,
+      ...(status === undefined ? {} : { status }),
+    });
+  }
+
+  /** What the registry said of a difference, as short texts. */
+  private _messagesOf(said: unknown): readonly string[] {
+    const list = Array.isArray(said) ? said : said === undefined || said === null ? [] : [said];
+    return list
+      .filter((m): m is string => typeof m === 'string')
+      .slice(0, 20)
+      .map((m) => m.slice(0, 500));
+  }
+
+  /**
+   * The HTTP client: the application's by name (looked up at every call), else one of its own,
+   * made once.
+   * @throws {DeveloperError} `leyyo.broker.schema.no-address`,
+   * `leyyo.broker.schema.two-credentials`, `leyyo.broker.schema.no-password`.
+   */
+  private _client(): HttpClient {
+    const { client, url, user, password, token } = this._options;
+    if (client !== undefined) {
+      return httpClients.get(client);
+    }
+    if (this._http !== undefined) {
+      return this._http;
+    }
+    const fields = { connection: this._connection };
+    if (url === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.schema.no-address',
+        `The schema registry of the broker ${this._connection} has no address`,
+        {
+          ...fields,
+          hint: 'The registry is reached through its url, or through an HTTP client the application attached for it.',
+          fix: "Set BROKER_SCHEMA_REGISTRY_URL (https://registry.example.com, or .../apis/ccompat/v7 for Apicurio), give { url } to .configure(...), or name an attached client: { client: 'registry' }.",
+        },
+      );
+    }
+    if (token !== undefined && (user !== undefined || password !== undefined)) {
+      throw new DeveloperError(
+        'leyyo.broker.schema.two-credentials',
+        `The schema registry of the broker ${this._connection} has a token and a user`,
+        {
+          ...fields,
+          hint: 'A request carries one Authorization header: Basic of the user and the password, or Bearer of the token.',
+          fix: 'Keep BROKER_SCHEMA_REGISTRY_USER and BROKER_SCHEMA_REGISTRY_PASSWORD, or BROKER_SCHEMA_REGISTRY_TOKEN, not both.',
+        },
+      );
+    }
+    if ((user === undefined) !== (password === undefined)) {
+      throw new DeveloperError(
+        'leyyo.broker.schema.no-password',
+        `The schema registry of the broker ${this._connection} has a user or a password, not both`,
+        {
+          ...fields,
+          hint: 'HTTP Basic authentication needs the user and the password together.',
+          fix: 'Set both BROKER_SCHEMA_REGISTRY_USER and BROKER_SCHEMA_REGISTRY_PASSWORD, or neither.',
+        },
+      );
+    }
+    const insecure = this._options.insecure;
+    this._http = new HttpClient({
+      name: `schema-registry-${this._connection}`,
+      baseUrl: url,
+      timeoutMs: this._options.timeoutMs ?? TIMEOUT_MS,
+      // A third party: none of the call's context goes to it.
+      audience: 'external',
+      ...(user !== undefined && password !== undefined ? { basicAuth: { user, password } } : {}),
+      ...(token === undefined
+        ? {}
+        : { signer: () => Promise.resolve({ Authorization: `Bearer ${token}` }) }),
+      ...(insecure?.reason === undefined ? {} : { insecure }),
+    });
+    return this._http;
+  }
+}

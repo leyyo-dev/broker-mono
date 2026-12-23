@@ -8,6 +8,7 @@ import {
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 import { BrokerRelayed } from './broker-relayed.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
+import { brokerPayloadChecks } from './payload-check.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
 import { brokerRelay } from './relay.ts';
 
@@ -81,6 +82,7 @@ class BrokerPoolImpl extends DataSourcePoolImpl<BrokerBase, BrokerHook> {
   override $testReset(): void {
     this._relayed.clear();
     brokerEventLedgers.$testReset();
+    brokerPayloadChecks.$testReset();
     super.$testReset();
   }
 

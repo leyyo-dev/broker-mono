@@ -1,0 +1,11 @@
+import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
+import { FQN } from '../namespace.ts';
+
+/**
+ * A received message carries no `Schema-Id` header where one is required, or one that is not a
+ * whole number of 1 or more (422); trying it again does not help, so it goes to the dead letters.
+ */
+@ErrorDef(FQN, {
+  message: 'A message of {{topic}} on broker {{connection}} has no valid Schema-Id',
+})
+export class BrokerSchemaIdInvalidError extends UnprocessableContentError {}

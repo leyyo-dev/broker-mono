@@ -11,11 +11,14 @@ import {
   type AnyClass,
   type Container,
   type IoOptions,
+  messagingPolicyTool,
   type MessagingTarget,
+  type TypeInput,
   type UniversalDecorator,
   typeRecords,
 } from '@leyyo/core';
-import type { PublishInput } from './base.ts';
+import { BROKER_DEFAULT_NAME, type PublishInput } from './base.ts';
+import type { BrokerPublishedEvent } from './payload-check.ts';
 import { brokers } from './pool.ts';
 import { brokerRelay } from './relay.ts';
 
@@ -136,6 +139,14 @@ export interface ProducerPool {
    * @throws {DeveloperError} `leyyo.broker.not-found`, `leyyo.core.messaging.not-allowed`.
    */
   declare(container?: Container): void;
+  /**
+   * The events the `@Publish` methods of the `@Producer` classes of `container` (the global one by
+   * default) declare: the topic, the data version and the type of the payload (`@Input`, else the
+   * method's recorded input), for what describes or registers them, such as a schema registry
+   * (broker-11). An event several methods publish is listed once per method. The broker is the
+   * name the producer gives (`main` without one), attached or not.
+   */
+  events(container?: Container): readonly BrokerPublishedEvent[];
 }
 
 class ProducerPoolImpl implements ProducerPool {
@@ -149,6 +160,35 @@ class ProducerPoolImpl implements ProducerPool {
         broker.declare((entry.options as PublishSpec).topic);
       }
     }
+  }
+
+  events(container: Container = globalContainer): readonly BrokerPublishedEvent[] {
+    const inputDef = registry.find('leyyo.core.Input');
+    const out: BrokerPublishedEvent[] = [];
+    for (const cls of container.classesBy(producerDef)) {
+      const [host] = registry.decoratorsOf(cls, { def: producerDef });
+      const broker = (host?.options as ProducerOptions | undefined)?.broker ?? BROKER_DEFAULT_NAME;
+      for (const entry of registry.decoratorsOf(cls, { def: publishDef })) {
+        const member = entry.member ?? '';
+        const spec = entry.options as PublishSpec;
+        const [input] =
+          inputDef === undefined ? [] : registry.decoratorsOf(cls, { def: inputDef, member });
+        const given = (input?.options as IoOptions | undefined)?.type;
+        // As the publishing method checks its data: `@Input`, else the recorded input.
+        const recorded =
+          given === undefined ? typeRecords.signatureOf(cls, member)?.input : undefined;
+        const type: TypeInput | undefined =
+          given ?? (recorded === 'void' || recorded === 'undefined' ? undefined : recorded);
+        out.push({
+          broker,
+          topic: messagingPolicyTool.nameOf(spec.topic),
+          dataVersion: spec.dataVersion ?? 1,
+          type,
+          source: `${cls.name}.${member}`,
+        });
+      }
+    }
+    return out;
   }
 }
 

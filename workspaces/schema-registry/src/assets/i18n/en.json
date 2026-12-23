@@ -1,0 +1,19 @@
+{
+  "leyyo.broker.schema.SchemaCompatibility": {
+    "backward": "The new schema reads what the last one wrote",
+    "backward-transitive": "The new schema reads what every earlier one wrote",
+    "forward": "The last schema reads what the new one writes",
+    "forward-transitive": "Every earlier schema reads what the new one writes",
+    "full": "Backward and forward with the last schema",
+    "full-transitive": "Backward and forward with every earlier schema",
+    "none": "Not checked"
+  },
+  "leyyo.broker.schema.error": {
+    "BrokerSchemaRegistryUnavailableError": "The schema registry of broker {{connection}} is unavailable ({{op}})",
+    "BrokerSchemaRegistryAuthenticationError": "The schema registry of broker {{connection}} refused the credentials or a grant ({{op}})",
+    "BrokerSchemaIncompatibleError": "The schema of {{topic}} is not compatible with the schemas of the subject {{subject}}",
+    "BrokerSchemaUnknownError": "The schema registry of broker {{connection}} does not know the schema of {{topic}}",
+    "BrokerSchemaIdInvalidError": "A message of {{topic}} on broker {{connection}} has no valid Schema-Id",
+    "BrokerSchemaTypeUnsupportedError": "The schema {{schemaId}} of {{topic}} is {{schemaType}}, not a JSON Schema"
+  }
+}

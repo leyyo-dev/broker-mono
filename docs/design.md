@@ -21,16 +21,17 @@ this file gathers the reasons.
 
 ## 2. Packages
 
-| Folder                | Package                  | Class                | Library                                         |
-| --------------------- | ------------------------ | -------------------- | ----------------------------------------------- |
-| `workspaces/base`     | `@leyyo/broker`          | `BrokerBase`         | none                                            |
-| `workspaces/records`  | `@leyyo/broker-records`  | `BrokerInboxRecords` | `@leyyo/record` (a peer)                        |
-| `workspaces/kafka`    | `@leyyo/broker-kafka`    | `BrokerKafka`        | `@confluentinc/kafka-javascript` (KafkaJS API)  |
-| `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | `BrokerRabbitmq`     | `rabbitmq-client`                               |
-| `workspaces/nats`     | `@leyyo/broker-nats`     | `BrokerNats`         | `@nats-io/transport-node`, `@nats-io/jetstream` |
-| `workspaces/aws`      | `@leyyo/broker-aws`      | `BrokerAws`          | `@aws-sdk/client-sns`, `@aws-sdk/client-sqs`    |
-| `workspaces/gcp`      | `@leyyo/broker-gcp`      | `BrokerGcp`          | `@google-cloud/pubsub`                          |
-| `workspaces/azure`    | `@leyyo/broker-azure`    | `BrokerAzure`        | `@azure/service-bus`                            |
+| Folder                       | Package                         | Class                  | Library                                                |
+| ---------------------------- | ------------------------------- | ---------------------- | ------------------------------------------------------ |
+| `workspaces/base`            | `@leyyo/broker`                 | `BrokerBase`           | none                                                   |
+| `workspaces/records`         | `@leyyo/broker-records`         | `BrokerInboxRecords`   | `@leyyo/record` (a peer)                               |
+| `workspaces/schema-registry` | `@leyyo/broker-schema-registry` | `BrokerSchemaRegistry` | `@leyyo/http`, `@leyyo/doc`, `@leyyo/rule-zod` (peers) |
+| `workspaces/kafka`           | `@leyyo/broker-kafka`           | `BrokerKafka`          | `@confluentinc/kafka-javascript` (KafkaJS API)         |
+| `workspaces/rabbitmq`        | `@leyyo/broker-rabbitmq`        | `BrokerRabbitmq`       | `rabbitmq-client`                                      |
+| `workspaces/nats`            | `@leyyo/broker-nats`            | `BrokerNats`           | `@nats-io/transport-node`, `@nats-io/jetstream`        |
+| `workspaces/aws`             | `@leyyo/broker-aws`             | `BrokerAws`            | `@aws-sdk/client-sns`, `@aws-sdk/client-sqs`           |
+| `workspaces/gcp`             | `@leyyo/broker-gcp`             | `BrokerGcp`            | `@google-cloud/pubsub`                                 |
+| `workspaces/azure`           | `@leyyo/broker-azure`           | `BrokerAzure`          | `@azure/service-bus`                                   |
 
 - `@leyyo/core` is a peer dependency of every package; `@leyyo/broker` is a peer dependency of
   every driver. The library of a driver is installed by that driver only.
@@ -265,6 +266,9 @@ this file gathers the reasons.
 - Every event ledger (the inbox) runs `ledgerSuite` of `@leyyo/broker-testing` (broker-503): the
   memory and cache ledgers of the base always, the records ledger on the memory record store
   always and on PostgreSQL and MySQL when their keys are set.
+- The schema registry runs on a fake of the Confluent REST API always and on a real registry
+  when `BROKER_SCHEMA_REGISTRY_URL` is set (`ly-schema-registry`, Apicurio Registry through its
+  `ccompat` API), with subjects of its own run that it deletes.
 - `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
   runs on a driver against a local server, as it will in production.
 
@@ -509,3 +513,72 @@ Each driver's README has its options, its mapping and its errors. The choices:
     - The cache ledger's key joins the names with `:`; an event id or a group containing `:`
       could in theory meet another event there. Left as it is (keys in use); the records key
       cannot.
+27. **A schema registry: JSON Schema over the Confluent API, the id in a header** (2026-12-23,
+    broker-11; scope and choices decided by Claude's proposal, to be confirmed by the user).
+    `@leyyo/broker-schema-registry` (experimental, 0.1.0) registers the schema of every event,
+    writes its id into each message and lets a consumer check payloads against it.
+    - **Scope of the round.** The Confluent Schema Registry REST API, which Apicurio Registry
+      serves too (`/apis/ccompat/v7`), as do Redpanda and Karapace. AWS Glue has another API and
+      is left out. JSON Schema only: the DTOs are classes of `@leyyo/core` (not zod schemas, as
+      the task's wording assumed), and `@leyyo/doc` already turns them into JSON Schema for
+      OpenAPI and AsyncAPI, so the registry gets the same schema from the same source of truth.
+      Avro and Protobuf need a mapping from the DTO that loses what they cannot say (lengths,
+      patterns, formats, unions told apart by a field) and a binary payload no driver carries
+      (`WireMessage.value` is a text); left for later.
+    - **A seam in the base, not code in the drivers.** `BrokerPayloadCheck` (`prepare`,
+      `outgoing`, `incoming`) per broker name in `brokerPayloadChecks`, shaped like
+      `brokerEventLedgers`. The base had no place between a publish and the wire or between the
+      wire and the handler; a wrapper around `publish` would have missed the `@Publish` methods
+      and the isolated workers. The base knows nothing of registries.
+    - **The id travels in the `schema-id` header, not in the Confluent wire format.** Weighed:
+      the wire format (a magic byte and four bytes of id in front of the payload) is what
+      Confluent's deserializers read, so non-Leyyo Kafka consumers built on them would understand
+      the messages. But it changes the bytes of the payload on every transport (RabbitMQ, NATS,
+      SNS/SQS, Pub/Sub and Service Bus consumers read plain JSON today), breaks CloudEvents
+      structured mode, the dead letters and their replay for anyone reading them as JSON, and
+      needs binary values that `WireMessage` does not have. A header costs none of that, works
+      the same on all six drivers, and a consumer that ignores it loses nothing. The wire format
+      stays possible later as an option of the Kafka driver, once values may be bytes.
+    - **Subjects.** `<topic>-value` (Confluent's `TopicNameStrategy`) for data version 1,
+      `<topic>.v<n>-value` for a later one: a new `dataVersion` is a breaking change by
+      definition (decision 4), which the subject of the first version would refuse under any
+      compatibility mode; `subjectOf` in code renames them.
+    - **Registered at start, by default.** A schema the registry refuses (409) ends the start
+      with `BrokerSchemaIncompatibleError`: a build that breaks its consumers never publishes.
+      A registry that is unreachable does not end the start, as a broker that is down does not
+      since broker-308; the event is registered by its first publish, which fails with
+      `BrokerSchemaRegistryUnavailableError` and sends nothing until then. A message of a
+      declared event never goes without its id; a kept id needs no registry. Weighed against
+      registering only in a pipeline: the default must work without a pipeline step, and the
+      registry's own compatibility mode is the guard either way. `shouldRegister: false` with
+      `leyyo run broker.schema-check --register` is there for services that get no write grant.
+    - **The check before a deploy is a task**, `broker.schema-check`, defined with
+      `tasks.define` like `broker.replay` (the `@Command` decorator of the core is not what this
+      repository uses for its tasks), over `SchemaRegistryCheck.compatibility(...)`.
+    - **Validation on the consumer is opt-in** (`shouldValidate`), since the handler's `@Input`
+      already checks the payload against the reader's DTO, and it costs a read per new id. The
+      JSON Schema read from the registry is turned into a validator by `z.fromJSONSchema` of
+      `@leyyo/rule-zod` (zod 4), so no second validation library enters (`ajv` is banned by the
+      `zod` rule) and a failing payload is the `ValidationError` of `@leyyo/core`, which the
+      base already sends to the dead letters untried. An unknown id, a schema that is not JSON
+      and an invalid id are errors of their own, final too; only the registry being down (503)
+      is a failed try. Unknown ids are remembered for 5 minutes (the negative cache of `cas`),
+      schemas by id up to `maxSchemas`.
+    - **The class of the payload is written at the root of the schema.** `SchemaBuilder` refers
+      to it (`$ref` to `$defs/<name>`); Apicurio Registry 3.4.1 then answered
+      `is_compatible: true` for a changed DTO whose class had another name, since it compares
+      definition by definition. With the root inlined the name of the class is not in the
+      schema. Nested DTOs stay named definitions; renaming one still hides its changes from
+      such a registry (in the README's edge cases).
+    - **Whether a subject is new is asked from its versions**, not from the comparison: for an
+      unknown subject Confluent's registry answers the comparison with 404, Apicurio's with
+      `is_compatible: true`.
+    - **HTTP through `@leyyo/http`**, as `@leyyo/protect-vault` does: an own `HttpClient` from
+      `BROKER_SCHEMA_REGISTRY_URL` with Basic credentials (`basicAuth`) or a bearer token (a
+      `signer`, since `tokenProvider` is for services of the same system), `audience: 'external'`
+      so none of the call's context reaches the registry, or the application's own client by
+      name. Error answers are read with `shouldReturnErrorStatus`, so the registry's 404 and 409
+      become the package's own classes and no body of an answer reaches a log.
+    - **Not done.** Avro, Protobuf, the wire format, Glue, schema references, a health check and
+      metrics of its own, a registration by `leyyo-build` at build time, Confluent's own registry
+      as a test server (the fake follows its documented answers).

@@ -961,6 +961,54 @@ it in milliseconds and one on a real server waits.
 
 **broker-u519** broker-t504, broker-t505, broker-t506, broker-t507, broker-t508, broker-t509, broker-t510
 
+## The schema of every event in a registry, its id in each message
+
+**Situation.** An event is a contract between teams that deploy on their own. A producer changes
+a field of its DTO, its tests pass, and the consumers of three other services fail on the next
+message, in production. A schema registry holds the schema of each event, refuses a change that
+breaks the agreed compatibility, and lets a consumer know exactly which schema a message was
+written with.
+
+**In NestJS.** The Kafka transport has no registry support. Teams add
+`@kafkajs/confluent-schema-registry`, write the schema of each event a second time (Avro or JSON
+Schema next to the DTO class), encode and decode by hand in every producer and handler, and wire
+a compatibility check into the pipeline themselves; it is tied to Kafka.
+
+**What Leyyo offers.** `@leyyo/broker-schema-registry`, one setup line next to the broker's:
+
+```ts
+BrokerSchemaRegistry.create().configure(BROKER_SCHEMA_REGISTRY_CONFIG).attach();
+```
+
+The producers and listeners stay as they are. At start the JSON Schema of the DTO of every
+`@Publish` method is registered under `<topic>-value`; every message carries the id of its schema
+in the `Schema-Id` header; with `shouldValidate` a consumer checks each payload against the
+schema of that id; `leyyo run broker.schema-check` asks the registry before a deploy.
+
+**What it brings.**
+
+- No second schema: it comes from the DTO, the same one the AsyncAPI document shows
+  (broker-t523, broker-t530).
+- A build that breaks its consumers does not start, and the pipeline says so before the deploy,
+  with what the registry found (broker-t524, broker-t528, broker-t531).
+- A message of a declared event never goes without its id: with the registry down a first
+  publish fails and sends nothing, while events whose id is kept go on (broker-t525).
+- A payload that does not fit, an unknown id and a schema of another kind go to the dead letters
+  with their own error, without a further try; the consumer keeps running (broker-t526).
+- The same on Kafka, RabbitMQ, NATS, SNS/SQS, Pub/Sub and Service Bus: the id is a header, the
+  payload stays plain JSON (broker-t520, broker-t521, broker-t522).
+- Basic credentials or a bearer token from the config, never in a log or an error; services
+  without a write grant only look their ids up (broker-t527, broker-t528, broker-t529).
+
+**Why it is shaped this way.** The id is in a header, not in the Confluent wire format in front
+of the payload: that format would change the bytes for every transport and every consumer that
+reads plain JSON, and Confluent's deserializers are the only readers it would add. The registry
+speaks the Confluent REST API because Confluent, Apicurio, Redpanda and Karapace all serve it.
+JSON Schema, because the DTOs already have one; Avro and Protobuf would need a second mapping
+that loses the DTO's rules.
+
+**broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531
+
 ## At parity with NestJS
 
 - Kafka (and Redpanda) and RabbitMQ publish and subscribe, consumer groups and named connections

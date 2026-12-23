@@ -519,6 +519,43 @@ script on Redis, `cas` on memcached): the key goes only while it still holds tha
 delivery that outran its claim never frees the claim another delivery took since (broker-t458 to
 broker-t460).
 
+### Payload checks
+
+A broker may ask something outside the service about its payloads (broker-11): a schema registry
+is the first use (`@leyyo/broker-schema-registry`). `brokerPayloadChecks.attach('main', check)`
+gives the broker `main` a `BrokerPayloadCheck`; a broker has one, a second is
+`leyyo.broker.payload-check-taken` (broker-t520).
+
+```ts
+import { brokerPayloadChecks, type BrokerPayloadCheck } from '@leyyo/broker';
+
+const check: BrokerPayloadCheck = {
+  prepare: (events) => registry.registerAll(events),
+  outgoing: async (topic, { data, dataVersion }) => ({ 'schema-id': await registry.idOf(topic) }),
+  incoming: (topic, { data, dataVersion, headers }) =>
+    registry.validate(headers['schema-id'], data),
+};
+brokerPayloadChecks.attach('main', check);
+```
+
+- `prepare(events)` (optional) runs once at bootstrap, after the producers are declared, with the
+  events of the `@Publish` methods of the broker: `{ broker, topic, dataVersion, type, source }`,
+  `type` being the `@Input` of the method, else its recorded input, else `undefined`. A rejection
+  ends the start. A task (`leyyo run`) prepares nothing. `producers.events(container?)` gives the
+  same list to code of the service (broker-t522).
+- `outgoing(topic, payload)` runs before a message is written. The headers it answers go with the
+  message: they win over the caller's own of the same name, never over the broker's
+  (`RESERVED_HEADERS`). A rejection fails the publish, and nothing of the call is sent, also not
+  the messages of a `publishMany` that passed (broker-t520).
+- `incoming(topic, payload)` runs before every try of a received message, in the context of the
+  try and within its `handlerTimeoutMs`. A rejection with a `ServiceUnavailableError` of
+  `@leyyo/core` (503) is a failed try, tried again like a failing handler; any other rejection
+  sends the message to the dead letters without a further try, as a `ValidationError` of the
+  handler does. A dead letter is not checked (broker-t521).
+- Leyyo's own topics (`leyyo.*`, the hook transport) are outside the check. In an isolated worker
+  a publish goes to the main thread, where the check runs.
+- `brokers.$testReset()` forgets the checks.
+
 ### Producers in an isolated worker
 
 A class marked `@Isolated()` of `@leyyo/core` runs its calls in a worker of their own (the README
@@ -1233,6 +1270,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.not-found`               | No broker of this name                                                                   |
 | `leyyo.broker.not-push`                | The consumer takes its messages from the broker itself                                   |
 | `leyyo.core.setup.repeated-option`     | .${method}() can be called once on a broker setup                                        |
+| `leyyo.broker.payload-check-taken`     | The broker ${name} has a payload check attached already                                  |
 | `leyyo.broker.replay.invalid-argument` | broker.replay does not take ${arg}                                                       |
 | `leyyo.broker.request-inbound`         | The listener ${entry.name} consumes on ${entry.broker}, which opens a client per request |
 | `leyyo.broker.request-inbound`         | ${driver} (${this.name}) opens a client per request, so subscribe cannot pull on it      |
