@@ -5,6 +5,7 @@ import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerNats, natsCall } from '@leyyo/broker-nats';
 import { jetstreamManager } from '@nats-io/jetstream';
 import { connect } from '@nats-io/transport-node';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server with JetStream when BROKER_NATS_SERVERS is set (locally `ly-nats`,
 // `127.0.0.1:44222`); skipped otherwise. Every run uses streams of its own and deletes them (with
@@ -24,6 +25,11 @@ async function dropStreams(topics: readonly string[]): Promise<void> {
 describe.skipIf(servers === undefined)(
   'nats',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-nats',
+      target: 'NATS 2 (nats:2)',
+      kind: 'container',
+    });
     brokerSuite(
       2,
       async (prefix) => {

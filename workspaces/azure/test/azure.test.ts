@@ -3,6 +3,7 @@ import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerAzure } from '@leyyo/broker-azure';
 import { serviceBus } from '@leyyo/broker-azure/sdk';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against Service Bus (or its emulator) when BROKER_AZURE_CONNECTION_STRING is set;
 // BROKER_AZURE_ADMIN_CONNECTION_STRING gives the emulator's management port. Skipped otherwise.
@@ -10,10 +11,17 @@ import { serviceBus } from '@leyyo/broker-azure/sdk';
 const env = testTool.envOf('BROKER_AZURE');
 const connectionString = env['connectionString'];
 const adminConnectionString = env['adminConnectionString'] ?? connectionString ?? '';
+// The catalog has no Service Bus: the connection string says whether it is the emulator.
+const IS_EMULATOR = /(^|;)\s*UseDevelopmentEmulator\s*=\s*[^;\s]/.test(connectionString ?? '');
 
 describe.skipIf(connectionString === undefined)(
   'azure',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-azure',
+      target: IS_EMULATOR ? 'Azure Service Bus emulator' : 'Azure Service Bus',
+      kind: IS_EMULATOR ? 'emulator' : 'account',
+    });
     brokerSuite(
       2,
       async (prefix) => {

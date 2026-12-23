@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-records",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The inbox of the Leyyo broker's consumers on the system records of @leyyo/record: an event ledger in one collection of any record store, claimed by an insert, measured by the store's clock",
   "keywords": [
     "leyyo",

@@ -16,6 +16,7 @@ import {
   type SchemaRegistryCheck,
 } from '@leyyo/broker-schema-registry';
 import { OrderCreated, OrderCreatedChanged } from './fixtures/registry-memory.ts';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real registry that serves the Confluent Schema Registry API when
 // BROKER_SCHEMA_REGISTRY_URL is set (the ly-schema-registry container of leyyo/docker-compose:
@@ -99,6 +100,12 @@ afterAll(async () => {
 describe.skipIf(liveUrl === undefined)(
   'a real schema registry (BROKER_SCHEMA_REGISTRY_URL)',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-schema-registry',
+      target:
+        'Apicurio Registry 3.4.1, Confluent Schema Registry API /apis/ccompat/v7 (apicurio/apicurio-registry:3.4)',
+      kind: 'container',
+    });
     test('[broker-t530] the JSON Schema of a DTO is registered under <topic>-value and read back as JSON; the same schema again has the same id; a message carries the id, and a consumer checks the payload against the schema of that id', async () => {
       const { broker, check } = await open(
         'main',

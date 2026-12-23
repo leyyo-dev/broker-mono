@@ -6,6 +6,7 @@ import { BrokerUnavailableError } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerRabbitmq } from '@leyyo/broker-rabbitmq';
 import { Connection } from 'rabbitmq-client';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real server when BROKER_RABBITMQ_URL is set (locally `ly-rabbitmq`, the URL of its
 // Env block in the leyyo catalog, leyyo/docker-compose); skipped otherwise. Every run uses exchanges and queues of its own
@@ -15,6 +16,11 @@ const url = testTool.envOf('BROKER_RABBITMQ')['url'];
 describe.skipIf(url === undefined)(
   'rabbitmq',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-rabbitmq',
+      target: 'RabbitMQ 4 (rabbitmq:4-management)',
+      kind: 'container',
+    });
     brokerSuite(
       2,
       async (prefix) => {
@@ -49,6 +55,11 @@ describe.skipIf(url === undefined)(
 );
 
 describe.skipIf(url === undefined)('the channel of running messages', () => {
+  vitestKit.useRealRun({
+    package: '@leyyo/broker-rabbitmq',
+    target: 'RabbitMQ 4 (rabbitmq:4-management)',
+    kind: 'container',
+  });
   /**
    * Closes the client connections of the broker on the server, through the management API: those
    * whose name (`<service>.<broker>`) ends with `.<broker>`.

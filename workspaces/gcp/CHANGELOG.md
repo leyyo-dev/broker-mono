@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.41 (2026-12-23)
+
+tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)
+
 ## 2.0.40 (2026-12-16)
 
 Errors about a connection carry connection, driver and op (dsr.10.4)

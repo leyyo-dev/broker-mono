@@ -4,14 +4,24 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers as brokersPool } from '@leyyo/broker';
 import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerKafka, kafkaCall } from '@leyyo/broker-kafka';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real cluster when BROKER_KAFKA_BROKERS is set (locally `ly-kafka-test`,
 // `localhost:39095`); skipped otherwise. Every run uses topics of its own and deletes them at the end.
 const brokers = testTool.envOf('BROKER_KAFKA')['brokers'];
+// The catalog runs two servers of the Kafka protocol: `ly-redpanda` is the one on port 49092.
+const REAL_RUN_TARGET = (brokers ?? '').includes(':49092')
+  ? 'Redpanda v26.2.7 (redpandadata/redpanda:v26.2.7)'
+  : 'Apache Kafka 4.1.0 (apache/kafka:4.1.0)';
 
 describe.skipIf(brokers === undefined)(
   'kafka',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-kafka',
+      target: REAL_RUN_TARGET,
+      kind: 'container',
+    });
     test('[broker-t428] a replacement consumer reads an uncommitted record after deferred poll startup fails', async () => {
       const prefix = 'recover' + String(process.pid) + 'x' + String(Date.now());
       const topic = prefix + '.work';

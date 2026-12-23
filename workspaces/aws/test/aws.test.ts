@@ -3,6 +3,7 @@ import { testTool } from '@leyyo/core/testing';
 import { brokerSuite } from '@leyyo/broker-testing';
 import { BrokerAws } from '@leyyo/broker-aws';
 import { sns, sqs } from '@leyyo/broker-aws/sdk';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against LocalStack (or another AWS endpoint) when BROKER_AWS_ENDPOINT is set, e.g.
 // `ly-localstack`, `http://127.0.0.1:34566`; skipped otherwise. Every run uses topics and queues of its own and
@@ -18,6 +19,11 @@ const config = {
 describe.skipIf(endpoint === undefined)(
   'aws',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-aws',
+      target: 'LocalStack (localstack/localstack:latest)',
+      kind: 'emulator',
+    });
     brokerSuite(
       2,
       async (prefix) => {

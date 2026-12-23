@@ -9,6 +9,7 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { ledgerSuite } from '@leyyo/broker-testing';
 import { recordsEventLedger } from '../src/records-event-ledger.ts';
+import { vitestKit } from '@leyyo/test/vitest';
 
 // The records ledger on real servers, each when its keys are set (the keys of the drivers'
 // configs); skipped otherwise. Each run makes a place of its own (a schema, a database) and
@@ -68,6 +69,11 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
 describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
   'postgres',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-records',
+      target: 'PostgreSQL 16 (postgres:16-alpine)',
+      kind: 'container',
+    });
     serverSuite('postgres', async (place) => {
       const prefix = place.replaceAll('_', '-');
       const database = SqlPostgres.create(`${prefix}-db`).configure(sql('SQL_POSTGRES')).attach();
@@ -90,6 +96,11 @@ describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
 describe.skipIf(testTool.envOf('SQL_MYSQL')['host'] === undefined)(
   'mysql',
   () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/broker-records',
+      target: 'MySQL 8.4 (mysql:8.4)',
+      kind: 'container',
+    });
     serverSuite('mysql', async (place) => {
       const prefix = place.replaceAll('_', '-');
       const database = SqlMysql.create(`${prefix}-db`).configure(sql('SQL_MYSQL')).attach();

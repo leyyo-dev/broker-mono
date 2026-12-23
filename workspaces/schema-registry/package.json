@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-schema-registry",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Schema registry for the Leyyo broker: the JSON Schema of an event's DTO registered through the Confluent Schema Registry API (Apicurio too), its id in the Schema-Id header of every message, payloads checked against it on the consumer",
   "keywords": [
     "leyyo",
