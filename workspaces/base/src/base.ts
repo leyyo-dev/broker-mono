@@ -57,6 +57,7 @@ import {
   createMemoryEventLedger,
   type BrokerEventLedger,
 } from './event-ledger.ts';
+import { brokerEventLedgers } from './event-ledgers.ts';
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
@@ -120,7 +121,8 @@ export interface BrokerOptions {
   /**
    * The name of the cache connection of `@leyyo/cache` (an optional peer) that keeps the events
    * the listeners finished (outbox-65), shared by every pod; `BROKER_EVENT_LEDGER` when missing,
-   * else the memory of the process, which drops a second copy only when the same pod takes it.
+   * else the memory of the process, which drops a second copy only when the same pod takes it. A
+   * ledger attached to the broker's name (`brokerEventLedgers.attach`) wins over all of them.
    */
   readonly eventLedger?: string | undefined;
   /**
@@ -2824,18 +2826,24 @@ export abstract class BrokerBase<
   }
 
   /**
-   * Where the broker remembers the events of its listeners: the cache connection `eventLedger`
-   * names (or `BROKER_EVENT_LEDGER`), else the memory of the process. Made once.
+   * Where the broker remembers the events of its listeners: the ledger attached to its name
+   * (`brokerEventLedgers`), else the cache connection `eventLedger` names (or
+   * `BROKER_EVENT_LEDGER`), else the memory of the process. Made once.
    * @throws {DeveloperError} `leyyo.broker.event-ledger-missing` without `@leyyo/cache`;
    * `leyyo.cache.not-found` for a cache never attached.
    */
   private _eventLedger(): Promise<BrokerEventLedger> {
     if (this._brokerLedger === undefined) {
+      const attached = brokerEventLedgers.find(this.name);
       const name = this.resolved().eventLedger ?? this._areaSettings()?.eventLedger;
-      const made =
-        name === undefined
-          ? Promise.resolve(createMemoryEventLedger())
-          : createCacheEventLedger(this.name, name, this.tech);
+      let made: Promise<BrokerEventLedger>;
+      if (attached !== undefined) {
+        made = Promise.resolve(attached);
+      } else if (name === undefined) {
+        made = Promise.resolve(createMemoryEventLedger());
+      } else {
+        made = createCacheEventLedger(this.name, name, this.tech);
+      }
       // A failed one is made again on its next use (the cache may be attached later in a test).
       this._brokerLedger = made.catch((e: unknown) => {
         this._brokerLedger = undefined;

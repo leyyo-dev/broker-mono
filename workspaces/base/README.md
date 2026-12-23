@@ -468,6 +468,46 @@ BrokerKafka.create()
   .attach();
 ```
 
+- A ledger of the service's own (broker-433): `brokerEventLedgers.attach('main', ledger)` gives
+  the broker `main` any `BrokerEventLedger` (a table of the service, a records store), and wins
+  over `eventLedger`; `brokerEventLedgers.attachMemory('main')` keeps one broker in memory while
+  `BROKER_EVENT_LEDGER` names a cache for the others. Attach at start, before the listeners
+  subscribe: a broker asks for its ledger once. A second ledger for a broker is
+  `leyyo.broker.event-ledger-taken` (broker-t498).
+
+```ts
+import { brokerEventLedgers, type BrokerEventLedger } from '@leyyo/broker';
+
+const ledger: BrokerEventLedger = {
+  // One atomic write: of two pods only one gets a claim (an insert that fails on its key, a
+  // compare-and-set). `undefined`: the event is finished or held, the message is dropped.
+  claim: (topic, group, eventId, holdMs) => inbox.claim(topic, group, eventId, holdMs),
+  // The message was settled: remember the event for `windowMs`.
+  finish: (topic, group, eventId, windowMs) => inbox.finish(topic, group, eventId, windowMs),
+  // The message comes again: free the event, only while it still holds this claim.
+  release: (topic, group, eventId, claim) => inbox.release(topic, group, eventId, claim),
+};
+brokerEventLedgers.attach('main', ledger);
+```
+
+What each place guarantees. Delivery stays at least once on all of them: the ledger narrows the
+second copies, it never makes a message run exactly once, so a handler stays idempotent.
+
+| Ledger                  | Drops a copy                                  | A copy still runs when                                                                                                                                |
+| ----------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| memory (the default)    | taken by the same pod, within `eventWindowMs` | another pod takes it; the pod restarted; more than 100000 events came since                                                                           |
+| a cache (`eventLedger`) | taken by any pod, within `eventWindowMs`      | the cache lost its keys (a restart of a Redis without a disk, an eviction); a finish failed (warned)                                                  |
+| an attached store       | as its store keeps it (a database: restarts)  | the store lost the record; a finish failed (warned)                                                                                                   |
+| every one of them       |                                               | the copy comes past `eventWindowMs`; a handler outran its claim (every try and wait of a delivery); the pod died after the handler, before the finish |
+
+Losing the ledger loses no message: a copy only runs again. So a cache is enough for it (it is
+never the only place of data that must survive; here nothing must), and a database only makes the
+window survive restarts. A ledger that cannot be asked gives the message back (the claim fails, the
+message comes again); one that cannot keep a settled event leaves the message settled and warns
+(broker-t499). The base never writes the ledger in the handler's transaction: a handler that needs
+its effect and "this event is done" in one commit keeps its own table of handled ids and checks it
+itself.
+
 A claim is a token of its delivery (`held:<uuid>`), kept as the value of the key. A message that
 comes again (given back, a stop) releases its claim with `deleteIfEqual` of `@leyyo/cache` (a
 script on Redis, `cas` on memcached): the key goes only while it still holds that claim, so a
@@ -1165,6 +1205,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.duplicate-topic`         | ${topic} is handled by both ${cls.name}.${other.member} and ${cls.name}.${member}        |
 | `leyyo.broker.eager-request`           | ${driver} (${this.name}) opens a client per request, so it cannot open at start          |
 | `leyyo.broker.event-ledger-missing`    | The event ledger names a cache, but @leyyo/cache is not installed                        |
+| `leyyo.broker.event-ledger-taken`      | The broker ${name} has an event ledger attached already                                  |
 | `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                     |
 | `leyyo.broker.invalid-group`           | A group service is kebab-case                                                            |
 | `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                           |

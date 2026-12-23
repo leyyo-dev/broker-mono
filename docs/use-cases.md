@@ -811,6 +811,84 @@ holds for MQTT and Pub/Sub messages; a replay drops a dead letter that is late b
 
 **broker-d484** broker-t476 — a `Deadline` header set by hand is refused; a replay drops a late dead letter as expired (broker-t479)
 
+## A message published twice runs once per group
+
+**Situation.** Every broker delivers at least once, and so does a publisher that must not lose a
+message: the relay of an outbox publishes a row, its delete fails, and another pod publishes it
+again after the lease. The handler of an order would charge, mail or count it twice. Teams answer
+with a table of handled ids per service, each written a little differently, and usually without
+the hard parts: two pods that take the copies at the same moment, and a handler that failed after
+its id was written, whose retry is then dropped.
+
+**In NestJS.** `@nestjs/microservices` has no inbox: a handler gets every copy. The usual answer
+is a table or a Redis key written by hand in each handler, or a community package per transport.
+
+**What Leyyo offers.** The base drops the copy before the handler, on every driver. A message
+with an `event-id` header (the outbox's relay writes it) is claimed
+for its topic and its group before its first try, marked finished once it is settled, and released
+when it comes again, so a failed handler never leaves its event taken. A copy is acknowledged
+without a run and counted in `broker_messages_duplicate_total`.
+
+```ts
+CacheIoredis.create('events').configure(CACHE_IOREDIS_CONFIG).attach();
+BrokerKafka.create()
+  .configure({ ...options, eventLedger: 'events', eventWindowMs: 86_400_000 })
+  .attach();
+```
+
+**What it brings.**
+
+- No code in a handler: a second copy within the window never reaches it (broker-t493), and two
+  copies taken at the same moment run it once (broker-t495).
+- A handler that fails keeps its retries: its event is free for the next delivery (broker-t494).
+- Each group runs an event once, so the mailer and the invoice generator of one service both get
+  it; a message without an `event-id` is never taken for a copy (broker-t496).
+- The window has an end (`eventWindowMs`, 24 hours by default), so the ledger never grows without
+  bound (broker-t497).
+
+**Why it is shaped this way.** It is the broker's own ledger, not `@Idempotent` of
+`@leyyo/caller-idempotency` (decided 2026-12-23): the key is in the envelope, not in the data, a
+consumer should not need the caller packages, and an inbox only drops, where `@Idempotent` keeps
+an answer to replay. It narrows the copies and does not promise exactly-once: past the window, or
+when a pod dies between the handler and the finish, a copy runs, so a handler stays idempotent.
+
+**broker-u501** broker-t450, broker-t493, broker-t494, broker-t495, broker-t496, broker-t497
+
+## The inbox in a store of the service's own
+
+**Situation.** The default ledger lives in the memory of a pod, and the shared one in a cache. A
+service without a cache, or one that wants the window to survive a restart of its Redis, has a
+database already and wants the handled events there.
+
+**In NestJS.** There is no inbox to plug a store into; the table and its claim are the team's.
+
+**What Leyyo offers.** `brokerEventLedgers.attach(broker, ledger)` gives a broker any
+`BrokerEventLedger`: three calls (`claim`, `finish`, `release`) over a table of the service. It
+wins over a named cache, and `attachMemory(broker)` keeps one broker in memory while the others
+share a cache.
+
+```ts
+brokerEventLedgers.attach('main', {
+  claim: (topic, group, eventId, holdMs) => inbox.claim(topic, group, eventId, holdMs),
+  finish: (topic, group, eventId, windowMs) => inbox.finish(topic, group, eventId, windowMs),
+  release: (topic, group, eventId, claim) => inbox.release(topic, group, eventId, claim),
+});
+```
+
+**What it brings.**
+
+- The same drop, count and release as with a cache, on the store the service already runs
+  (broker-t498).
+- A store that is down never runs a message unasked: the delivery is given back and comes again;
+  a finish that fails leaves the message settled, with a warning (broker-t499).
+
+**Why it is shaped this way.** Losing the ledger loses no message, only lets a copy run, so a
+cache is allowed and a database is a choice, not a need. The ledgers are kept by the name of
+their broker: a broker has one inbox. A ready records backend (`BrokerInboxRecords`) is left for a
+package of its own.
+
+**broker-u502** broker-t498, broker-t499
+
 ## At parity with NestJS
 
 - Kafka (and Redpanda) and RabbitMQ publish and subscribe, consumer groups and named connections

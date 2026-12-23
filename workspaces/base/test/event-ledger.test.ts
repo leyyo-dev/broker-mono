@@ -4,7 +4,7 @@ import { logger } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
-import { brokers } from '@leyyo/broker';
+import { brokerEventLedgers, brokers } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import {
   createCacheEventLedger,
@@ -229,5 +229,183 @@ describe('releases of the event ledger (cache-195)', () => {
       await broker.close();
       await events.close();
     }
+  });
+});
+
+/** A pushed listener of `TOPIC` that counts its runs; `work` is what a run does. */
+async function pushed(
+  broker: BrokerMemory,
+  work: (run: number) => Promise<void> = () => Promise.resolve(),
+  options: { retries?: number; retryDelayMs?: number } = {},
+) {
+  const state = { runs: 0 };
+  const subscription = await broker.subscribe({
+    topics: TOPIC,
+    purpose: 'billing',
+    mode: 'push',
+    ...options,
+    handler: () => {
+      state.runs++;
+      return work(state.runs);
+    },
+  });
+  const deliver = (headers: Record<string, string>, deliveryCount = 1) =>
+    subscription.deliver(TOPIC, [{ value: '{}', headers, deliveryCount }]);
+  return { state, subscription, deliver };
+}
+
+describe('the inbox of a consumer (broker-433)', () => {
+  test('[broker-t493] a second copy within the window is acknowledged without a run and counted as a duplicate', async () => {
+    const infra = testTool.infra();
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const { state, subscription, deliver } = await pushed(broker);
+    const first = await deliver({ 'event-id': 'e-1' });
+    const second = await deliver({ 'event-id': 'e-1' }, 2);
+    assert.equal(first[0]?.isAcked, true);
+    assert.equal(second[0]?.isAcked, true);
+    assert.equal(state.runs, 1);
+    assert.equal(infra.metrics.get('broker_messages_consumed_total')?.calls.length, 1);
+    assert.equal(infra.metrics.get('broker_messages_duplicate_total')?.calls.length, 1);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t494] a failed handler gives its claim up and never finishes the event, so its next delivery runs', async () => {
+    const memory = createMemoryEventLedger();
+    const calls: string[] = [];
+    brokerEventLedgers.attach('main', {
+      claim: (topic, group, eventId, holdMs) => {
+        calls.push('claim');
+        return memory.claim(topic, group, eventId, holdMs);
+      },
+      finish: (topic, group, eventId, windowMs) => {
+        calls.push('finish');
+        return memory.finish(topic, group, eventId, windowMs);
+      },
+      release: (topic, group, eventId, claim) => {
+        calls.push('release');
+        return memory.release(topic, group, eventId, claim);
+      },
+    });
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const { state, subscription, deliver } = await pushed(
+      broker,
+      (run) => (run === 1 ? Promise.reject(new Error('down')) : Promise.resolve()),
+      { retries: 2 },
+    );
+    assert.equal((await deliver({ 'event-id': 'e-fail' }))[0]?.isAcked, false);
+    assert.deepEqual(calls, ['claim', 'release']);
+    assert.equal((await deliver({ 'event-id': 'e-fail' }, 2))[0]?.isAcked, true);
+    assert.equal(state.runs, 2);
+    assert.deepEqual(calls, ['claim', 'release', 'claim', 'finish']);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t495] two copies delivered at once run the handler once', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const { state, subscription, deliver } = await pushed(broker, () => wait(50));
+    const outcomes = await Promise.all([
+      deliver({ 'event-id': 'e-twice' }),
+      deliver({ 'event-id': 'e-twice' }),
+    ]);
+    assert.equal(state.runs, 1);
+    assert.deepEqual(
+      outcomes.map((o) => o[0]?.isAcked),
+      [true, true],
+    );
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t496] messages without an event-id are never taken for copies, also side by side', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const { state, subscription, deliver } = await pushed(broker, () => wait(20));
+    await Promise.all([deliver({}), deliver({}), deliver({ 'event-id': '' })]);
+    await deliver({});
+    assert.equal(state.runs, 4);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t497] past eventWindowMs the event is forgotten, so a late copy runs again', async () => {
+    const broker = BrokerMemory.create().configure({ eventWindowMs: 60 }).attach();
+    await broker.connect();
+    const { state, subscription, deliver } = await pushed(broker);
+    await deliver({ 'event-id': 'e-late' });
+    await deliver({ 'event-id': 'e-late' });
+    assert.equal(state.runs, 1);
+    await wait(120);
+    assert.equal((await deliver({ 'event-id': 'e-late' }))[0]?.isAcked, true);
+    assert.equal(state.runs, 2);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t498] an attached ledger is the inbox of its broker: shared by two brokers, before a named cache, one per broker', async () => {
+    const shared = createMemoryEventLedger();
+    brokerEventLedgers.attach('pod-a', shared);
+    brokerEventLedgers.attach('pod-b', shared);
+    assert.deepEqual(brokerEventLedgers.names(), ['pod-a', 'pod-b']);
+    assert.equal(brokerEventLedgers.find('main'), undefined);
+    assert.equal(
+      testTool.codeOf(() => brokerEventLedgers.attachMemory('pod-a')),
+      'leyyo.broker.event-ledger-taken',
+    );
+    // The cache `missing` is never asked: the attached ledger wins.
+    const first = BrokerMemory.create('pod-a').configure({ eventLedger: 'missing' }).attach();
+    const second = BrokerMemory.create('pod-b').configure({}).attach();
+    await first.connect();
+    await second.connect();
+    const a = await pushed(first);
+    const b = await pushed(second);
+    assert.equal((await a.deliver({ 'event-id': 'e-1' }))[0]?.isAcked, true);
+    assert.equal((await b.deliver({ 'event-id': 'e-1' }))[0]?.isAcked, true);
+    assert.equal(a.state.runs + b.state.runs, 1);
+    await a.subscription.stop();
+    await b.subscription.stop();
+    await first.close();
+    await second.close();
+    brokers.$testReset();
+    assert.deepEqual(brokerEventLedgers.names(), []);
+  });
+
+  test('[broker-t499] a ledger that cannot be asked gives the message back unrun; one that cannot keep a settled event leaves it settled', async () => {
+    const memory = createMemoryEventLedger();
+    const state = { claimFails: true, finishFails: true };
+    brokerEventLedgers.attach('main', {
+      claim: (topic, group, eventId, holdMs) =>
+        state.claimFails
+          ? Promise.reject(new Error('store down'))
+          : memory.claim(topic, group, eventId, holdMs),
+      finish: (topic, group, eventId, windowMs) =>
+        state.finishFails
+          ? Promise.reject(new Error('store down'))
+          : memory.finish(topic, group, eventId, windowMs),
+      release: (topic, group, eventId, claim) => memory.release(topic, group, eventId, claim),
+    });
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const lines = logger.$testCapture();
+    const { state: handler, subscription, deliver } = await pushed(broker);
+    const refused = await deliver({ 'event-id': 'e-1' });
+    assert.equal(refused[0]?.isAcked, false);
+    assert.equal(handler.runs, 0);
+    state.claimFails = false;
+    assert.equal((await deliver({ 'event-id': 'e-1' }, 2))[0]?.isAcked, true);
+    assert.equal(handler.runs, 1);
+    assert.equal(
+      lines.filter(
+        (l) =>
+          l.message === 'the event of a settled message could not be kept; a second copy may run',
+      ).length,
+      1,
+    );
+    await subscription.stop();
+    await broker.close();
   });
 });

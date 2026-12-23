@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.89 (2026-12-23)
+
+broker: a service attaches its own event ledger as the inbox of a consumer (brokerEventLedgers); the inbox is tested and documented (broker-433)
+
 ## 2.0.88 (2026-12-23)
 
 broker: a message past its deadline is acknowledged and counted as expired, never dead-lettered; a late dead letter is dropped at replay (server-441)

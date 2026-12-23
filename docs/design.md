@@ -175,6 +175,15 @@ this file gathers the reasons.
   is not run, not tried again and not dead-lettered: it is acknowledged, logged once (a warning
   with the tries it had) and counted as `expired`; a try within it runs with the deadline in its
   context. Dead letters (`.dlq`) are read whatever their deadline.
+- The inbox of a consumer (the event ledger, outbox-65, broker-433): a message with an `event-id`
+  header is claimed for its topic and group before its first try (one atomic write, for every try
+  and wait of the delivery), marked finished for `eventWindowMs` (24 h, `0` off) once it is
+  settled (`ok`, `dead-letter`, `expired`), and released when it comes again (a failed try given
+  back, a stop, a lost lease, an overrun), so a failed handler never leaves its event taken. A
+  copy that finds the event finished or held is acknowledged without a run and counted in
+  `broker_messages_duplicate_total`. A message without the header is never dropped. The ledger of
+  a broker is the one attached to its name (`brokerEventLedgers`), else a cache connection
+  (`eventLedger`, shared by the pods), else the memory of the process (one pod, 100000 events).
 - `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
   share (at most 30 s), so a test or a startup step does not miss the first messages.
 
@@ -439,3 +448,31 @@ Each driver's README has its options, its mapping and its errors. The choices:
     itself, with the same warning and count (on `<topic>.dlq`), and tells it in `expired` of its
     answer. The earlier replay put such a letter back with a `dlq-replay` header and ended when
     it met its own; both are gone.
+25. **The inbox is the broker's own ledger, not `@Idempotent`** (2026-12-23, broker-433, decided
+    by proposal): a consumer drops the second copy of a message by the `event-id` of its envelope
+    and its group in a ledger of the broker (`BrokerEventLedger`: `claim`, `finish`, `release`),
+    never through `@Idempotent` of `@leyyo/caller-idempotency`. The key is in the envelope, not
+    in the data, which is where `@Idempotent` reads it; a consumer must not need leyyo/caller-mono;
+    and the two answer different questions: `@Idempotent` keeps an answer and replays it to a
+    caller, an inbox keeps nothing but "done" and only drops. Most of it was there since
+    outbox-65 (the claim before the first try, the release of a message that comes again, the
+    window, the memory and cache ledgers, the `duplicate` count); what was missing was a place
+    for a store of the service's own, so `brokerEventLedgers.attach(broker, ledger)` takes any
+    `BrokerEventLedger` and wins over the cache. The ledgers are kept by the name of their
+    broker, not by a name of their own: a broker has one inbox, and no option has to name it.
+    **What it guarantees.** Delivery stays at least once; the ledger narrows the copies and never
+    makes exactly-once. Memory drops the copies one pod sees and forgets at a restart; a cache
+    drops them across pods and forgets when it loses its keys; a database keeps the window over
+    restarts. On every one a copy runs again past the window, after a handler that outran its
+    claim, and when the pod died between the handler and the finish. Losing the ledger loses no
+    message (a copy runs again), so a cache alone is allowed here: `cas.1.3` forbids it as the
+    only place of data that must survive, and a window of handled ids is not such data. For the
+    same reason a memory ledger needs no stated reason outside development, unlike the memory
+    stores of `docs/stores.md` of leyyo/common-mono, which lose work. A claim that fails gives
+    the message back, since running it unasked could run it twice; a finish that fails leaves it
+    settled and warns. The base does not write the ledger in the handler's transaction (it has
+    none): a handler whose effect and "done" must commit together keeps its own table of handled
+    ids. **Left for later:** a records backend in a package of its own (`BrokerInboxRecords` of
+    `docs/stores.md`, on `@leyyo/record`, `create(name).configure({ store }).attach()`), which
+    needs an atomic insert-if-absent with an expiry and a delete-if-equal of the records
+    contract, and a shared suite of the ledger in `@leyyo/broker-testing` for it to run.
