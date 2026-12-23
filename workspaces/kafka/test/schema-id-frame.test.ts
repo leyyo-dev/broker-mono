@@ -1,11 +1,25 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { brokers } from '@leyyo/broker';
 import { BROKER_KAFKA_CONFIG, BrokerKafka } from '@leyyo/broker-kafka';
-import { PartitionReader } from '../src/partition-reader.ts';
-import { schemaIdFrame } from '../src/schema-id-frame.ts';
+import type { PartitionReader as PartitionReaderOfSource } from '../src/partition-reader.ts';
+import type { schemaIdFrame as schemaIdFrameOfSource } from '../src/schema-id-frame.ts';
+
+// The frame and the reader are internal: this file runs on the sources only (see
+// CONTRIBUTING.md). Under `dist` a static import would load a second copy of the package beside
+// the built one.
+const IS_DIST = process.env['LEYYO_TEST_MODE'] === 'dist';
+let PartitionReader: typeof PartitionReaderOfSource;
+let schemaIdFrame: typeof schemaIdFrameOfSource;
+
+beforeAll(async () => {
+  if (!IS_DIST) {
+    ({ PartitionReader } = await import('../src/partition-reader.ts'));
+    ({ schemaIdFrame } = await import('../src/schema-id-frame.ts'));
+  }
+});
 
 afterEach(() => {
   brokers.$testReset();
@@ -55,7 +69,7 @@ async function readOf(
   return got;
 }
 
-describe('the Confluent wire format of a Kafka value (broker-11)', () => {
+describe.skipIf(IS_DIST)('the Confluent wire format of a Kafka value (broker-11)', () => {
   test('[broker-t554] with shouldFrameSchemaId the schema-id header becomes the magic byte 0 and four big-endian bytes in front of the JSON text, and a received value that begins so gives the header back; a message without an id, and every message with the option off, stays as it is; an id that does not fit and a structured CloudEvent are refused', async () => {
     const sent = schemaIdFrame.write({
       value: '{"orderId":"ö"}',

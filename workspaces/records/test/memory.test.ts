@@ -12,7 +12,7 @@ import {
   type RecordsEventLedger,
   type RecordsEventLedgerOptions,
 } from '@leyyo/broker-records';
-import { recordsEventLedger } from '../src/records-event-ledger.ts';
+import { recordsLedgerOf } from './records-ledger.ts';
 
 const TOPIC = 'orders.order-placed';
 const GROUP = 'billing-service.invoices';
@@ -45,7 +45,7 @@ async function memoryLedger(
   clock?: () => number,
 ): Promise<RecordsEventLedger> {
   const store = await memoryRecordStore(clock);
-  return recordsEventLedger({ store: store.name, ...options });
+  return recordsLedgerOf({ store: store.name, ...options });
 }
 
 beforeAll(() => {
@@ -163,7 +163,7 @@ describe('the records event ledger', () => {
   });
 
   test('[broker-t515] without its record store, or on one without a clock, every call is a developer error until the store is there', async () => {
-    const missing = recordsEventLedger({ store: 'inbox-later' });
+    const missing = recordsLedgerOf({ store: 'inbox-later' });
     assert.equal(
       await testTool.rejectionCodeOf(missing.claim(TOPIC, GROUP, 'e-1', 1000)),
       'leyyo.record.store.not-found',
@@ -183,11 +183,11 @@ describe('the records event ledger', () => {
       get: () => ({ claimDue: 'fallback', expire: 'fallback', clock: 'none' }),
     });
     assert.equal(
-      await testTool.rejectionCodeOf(recordsEventLedger({ store: store.name }).open()),
+      await testTool.rejectionCodeOf(recordsLedgerOf({ store: store.name }).open()),
       'leyyo.record.store.no-capability',
     );
     assert.throws(
-      () => recordsEventLedger({ store: store.name, expireEveryMs: 0 }),
+      () => recordsLedgerOf({ store: store.name, expireEveryMs: 0 }),
       testMatch.error({ code: 'leyyo.broker.records.invalid-number' }),
     );
   });

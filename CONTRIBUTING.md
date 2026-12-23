@@ -259,6 +259,17 @@ to one of them is made in all four:
   the records ledger (`@leyyo/broker-records`) on the memory record store always and on
   PostgreSQL and MySQL when `SQL_POSTGRES_HOST` / `SQL_MYSQL_HOST` are set (`ly-postgres`,
   `ly-mysql`).
+- `npm run test:dist` runs the tests on the built packages (after `npm run build`);
+  `LEYYO_TEST_MODE` is `dist` then, `source` otherwise (`vitest.shared.ts`). What a package exports
+  is imported by its name, never from `../src/...`; a test reaches an internal through the public
+  API where it can (a memory ledger through `brokerEventLedgers.attachMemory`, the records ledger
+  through `BrokerInboxRecords`: `recordsLedgerOf` of `workspaces/records/test/records-ledger.ts`).
+  A test that needs an internal module itself (the cache ledger's factory, `PartitionReader` and
+  `schemaIdFrame` of `@leyyo/broker-kafka`) is a test of the sources only: it is skipped under
+  `dist` (`test.skipIf(IS_DIST)` / `describe.skipIf(IS_DIST)`) and loads the module with
+  `await import(...)` in a `beforeAll` or in the test, never with a static import, which would
+  register the package's classes a second time beside the built copy (`FQN "…" is already used`)
+  (2026-12-23).
 - A suite gated on a real server says what it runs against, first in its `describe`:
   `vitestKit.useRealRun({ package, target, kind })` of `@leyyo/test/vitest`. A full run with the
   server keys set and `LEYYO_REAL_RUNS=1` (`LEYYO_REAL_RUNS=1 npm test`) records it in

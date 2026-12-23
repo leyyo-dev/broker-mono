@@ -8,7 +8,7 @@ import type { SqlServerOptions } from '@leyyo/sql';
 import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { ledgerSuite } from '@leyyo/broker-testing';
-import { recordsEventLedger } from '../src/records-event-ledger.ts';
+import { recordsLedgerOf } from './records-ledger.ts';
 import { vitestKit } from '@leyyo/test/vitest';
 
 // The records ledger on real servers, each when its keys are set (the keys of the drivers'
@@ -42,7 +42,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
       config.load({ sources: [testTool.source({})] });
     }
     target = await create(`inbox_${String(process.pid)}_${String(Date.now() % 1_000_000)}`);
-    await recordsEventLedger({ store: target.store.name }).ensure();
+    await recordsLedgerOf({ store: target.store.name }).ensure();
   }, SERVER_MS);
 
   afterAll(async () => {
@@ -58,7 +58,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
   ledgerSuite(
     `records on ${name}`,
     async () => {
-      const ledger = recordsEventLedger({ store: target?.store.name ?? '' });
+      const ledger = recordsLedgerOf({ store: target?.store.name ?? '' });
       await ledger.open();
       return { ledger };
     },

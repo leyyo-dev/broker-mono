@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.46 (2026-12-23)
+
+tests: the suite passes against the built packages (test:dist); internals read from the source only
+
 ## 2.0.45 (2026-12-23)
 
 decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)

@@ -4,13 +4,19 @@ import { logger } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
-import { brokerEventLedgers, brokers } from '@leyyo/broker';
+import { brokerEventLedgers, brokers, type BrokerEventLedger } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
-import {
-  createCacheEventLedger,
-  createMemoryEventLedger,
-  type BrokerEventLedger,
-} from '../src/event-ledger.ts';
+
+// Tests of internal modules (`../src/...`) run on the sources only; see CONTRIBUTING.md.
+const IS_DIST = process.env['LEYYO_TEST_MODE'] === 'dist';
+
+let ledgerCount = 0;
+
+/** A memory ledger of its own, made by the public API under a broker name no test uses. */
+function memoryLedger(): BrokerEventLedger {
+  ledgerCount++;
+  return brokerEventLedgers.attachMemory(`ledger-${String(ledgerCount)}`);
+}
 
 const TOPIC = 'orders.order-placed';
 
@@ -183,16 +189,20 @@ async function lateRelease(ledger: BrokerEventLedger, holdMs: number): Promise<s
 
 describe('releases of the event ledger (cache-195)', () => {
   test('[broker-t458] the memory ledger: a late release never frees the claim another delivery took', async () => {
-    assert.notEqual(await lateRelease(createMemoryEventLedger(), 5), undefined);
+    assert.notEqual(await lateRelease(memoryLedger(), 5), undefined);
   });
 
-  test('[broker-t459] the cache ledger: a late release never frees the claim another pod took', async () => {
-    const events = CacheMemory.create('events').configure({}).attach();
-    await events.connect();
-    const ledger = await createCacheEventLedger('main', 'events', 'memory');
-    assert.notEqual(await lateRelease(ledger, 1000), undefined);
-    await events.close();
-  });
+  test.skipIf(IS_DIST)(
+    '[broker-t459] the cache ledger: a late release never frees the claim another pod took',
+    async () => {
+      const events = CacheMemory.create('events').configure({}).attach();
+      await events.connect();
+      const { createCacheEventLedger } = await import('../src/event-ledger.ts');
+      const ledger = await createCacheEventLedger('main', 'events', 'memory');
+      assert.notEqual(await lateRelease(ledger, 1000), undefined);
+      await events.close();
+    },
+  );
 
   test('[broker-t460] a failed try given back releases its own claim, so the next delivery of the event runs', async () => {
     const events = CacheMemory.create('events').configure({}).attach();
@@ -272,7 +282,7 @@ describe('the inbox of a consumer (broker-433)', () => {
   });
 
   test('[broker-t494] a failed handler gives its claim up and never finishes the event, so its next delivery runs', async () => {
-    const memory = createMemoryEventLedger();
+    const memory = memoryLedger();
     const calls: string[] = [];
     brokerEventLedgers.attach('main', {
       claim: (topic, group, eventId, holdMs) => {
@@ -347,8 +357,7 @@ describe('the inbox of a consumer (broker-433)', () => {
   });
 
   test('[broker-t498] an attached ledger is the inbox of its broker: shared by two brokers, before a named cache, one per broker', async () => {
-    const shared = createMemoryEventLedger();
-    brokerEventLedgers.attach('pod-a', shared);
+    const shared = brokerEventLedgers.attachMemory('pod-a');
     brokerEventLedgers.attach('pod-b', shared);
     assert.deepEqual(brokerEventLedgers.names(), ['pod-a', 'pod-b']);
     assert.equal(brokerEventLedgers.find('main'), undefined);
@@ -375,7 +384,7 @@ describe('the inbox of a consumer (broker-433)', () => {
   });
 
   test('[broker-t499] a ledger that cannot be asked gives the message back unrun; one that cannot keep a settled event leaves it settled', async () => {
-    const memory = createMemoryEventLedger();
+    const memory = memoryLedger();
     const state = { claimFails: true, finishFails: true };
     brokerEventLedgers.attach('main', {
       claim: (topic, group, eventId, holdMs) =>

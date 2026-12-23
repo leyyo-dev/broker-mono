@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.95 (2026-12-23)
+
+tests: the suite passes against the built packages (test:dist); internals read from the source only
+
 ## 2.0.94 (2026-12-23)
 
 a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)
