@@ -175,6 +175,7 @@ describe('brokers opened on their first use', () => {
       testMatch.same(await replayer.replay('orders.order-replayed', { idleMs: 20 }), {
         topic: 'orders.order-replayed',
         moved: 0,
+        expired: 0,
       });
       assert.equal(replayer.isConnected, true);
       // Each one opened once, by its first use.

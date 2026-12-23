@@ -31,7 +31,9 @@ class BrokerReplayTaskImpl implements BrokerReplayTask {
     for (const topic of request.topics) {
       const result = await broker.replay(topic, request.options);
       process.stdout.write(
-        `broker.replay: ${String(result.moved)} dead letters moved back to ${result.topic}\n`,
+        `broker.replay: ${String(result.moved)} dead letters moved back to ${result.topic}${
+          result.expired > 0 ? `, ${String(result.expired)} past their deadline dropped` : ''
+        }\n`,
       );
     }
   }

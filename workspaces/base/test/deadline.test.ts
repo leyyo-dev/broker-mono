@@ -1,16 +1,27 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, callDeadline } from '@leyyo/core';
-import { brokers, Producer, Publish, published, type ProduceOptions } from '@leyyo/broker';
+import { asl, callDeadline, config, logger, testResets } from '@leyyo/core';
+import {
+  brokerMetrics,
+  brokers,
+  Producer,
+  Publish,
+  published,
+  type ProduceOptions,
+} from '@leyyo/broker';
 import { openMemory } from './fixtures/support.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  logger.$testReset();
+  brokerMetrics.$testReset();
   brokers.$testReset();
+  config.$testReset();
+  await testResets.$testRun();
 });
 
-const DEAD = 'leyyo.broker.BrokerDeadlinePassedError';
+const LATE = 'a broker message past its deadline is not handled';
 
 describe('the deadline of a message', () => {
   test('[broker-t476] a publish writes its deadline as ISO 8601 in UTC, from a Date or epoch milliseconds, and refuses a Deadline header of the caller and a value that is no time', async () => {
@@ -65,9 +76,10 @@ describe('the deadline of a message', () => {
     await broker.close();
   });
 
-  test('[broker-t478] a message whose deadline passes between two tries is not tried again and goes to the dead letters', async () => {
+  test('[broker-t478] a message whose deadline passes between two tries is not tried again and not sent to the dead letters; its one line names the last failure', async () => {
     vi.useFakeTimers();
     const broker = await openMemory('between-tries', { retries: 3, retryDelayMs: 1000 });
+    const lines = logger.$testCapture();
     let calls = 0;
     await broker.subscribe({
       topics: 'orders.order-late',
@@ -81,13 +93,18 @@ describe('the deadline of a message', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     // Tries at 0 and 1000 ms; the third would begin at 3000 ms, past the deadline.
     assert.equal(calls, 2);
-    const [dead, ...more] = broker.native.get('orders.order-late.dlq') ?? [];
-    assert.equal(more.length, 0);
-    testMatch.like(dead?.headers, { 'dlq-error': DEAD, 'dlq-attempts': '2' });
+    assert.equal((broker.native.get('orders.order-late.dlq') ?? []).length, 0);
+    const warned = lines.filter((l) => l.message === LATE);
+    assert.equal(warned.length, 1);
+    testMatch.like(warned[0], { level: 'warn' });
+    assert.ok(JSON.stringify(warned[0]).includes('down'));
+    assert.ok(JSON.stringify(warned[0]).includes('"attempts":2'));
     await broker.close();
   });
 
-  test('[broker-t479] a dead letter past its deadline is still read from the dead letters, and a replay moves the others and leaves it there', async () => {
+  test('[broker-t479] a dead letter past its deadline is still read from the dead letters; a replay moves the others and drops it as expired', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
     const broker = await openMemory('late-letters', { retries: 0 });
     let isBroken = true;
     const run: number[] = [];
@@ -112,28 +129,38 @@ describe('the deadline of a message', () => {
         return Promise.resolve();
       },
     });
-    await broker.publish('orders.order-expired', { data: 1, deadline: Date.now() - 1000 });
+    // In time when it fails, late by the time of the replay.
+    await broker.publish('orders.order-expired', { data: 1, deadline: Date.now() + 150 });
     await broker.publish('orders.order-expired', { data: 2 });
     await broker.drain();
+    assert.equal((broker.native.get('orders.order-expired.dlq') ?? []).length, 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
     isBroken = false;
-    // The memory broker keeps what was read too, as a log does: the last one is what a replay left.
-    const lastLetter = (): Readonly<Record<string, string>> | undefined =>
-      (broker.native.get('orders.order-expired.dlq') ?? []).at(-1)?.headers;
-    for (const moved of [1, 0]) {
+    const lines = logger.$testCapture();
+    for (const [moved, expired] of [
+      [1, 1],
+      [0, 0],
+    ]) {
       // The replay's own context gets no deadline from the letters it reads.
       const result = await asl.run('test', async () => {
         const replayed = await broker.replay('orders.order-expired', { idleMs: 50 });
         assert.equal(callDeadline.remainingMs, undefined);
         return replayed;
       });
-      assert.equal(result.moved, moved);
+      testMatch.same(result, { topic: 'orders.order-expired', moved, expired });
       await broker.drain();
-      assert.ok(dead.length >= 2 && dead.every((d) => d === undefined));
-      // The late one never ran: it was put back among the dead letters, under its own error.
+      // The late one never ran again, and the replay wrote no letter.
       testMatch.same(run, [2]);
-      testMatch.like(lastLetter(), { 'dlq-error': DEAD, 'dlq-attempts': '0' });
-      assert.equal(typeof lastLetter()?.['dlq-replay'], 'string');
+      assert.equal((broker.native.get('orders.order-expired.dlq') ?? []).length, 2);
     }
+    testMatch.same(dead, [undefined, undefined]);
+    assert.equal(lines.filter((l) => l.message === LATE).length, 1);
+    const counted = (infra.metrics.get('broker_messages_consumed_total')?.calls ?? [])
+      .map((c) => c.labels)
+      .filter((l) => l['result'] === 'expired');
+    testMatch.same(counted, [
+      { connection: 'late-letters', topic: 'orders.order-expired.dlq', result: 'expired' },
+    ]);
     await broker.close();
   });
 
@@ -158,7 +185,7 @@ describe('the deadline of a message', () => {
     await broker.close();
   });
 
-  test('[broker-t481] a pushed message past its deadline is acknowledged as a dead letter, unrun; one within it runs with the time left', async () => {
+  test('[broker-t481] a pushed message past its deadline is acknowledged as expired, unrun and without a dead letter; one within it runs with the time left', async () => {
     const broker = await openMemory('pushed', { eager: false });
     const left: (number | undefined)[] = [];
     const subscription = await broker.subscribe({
@@ -180,12 +207,81 @@ describe('the deadline of a message', () => {
       wire(Date.now() + 60_000),
     ]);
     testMatch.same(outcomes, [
-      { isAcked: true, result: 'dead-letter' },
+      { isAcked: true, result: 'expired' },
       { isAcked: true, result: 'ok' },
     ]);
     assert.equal(left.length, 1);
     assert.ok((left[0] ?? 0) > 50_000 && (left[0] ?? 0) <= 60_000);
-    assert.equal(broker.native.get('orders.order-pushed.dlq')?.[0]?.headers['dlq-error'], DEAD);
+    assert.equal((broker.native.get('orders.order-pushed.dlq') ?? []).length, 0);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t485] a message that comes past its deadline is acknowledged unrun: no dead letter, one warning, counted as expired without a duration', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const broker = await openMemory('main', { retries: 3, retryDelayMs: 0 });
+    const lines = logger.$testCapture();
+    const run: number[] = [];
+    await broker.subscribe<number>({
+      topics: 'orders.offer-made',
+      purpose: 'billing',
+      handler: (m) => {
+        run.push(m.data);
+        return Promise.resolve();
+      },
+    });
+    await broker.publish('orders.offer-made', { data: 1, deadline: Date.now() - 5 });
+    await broker.publish('orders.offer-made', { data: 2, deadline: Date.now() + 60_000 });
+    await broker.drain();
+    testMatch.same(run, [2]);
+    assert.equal((broker.native.get('orders.offer-made.dlq') ?? []).length, 0);
+    const labels = { connection: 'main', topic: 'orders.offer-made' };
+    testMatch.same(
+      (infra.metrics.get('broker_messages_consumed_total')?.calls ?? []).map((c) => c.labels),
+      [
+        { ...labels, result: 'expired' },
+        { ...labels, result: 'ok' },
+      ],
+    );
+    // Only the handled one has a duration.
+    assert.equal(infra.metrics.get('broker_message_duration_seconds')?.calls.length, 1);
+    const warned = lines.filter((l) => l.message === LATE);
+    assert.equal(warned.length, 1);
+    testMatch.like(warned[0], { level: 'warn' });
+    assert.equal(lines.filter((l) => l.level === 'error').length, 0);
+    await broker.close();
+  });
+
+  test('[broker-t486] a late message with an event id is settled: its second copy is dropped as a duplicate, not counted as expired again', async () => {
+    config.load({ sources: [testTool.source()] });
+    const infra = testTool.infra();
+    const broker = await openMemory('main', { eager: false });
+    let calls = 0;
+    const subscription = await broker.subscribe({
+      topics: 'orders.order-copied',
+      purpose: 'billing',
+      mode: 'push',
+      handler: () => {
+        calls++;
+        return Promise.resolve();
+      },
+    });
+    const wire = {
+      value: '1',
+      headers: { deadline: new Date(Date.now() - 1).toISOString(), 'event-id': 'e-1' },
+    };
+    const outcomes = [
+      ...(await subscription.deliver('orders.order-copied', [wire])),
+      ...(await subscription.deliver('orders.order-copied', [wire])),
+    ];
+    testMatch.same(outcomes, [
+      { isAcked: true, result: 'expired' },
+      { isAcked: true, result: 'ok' },
+    ]);
+    assert.equal(calls, 0);
+    assert.equal(infra.metrics.get('broker_messages_consumed_total')?.calls.length, 1);
+    assert.equal(infra.metrics.get('broker_messages_duplicate_total')?.calls.length, 1);
     await subscription.stop();
     await broker.close();
   });

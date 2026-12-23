@@ -7,6 +7,7 @@
     "ok": "Handled",
     "retried": "Handled after retries",
     "dead-letter": "Sent to the dead letters",
+    "expired": "Past its deadline, not handled",
     "kept": "Dead letter kept"
   },
   "leyyo.broker.ConsumerStatus": {
@@ -30,7 +31,6 @@
     "BrokerMessageTooLargeError": "Broker {{connection}} refused a message as too large ({{op}})",
     "BrokerAuthenticationError": "Broker {{connection}} refused the credentials or a grant ({{op}})",
     "BrokerDataVersionInvalidError": "A message of {{topic}} on broker {{connection}} has an invalid data-version",
-    "BrokerDeadlinePassedError": "A message of {{topic}} on broker {{connection}} passed its deadline {{deadline}}",
     "BrokerDeliveryLimitError": "A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled",
     "HookRequestTimeoutError": "No answer on hook channel {{channel}} within {{timeoutMs}} ms",
     "HookReplyInvalidError": "The answer on hook channel {{channel}} is not a hook reply",

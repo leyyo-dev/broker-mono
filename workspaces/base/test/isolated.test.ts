@@ -199,7 +199,7 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     await main.drain();
     isBroken = false;
     const result = await report.run('replay', ['rentals.bike-rented', 1], OPTIONS);
-    assert.deepEqual(result, { topic: 'rentals.bike-rented', moved: 1 });
+    assert.deepEqual(result, { topic: 'rentals.bike-rented', moved: 1, expired: 0 });
     await testTool.until(() => handled.length === 1);
     assert.deepEqual(handled, [1]);
     await host.close();

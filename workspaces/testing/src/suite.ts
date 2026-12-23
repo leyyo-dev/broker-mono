@@ -378,7 +378,7 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
       await sub.stop();
     });
 
-    test(`[broker-t475] a message past its deadline is not run and goes to the dead letters`, async () => {
+    test(`[broker-t475] a message past its deadline is not run and not sent to the dead letters; the next one runs`, async () => {
       const name = topic('order-expired');
       used.push(name);
       const dead: BrokerMessage[] = [];
@@ -396,24 +396,28 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
         topics: name,
         purpose: purpose('expired'),
         fromBeginning: true,
+        retries: 0,
         handler: (m) => {
+          if (m.data === 3) {
+            return Promise.reject(new DeveloperError('leyyo.broker.test-failure', 'fails'));
+          }
           run.push(m.data);
           return Promise.resolve();
         },
       });
       await broker.publish(name, { key: 'k', data: 1, deadline: Date.now() - 1000 });
       await broker.publish(name, { key: 'k', data: 2 });
-      await testTool.until(() => dead.length === 1 && run.length === 1, {
+      // A failed one behind them: once it is a dead letter, the late one before it was settled.
+      await broker.publish(name, { key: 'k', data: 3 });
+      await testTool.until(() => dead.length > 0 && run.length === 1, {
         timeoutMs: waitMs,
         intervalMs: 50,
       });
       testMatch.same(run, [2]);
-      testMatch.like(dead[0], { key: 'k', data: 1 });
-      testMatch.like(dead[0]?.headers, {
-        'dlq-error': 'leyyo.broker.BrokerDeadlinePassedError',
-        'dlq-attempts': '0',
-        'dlq-topic': name,
-      });
+      testMatch.same(
+        dead.map((m) => m.data),
+        [3],
+      );
       await sub.stop();
       await deadSub.stop();
     });

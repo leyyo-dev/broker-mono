@@ -14,8 +14,11 @@ import type { ConsumeResult } from './consume-result.ts';
 export interface BrokerMetrics {
   /** Counts messages published to a topic. */
   published(connection: string, topic: string, count: number): void;
-  /** Counts a consumed message and how long its handling took, retries included. */
-  consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void;
+  /**
+   * Counts a consumed message and how long its handling took, retries included. Without
+   * `seconds` only the count: an `expired` message, whose handling never ended.
+   */
+  consumed(connection: string, topic: string, result: ConsumeResult, seconds?: number): void;
   /**
    * Counts a message dropped as a second copy of an event a listener of its group settled or
    * runs (`eventWindowMs`, outbox-65); its handler did not run, so it is not consumed.
@@ -49,18 +52,21 @@ class BrokerMetricsImpl implements BrokerMetrics {
     this._published.inc({ connection, topic }, count);
   }
 
-  consumed(connection: string, topic: string, result: ConsumeResult, seconds: number): void {
+  consumed(connection: string, topic: string, result: ConsumeResult, seconds?: number): void {
     this._consumed ??= metricFactory.createCounter({
       name: 'broker_messages_consumed_total',
       help: 'Messages consumed from a topic, by how their handling ended',
       labelNames: ['connection', 'topic', 'result'],
     });
+    this._consumed.inc({ connection, topic, result });
+    if (seconds === undefined) {
+      return;
+    }
     this._duration ??= metricFactory.createHistogram({
       name: 'broker_message_duration_seconds',
       help: 'How long handling a consumed message took, retries included',
       labelNames: ['connection', 'topic'],
     });
-    this._consumed.inc({ connection, topic, result });
     this._duration.observe({ connection, topic }, seconds);
   }
 

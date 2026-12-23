@@ -778,8 +778,9 @@ which Kafka and NATS consumers do not get.
 
 **What Leyyo offers.** A publish may give its message a `deadline` (a `Date` or epoch
 milliseconds), written to the `Deadline` header as ISO 8601 in UTC. On every driver a message past
-it is not run: it goes to `<topic>.dlq` as `BrokerDeadlinePassedError`, also between two tries. A
-message within it runs with the deadline in its context (`callDeadline.remainingMs`,
+it is not run, also between two tries: it is acknowledged, logged once as a warning and counted
+with the result `expired` of `broker_messages_consumed_total`; it is not tried again and is no
+dead letter. A message within it runs with the deadline in its context (`callDeadline.remainingMs`,
 `callDeadline.signal`), and the calls its handler makes send the time left.
 
 ```ts
@@ -793,20 +794,22 @@ await main.publish('orders.offer-made', {
 **What it brings.**
 
 - One option instead of a field and a check in every payload and handler, the same on six brokers.
-- Late messages are kept and counted in `<topic>.dlq`, named by their error, never lost unseen.
+- Late messages are counted (`result="expired"`) and logged, never run and never mixed into the
+  dead letters, which stay the list of real failures.
 - A handler that calls other services passes the time left on, so nobody works past the deadline.
 
 **Why it is shaped this way.** The header holds a time, not a time left: a message waits in the
 broker for a time nobody knows when it is written. It is given per message and never taken from the
 deadline of the call that publishes, since an event published by a request is meant to outlive it.
-A late message goes the way of every message the broker refuses untried (the dead letters) rather
-than being dropped, so an operator sees how many came late.
+A late message is dropped rather than dead-lettered (2026-12-23): nobody waits for its work, so a
+dead letter of it would only be deleted, and the metric shows how many came late. The same rule
+holds for MQTT and Pub/Sub messages; a replay drops a dead letter that is late by then.
 
 **broker-u482** broker-t474, broker-t475, broker-t476, broker-t480
 
-**broker-e483** broker-t477, broker-t478, broker-t479, broker-t481
+**broker-e483** broker-t477, broker-t478, broker-t479, broker-t481, broker-t485, broker-t486
 
-**broker-d484** broker-t476 — a `Deadline` header set by hand is refused; a replay leaves a late dead letter where it is (broker-t479)
+**broker-d484** broker-t476 — a `Deadline` header set by hand is refused; a replay drops a late dead letter as expired (broker-t479)
 
 ## At parity with NestJS
 

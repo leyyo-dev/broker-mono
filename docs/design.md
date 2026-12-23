@@ -142,8 +142,8 @@ this file gathers the reasons.
   between its tries or is tried without end.
 - A dead letter drops the headers the logger masks (`logger.piiKeys()`), since dead letters are
   kept for days (forever on some brokers) and go back to the topic on a replay.
-- A replay leaves a dead letter past its deadline among the dead letters (put back with
-  `dlq-replay`), since the topic's consumers would not run it.
+- A replay drops a dead letter past its deadline (acknowledged, warned about, counted as
+  `expired`), since the topic's consumers would not run it.
 - `broker.replay(topic)` sends each dead letter to the topic before it leaves `<topic>.dlq`, so a
   stop between the two sends it twice and never loses it. It reads what the driver keeps for the
   `.dlq` topic, or the log with the group `<service>.dlq-replay` (Kafka, NATS), so a second replay
@@ -172,9 +172,9 @@ this file gathers the reasons.
 - A message without `data-version` is version 1; one whose `data-version` is not a positive integer
   goes to the dead letters untried (`BrokerDataVersionInvalidError`, 422).
 - A message past its deadline (`Deadline`, read with `callDeadline.fromMessage` before every try)
-  is not run and goes to the dead letters as `BrokerDeadlinePassedError` (504), with the tries it
-  had; a try within it runs with the deadline in its context. Dead letters (`.dlq`) are read
-  whatever their deadline.
+  is not run, not tried again and not dead-lettered: it is acknowledged, logged once (a warning
+  with the tries it had) and counted as `expired`; a try within it runs with the deadline in its
+  context. Dead letters (`.dlq`) are read whatever their deadline.
 - `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
   share (at most 30 s), so a test or a startup step does not miss the first messages.
 
@@ -183,7 +183,7 @@ this file gathers the reasons.
 - One class per kind: `BrokerUnavailableError` (503, the only one that marks the broker down),
   `BrokerQuotaError` (429), `BrokerTimeoutError` (504), `BrokerMessageTooLargeError` (413),
   `BrokerAuthenticationError` (500, refused credentials or a grant: a problem of the setup),
-  `BrokerDeliveryLimitError`, `BrokerDeadlinePassedError`, `BrokerDataVersionInvalidError`,
+  `BrokerDeliveryLimitError`, `BrokerDataVersionInvalidError`,
   `BrokerReplayEndedError`, and the
   hook transport's `HookReplyInvalidError` and `HookRequestTimeoutError`. Each driver maps its
   library's errors in `errorClassOf`.
@@ -411,7 +411,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
     consumer, the retries and the dead letters, so the worker only runs the method; the message's
     signal aborts the worker. It is opt-in per class: a message costs 80-170 ms of worker start,
     worth it only for a rare heavy message whose imports should not stay in every pod.
-24. **A deadline per message, dead-lettered once passed** (2026-12-19, server-441): a publish may
+24. **A deadline per message, dropped as `expired` once passed** (2026-12-19, changed 2026-12-23, server-441): a publish may
     give its message a `deadline`, a time written to the `Deadline` header
     (`callDeadline.toMessage` of `@leyyo/core`). A time, not a time left: a message waits in the
     broker for a time nobody knows when it is written, so `Request-Timeout` read at delivery would
@@ -420,19 +420,22 @@ Each driver's README has its options, its mapping and its errors. The choices:
     and reads it in `_consume` before every try and in `_inEvent` for the context of the try, so
     every driver and a pushed message get it without code of their own; drivers only pass headers
     through, which `brokerSuite` proves on each (broker-t474, broker-t475). A message past it is
-    not run and takes the way of every message the base refuses untried (an invalid
-    `data-version`, a used-up delivery count): `<topic>.dlq`, with `BrokerDeadlinePassedError` in
-    `dlq-error`, counted as `dead-letter`. Dropping it with a log line was the other choice
-    (cheaper where late messages are many, as with offers or live prices); the dead letter was
-    taken because the base already has it for refused messages, nothing is lost unseen, and the
-    count of late messages shows in `<topic>.dlq`. Open for the user to confirm; a per-topic or
-    per-consumer `drop` could follow when a use needs it. The deadline is checked before a try
-    only: a try that began in time ends by `handlerTimeoutMs`, and its handler reads
-    `callDeadline.signal` when it wants to stop at the deadline. A replay never moves a dead letter
-    past its deadline: the consumer would send it straight back and the replay, which ends only
-    when no dead letter came for a while, would move it again without end. It cannot leave one
-    letter in place either (a queue gives a message that was not acknowledged again at once), so
-    it sends the letter to `<topic>.dlq` again with `dlq-replay` (the id of the replay) and ends
-    when it reads one with its own id: every letter before it was read by then. On a log (Kafka,
-    NATS) that writes one more copy per replay, as a message that fails again after a replay
-    always did.
+    not run, not tried again and not dead-lettered: `_consume` ends it as `expired`, a
+    `ConsumeResult` every driver acknowledges like `ok`, with one warning (`_expired`: the tries
+    it had, the failure of its last try) and the result `expired` of
+    `broker_messages_consumed_total`, without a duration; its event is marked finished in the
+    ledger. From 2026-12-19 to 2026-12-23 it went to `<topic>.dlq` as `BrokerDeadlinePassedError`
+    instead, the way of every message the base refuses untried. The user decided one rule for
+    every transport (2026-12-23): a late message is acknowledged, logged once and counted as
+    `expired`, as in mqtt and pubsub (queue keeps `failed` with `QueueJobExpiredError`, since a
+    job needs a final state). Nobody waits for the work of a late message, so a dead letter of it
+    is only a letter to delete, and where late messages are many (offers, live prices) they would
+    bury the real failures; the count stays visible in the metric. The error class was removed
+    with it: nothing throws or reports it. The deadline is checked before a try only: a try that
+    began in time ends by `handlerTimeoutMs`, and its handler reads `callDeadline.signal` when it
+    wants to stop at the deadline. A message that failed in time is still a dead letter, read
+    whatever its deadline. A replay follows the same rule for a dead letter that is late by then:
+    moved, the consumer would only drop it, so the replay acknowledges it off `<topic>.dlq`
+    itself, with the same warning and count (on `<topic>.dlq`), and tells it in `expired` of its
+    answer. The earlier replay put such a letter back with a `dlq-replay` header and ended when
+    it met its own; both are gone.

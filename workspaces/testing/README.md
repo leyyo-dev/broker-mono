@@ -58,7 +58,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/broker/testing`.
 
 ## Exports
 
-- `brokerSuite`: the behaviour every broker driver must have; it closes the broker at the end, after `dispose`. A target with `readsLag: true` must report the lag of its consumers (broker-t300). It also proves that a driver carries the `Deadline` header both ways: a message within its deadline runs with the time left, one past it goes to the dead letters unrun (broker-t474, broker-t475).
+- `brokerSuite`: the behaviour every broker driver must have; it closes the broker at the end, after `dispose`. A target with `readsLag: true` must report the lag of its consumers (broker-t300). It also proves that a driver carries the `Deadline` header both ways: a message within its deadline runs with the time left, one past it is acknowledged unrun, without a dead letter (broker-t474, broker-t475).
 
 Types:
 

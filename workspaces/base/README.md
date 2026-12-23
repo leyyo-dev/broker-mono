@@ -61,17 +61,22 @@ await main.subscribe({
   request is meant to outlive it (broker-t477). A consumer reads it into the context of each try
   (`callDeadline.fromMessage`), so a handler sees the time left (`callDeadline.remainingMs`), may
   pass `callDeadline.signal` on, and its outgoing calls send the time left (broker-t474). A
-  message that comes past its deadline, or whose next try would begin past it, is not run: it goes
-  to `<topic>.dlq` as `BrokerDeadlinePassedError` (`dlq-attempts` the tries it had, `0` when it
-  came late; broker-t475, broker-t478), on every driver and for a pushed message, which is
-  acknowledged as a `dead-letter` (broker-t481). A try that began in time is not ended at the
-  deadline by the broker; its time limit stays `handlerTimeoutMs`. A reader of `<topic>.dlq` reads
-  a dead letter past its deadline, without a deadline in its call. A replay does not move one: on
-  the topic it would not be run and come straight back, so the replay puts it back among the dead
-  letters (behind the others, with the id of the replay in `dlq-replay`, not counted in `moved`)
-  and ends once it meets one it put back (broker-t479). Where the dead letters are a log (Kafka,
-  NATS, the memory broker) each replay so writes one more copy of it; publish the event again with
-  a new deadline when its work is still wanted. A header that is not such a time is no deadline. The clocks
+  message that comes past its deadline, or whose next try would begin past it, is not run, not
+  tried again and not sent to `<topic>.dlq`: it is acknowledged, logged once as a warning (`a
+broker message past its deadline is not handled`, with the tries it had and the failure of its
+  last try) and counted with the result `expired` of `broker_messages_consumed_total`, without a
+  duration (broker-t475, broker-t478, broker-t485), on every driver and for a pushed message,
+  which is acknowledged as `expired` (broker-t481). With an `event-id` it is settled, so a second
+  copy is dropped as a duplicate (broker-t486). The same rule holds in `@leyyo/mqtt` and
+  `@leyyo/pubsub`; a job of `@leyyo/queue` ends `failed`, since a job needs a final state. A try
+  that began in time is not ended at the deadline by the broker; its time limit stays
+  `handlerTimeoutMs`. A message that failed in time is a dead letter as ever: a reader of
+  `<topic>.dlq` reads it also past its deadline, without a deadline in its call. A replay does not
+  move one that is late by then: on the topic it would not be run, so the replay drops it by the
+  same rule (it leaves the dead letters, warned about and counted as `expired` on `<topic>.dlq`,
+  in `expired` of the answer and not in `moved` or the `limit`; broker-t479). Publish the event
+  again with a new deadline when its work is still wanted. A header that is not such a time is no
+  deadline. The clocks
   of the publisher and the consumer must agree (NTP); a `Deadline` header of the caller is refused
   (`leyyo.broker.reserved-header`).
   ```ts
@@ -157,7 +162,7 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   `dataVersion` (`leyyo.broker.invalid-data-version`).
 - `broker.replay(topic, { limit, idleMs })` moves the dead letters of `<topic>.dlq` back to
   `<topic>` (key, data and headers, without the `dlq-*` ones and the credentials), so its consumers try them again; it
-  ends after `limit` messages or when none came for `idleMs` (5000), and answers `{ topic, moved }`.
+  ends after `limit` messages or when none came for `idleMs` (5000), and answers `{ topic, moved, expired }` (`expired`: dead letters past their deadline, dropped).
   Each one is sent before it leaves the dead letters: a stop between the two sends it twice, never
   loses it (broker-t406). Run it once the cause is fixed, as a task of the application:
   `leyyo run broker.replay orders.order-created [--broker <name>] [--limit <n>] [--idle-ms <ms>]`.
@@ -762,12 +767,12 @@ app.post('/events', async (req, res) => {
 How a pushed message ended. A stable public contract: a host maps it to the platform's own answer
 (an ack, a retry with a delay), so a change to it is a breaking change.
 
-| Field          | Meaning                                                                                                                                                                                                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isAcked`      | the platform acknowledges the message: it was handled, or moved to `<topic>.dlq`; otherwise it is given back, to be delivered again                                                                                                                                                       |
-| `result`       | how it was settled, as the `result` of `broker_messages_consumed_total`: `ok`, `retried`, `dead-letter`, or `kept` (a dead letter whose handler failed, given back); missing for a message given back unsettled (a failed try of `single-try`, a stop, a pause, a lost lease, an overrun) |
-| `error`        | why it is given back; missing for an acknowledged message                                                                                                                                                                                                                                 |
-| `retryDelayMs` | for a failed try of `single-try` with tries left: the wait before the next try, for the host to pass to the platform's retry                                                                                                                                                              |
+| Field          | Meaning                                                                                                                                                                                                                                                                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `isAcked`      | the platform acknowledges the message: it was handled, or moved to `<topic>.dlq`; otherwise it is given back, to be delivered again                                                                                                                                                                                                          |
+| `result`       | how it was settled, as the `result` of `broker_messages_consumed_total`: `ok`, `retried`, `dead-letter`, `expired` (past its deadline, acknowledged unrun), or `kept` (a dead letter whose handler failed, given back); missing for a message given back unsettled (a failed try of `single-try`, a stop, a pause, a lost lease, an overrun) |
+| `error`        | why it is given back; missing for an acknowledged message                                                                                                                                                                                                                                                                                    |
+| `retryDelayMs` | for a failed try of `single-try` with tries left: the wait before the next try, for the host to pass to the platform's retry                                                                                                                                                                                                                 |
 
 #### Retry modes
 
@@ -907,8 +912,10 @@ stays bounded.
 
 `result` is `ok` (first try), `retried`, `dead-letter` (also a message with an invalid
 `data-version`, sent there untried as `BrokerDataVersionInvalidError`, and one past its
-deliveries as `BrokerDeliveryLimitError`), or `kept` (a dead letter that failed and was given back).
-The duration covers the retries. Without a metrics package plugged into the core (the application
+deliveries as `BrokerDeliveryLimitError`), `expired` (past the `deadline` it was published with:
+acknowledged without a try or a further try, never a dead letter; the same name as the result of
+`mqtt_messages_received_total`), or `kept` (a dead letter that failed and was given back).
+The duration covers the retries; an `expired` message has none. Without a metrics package plugged into the core (the application
 imports no `@leyyo/app-infra`) nothing is measured.
 
 ## CloudEvents
@@ -1137,7 +1144,6 @@ The error classes the package defines.
 | ---------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------- |
 | `BrokerReplayEndedError`     | `ConflictError`           | The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays               |
 | `BrokerDeliveryLimitError`   | `LoopDetectedError`       | A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled |
-| `BrokerDeadlinePassedError`  | `GatewayTimeoutError`     | A message of {{topic}} on broker {{connection}} passed its deadline {{deadline}}                |
 | `BrokerUnavailableError`     | `ServiceUnavailableError` | Broker {{connection}} is unavailable ({{op}})                                                   |
 | `BrokerQuotaError`           | `TooManyRequestsError`    | Broker {{connection}} refused the call: a limit was reached ({{op}})                            |
 | `BrokerTimeoutError`         | `GatewayTimeoutError`     | Broker {{connection}} did not finish the call in time ({{op}})                                  |
@@ -1191,11 +1197,11 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 
 ## Literals
 
-| Type                    | List                         | Values                                 |
-| ----------------------- | ---------------------------- | -------------------------------------- |
-| `BrokerConnectionScope` | `BrokerConnectionScopeItems` | `process`, `request`                   |
-| `ConsumeResult`         | `ConsumeResultItems`         | `ok`, `retried`, `dead-letter`, `kept` |
-| `DeliveryMode`          | `DeliveryModeItems`          | `pull`, `push`                         |
-| `RetryMode`             | `RetryModeItems`             | `in-process`, `single-try`             |
+| Type                    | List                         | Values                                            |
+| ----------------------- | ---------------------------- | ------------------------------------------------- |
+| `BrokerConnectionScope` | `BrokerConnectionScopeItems` | `process`, `request`                              |
+| `ConsumeResult`         | `ConsumeResultItems`         | `ok`, `retried`, `dead-letter`, `expired`, `kept` |
+| `DeliveryMode`          | `DeliveryModeItems`          | `pull`, `push`                                    |
+| `RetryMode`             | `RetryModeItems`             | `in-process`, `single-try`                        |
 
 <!-- lists:end -->

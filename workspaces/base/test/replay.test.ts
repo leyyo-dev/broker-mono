@@ -55,6 +55,7 @@ describe('replay', () => {
     testMatch.same(await broker.replay('orders.order-created', { limit: 2, idleMs: 50 }), {
       topic: 'orders.order-created',
       moved: 2,
+      expired: 0,
     });
     await broker.drain();
     testMatch.same(
@@ -196,6 +197,7 @@ describe('a replay whose send fails', () => {
     testMatch.same(await own.replay('orders.order-paid', { idleMs: 50 }), {
       topic: 'orders.order-paid',
       moved: 1,
+      expired: 0,
     });
     await own.drain();
     testMatch.same(got, [1]);
