@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-schema-registry",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Schema registry for the Leyyo broker: the JSON Schema of an event's DTO registered through the Confluent Schema Registry API (Apicurio too), its id in the Schema-Id header of every message, payloads checked against it on the consumer",
   "keywords": [
     "leyyo",
@@ -57,7 +57,7 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/broker": "^2.0.89",
+    "@leyyo/broker": "^2.0.91",
     "@leyyo/core": "^2.0.266",
     "@leyyo/doc": "^2.0.52",
     "@leyyo/http": "^2.0.66",
