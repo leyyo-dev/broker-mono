@@ -1176,6 +1176,15 @@ section 7), through the same hooks and the hub's area `sources`:
   (`{ partitions: [0, 3] }`), when they changed.
 - Leyyo's own `leyyo.*` topics are never reported (broker-t412).
 - A producer is declared at bootstrap for every `@Publish` method, or by `broker.declare(topic)`.
+- Without a hook that would take them nothing is kept or sent (2026-12-23). A hook attached
+  after the consumers subscribed and the producers were declared (`brokers.hook`,
+  `sourceHooks.hook`, `hub.use`) still learns them: the attached brokers are read again once, the
+  living consumers and the declared producers of every broker that is not closed (broker-t559,
+  broker-t561); without a hook they are never read (broker-t560). A consumer that stopped, a
+  producer that only published (it is told as observed with its next message) and a declared
+  topic that left the `maxTopics` writers of its broker are not among them. A closed broker
+  gives nothing; opened again, it gives the producers declared before the close again
+  (broker-t562, with the transport of the hub as the late hook).
 
 ### Pausing readers
 

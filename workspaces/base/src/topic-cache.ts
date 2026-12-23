@@ -22,6 +22,8 @@ export interface BrokerTopicCache<V> {
   delete(topic: string): void;
   /** Removes every entry without releasing them, and answers them, for the caller to release. */
   clear(): V[];
+  /** Every topic with its entry, least recently used first; marks none as used. */
+  entries(): [topic: string, value: V][];
 }
 
 const log = logger.named('leyyo.broker.TopicCache');
@@ -78,6 +80,10 @@ export class TopicCacheImpl<V> implements BrokerTopicCache<V> {
 
   delete(topic: string): void {
     this._items.delete(topic);
+  }
+
+  entries(): [topic: string, value: V][] {
+    return [...this._items];
   }
 
   clear(): V[] {

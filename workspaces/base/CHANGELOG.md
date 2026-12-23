@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.94 (2026-12-23)
+
+a hook attached late reads the endpoints again from the pool; a reopened connection gives its declared writers again (prd.11)
+
 ## 2.0.93 (2026-12-23)
 
 broker: the host uses the core's attach watch and awaits a leftover source; tests take RabbitMQ's management address from a key and guard a group delete (record-39, broker-543)

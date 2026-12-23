@@ -3,7 +3,9 @@ import {
   DeveloperError,
   stereotypes,
   messagingCommandTool,
+  messagingHookTool,
   type DataSourcePool,
+  type MessagingEndpointInput,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type BrokerBase } from './base.ts';
 import { BrokerRelayed } from './broker-relayed.ts';
@@ -71,6 +73,14 @@ class BrokerPoolImpl extends DataSourcePoolImpl<BrokerBase, BrokerHook> {
     });
   }
 
+  /**
+   * The endpoints of the attached brokers, for a hook attached after they were declared
+   * (`messagingHookTool.registerSource`); it attaches no setup left without `.attach()`.
+   */
+  endpoints(): MessagingEndpointInput[] {
+    return this.$leyyo.attached().flatMap((b) => b.$leyyo.endpoints());
+  }
+
   /** The broker of the name; `get` reads it too. In a worker, the relayed one. */
   override find(name = BROKER_DEFAULT_NAME): BrokerBase | undefined {
     if (brokerRelay.isActive) {
@@ -101,8 +111,15 @@ class BrokerPoolImpl extends DataSourcePoolImpl<BrokerBase, BrokerHook> {
   }
 }
 
+const brokerPool = new BrokerPoolImpl();
+
 /** The brokers of the process: `brokers.get('main')`. */
-export const brokers: BrokerPool = new BrokerPoolImpl();
+export const brokers: BrokerPool = brokerPool;
+
+// A hook attached after the consumers subscribed and the producers were declared reads them again
+// from the brokers, which keep them anyway; without a hook nothing is read (leyyo/common-mono
+// `docs/hooks.md`, section 7.1).
+messagingHookTool.registerSource(brokerHooks, () => brokerPool.endpoints());
 
 // The readers of every broker take the pause and resume of the hub, when HUB_MESSAGING_COMMANDS (of `@leyyo/app-hub`)
 // names `broker` (leyyo/common-mono `docs/hooks.md`, section 7.4).

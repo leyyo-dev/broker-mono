@@ -85,6 +85,11 @@ name)`, the payload check's `prepare`); `connectLate` (`ready`, `verify`) waits 
   (`src/hooks.ts`, `HookSet<BrokerHook>`, `BrokerHook = SourceHook`). `BrokerBase.connect()` runs
   the driver's protected `open()` and then tells the hooks (`sourceHookTool.opened`); `close()`
   tells them after `disconnect()`. Drivers implement `open()`, never `connect()`.
+- Endpoints for a hook attached late (2026-12-23): `src/pool.ts` registers the area's source
+  (`messagingHookTool.registerSource(brokerHooks, ...)`), which reads `$leyyo.endpoints()` of the
+  attached brokers: the endpoints of the living readers and of the writers `declare` marked in
+  the writers cache. A new place that calls `messagingHookTool.declared` must be readable there
+  too, with the same input. Drivers need no code for it.
 - A broker's own hooks (`.hook(...)` of `BrokerSetup`, the one setup method that may repeat) go
   into a `HookSet` of that setup; it hands the set to the broker with `$leyyo.setHooks(...)` right
   after the factory, so drivers need no code for it, and the base passes it as `own` to

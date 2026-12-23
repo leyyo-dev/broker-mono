@@ -236,6 +236,12 @@ export interface BrokerBaseLeyyo<O> {
    */
   isClosed(): boolean;
   /**
+   * The endpoints the broker has now, as they were given to the hooks: those of its living
+   * readers and the writers it declared (`declare`); none once it is closed. The pool gives them
+   * to `messagingHookTool.registerSource`, for a hook attached after they were declared.
+   */
+  endpoints(): MessagingEndpointInput[];
+  /**
    * Calls `listener` every time the broker opens, after its `opened` hooks were told; returns what
    * removes it. A listener that throws is logged and never fails the open.
    */
@@ -266,6 +272,13 @@ interface Turn {
 interface ConsumerEntry {
   readonly controller: AbortController;
   readonly turns: Turns;
+}
+
+/** The producer side of a topic: the marker of its messages, and whether `declare` named it. */
+interface BrokerWriter {
+  readonly marker: () => void;
+  readonly policy: MessagingPolicy | undefined;
+  isDeclared: boolean;
 }
 
 /** A consumer the hub may pause: its endpoints and how it starts again. */
@@ -778,7 +791,7 @@ export abstract class BrokerBase<
   /** Called after every open (`$leyyo.onOpened`). */
   private readonly _brokerOpenListeners = new Set<() => void>();
   /** The markers of the topics the broker wrote to (`_writerOf`). */
-  private readonly _brokerWriters: BrokerTopicCache<() => void>;
+  private readonly _brokerWriters: BrokerTopicCache<BrokerWriter>;
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
   /**
    * The topics with a misplaced version segment warned about once (`_checkTopic`); at most
@@ -816,7 +829,7 @@ export abstract class BrokerBase<
     this.tech = tech;
     this.name = given;
     this._brokerTopics = this.topicCache('created topics');
-    this._brokerWriters = this.topicCache('writer markers');
+    this._brokerWriters = this.topicCache('writers');
     this._sourceSettings = settings;
     this._libraryGiven = library;
     if ('options' in settings) {
@@ -844,6 +857,7 @@ export abstract class BrokerBase<
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
       isClosed: () => this._brokerIsClosed,
+      endpoints: () => this._brokerEndpoints(),
       onOpened: (listener) => {
         this._brokerOpenListeners.add(listener);
         return () => {
@@ -1439,10 +1453,10 @@ export abstract class BrokerBase<
     const name = messagingPolicyTool.nameOf(topic);
     this._checkTopic(name, false, false);
     messagingPolicyTool.checkDeclared('broker', topic, 'writer');
-    messagingHookTool.declared(
-      brokerHooks,
-      this._writerEndpoint(name, messagingPolicyTool.policyOf(topic)),
-    );
+    const policy = messagingPolicyTool.policyOf(topic);
+    // Kept with the writer of the topic, so a hook attached later still learns of it.
+    this._writerOf(name, policy).isDeclared = true;
+    messagingHookTool.declared(brokerHooks, this._writerEndpoint(name, policy));
   }
 
   /**
@@ -1872,22 +1886,39 @@ export abstract class BrokerBase<
     });
     brokerMetrics.published(this.name, topic, messages.length);
     if (!isLeyyo) {
-      this._writerOf(topic, messagingPolicyTool.policyOf(target))();
+      this._writerOf(topic, messagingPolicyTool.policyOf(target)).marker();
     }
   }
 
   /**
-   * The marker of the producer side of a topic, made on its first publish. At most `maxTopics`
+   * The producer side of a topic, made on its first publish or by `declare`. At most `maxTopics`
    * are kept, the least recently used dropped first: topics per tenant or per device would grow
-   * the map without end; a dropped marker is made again on the next publish.
+   * the map without end; a dropped one is made again on the next publish, and is no longer among
+   * the declared ones a hook attached later reads.
    */
-  private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
-    let marker = this._brokerWriters.get(topic);
-    if (marker === undefined) {
-      marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
-      this._brokerWriters.set(topic, marker);
+  private _writerOf(topic: string, policy: MessagingPolicy | undefined): BrokerWriter {
+    let writer = this._brokerWriters.get(topic);
+    if (writer === undefined) {
+      writer = {
+        marker: messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy)),
+        policy,
+        isDeclared: false,
+      };
+      this._brokerWriters.set(topic, writer);
     }
-    return marker;
+    return writer;
+  }
+
+  /** The endpoints of the living readers and of the declared writers; none after a close. */
+  private _brokerEndpoints(): MessagingEndpointInput[] {
+    if (this._brokerIsClosed) {
+      return [];
+    }
+    const writers = this._brokerWriters
+      .entries()
+      .filter(([, writer]) => writer.isDeclared)
+      .map(([topic, writer]) => this._writerEndpoint(topic, writer.policy));
+    return [...[...this._brokerReaders].flatMap((r) => r.endpoints), ...writers];
   }
 
   /** The endpoint of the producer side of a topic. */

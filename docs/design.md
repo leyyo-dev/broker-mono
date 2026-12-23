@@ -259,6 +259,21 @@ this file gathers the reasons.
 - The endpoints (`broker.endpoint-declared`, `-observed`, `-assigned`), the pauses of the hub and
   `brokerHubTopics` follow `docs/hooks.md` of leyyo/common-mono; Leyyo's own `leyyo.*` consumers
   are never reported or paused.
+- Endpoints for a late hook (2026-12-23, `@leyyo/core` 2.0.271; the agent's own decisions): the
+  core keeps no endpoint while no hook takes it, so the pool gives it a source
+  (`messagingHookTool.registerSource(brokerHooks, ...)` in `src/pool.ts`), read once when a hook
+  of the area comes. It reads what the brokers keep anyway, with the inputs `declared` got:
+  `$leyyo.endpoints()` of every attached broker (`brokers.$leyyo.attached()`, which attaches no
+  leftover setup) gives the endpoints of its living readers (`BrokerReader.endpoints`) and its
+  declared writers; a closed broker gives none, and one opened again gives its declared
+  writers again (`_brokerIsClosed`; the same flag in queue, pubsub and mqtt, broker-t562).
+  - The base kept no declared writer before: `declare` only told the hooks. No second list was
+    added for it: the per-topic cache of writer markers now holds `{ marker, policy, isDeclared }`
+    and `declare` marks the writer of its topic there (so `declare` makes the marker the first
+    publish would). It is bounded by `maxTopics`; a declared topic evicted from it is not read
+    again. `BrokerTopicCache` got `entries()` for it.
+  - A broker never attached to the pool is not read (every setup is attached by a read of the
+    pool at the latest), nor a relayed broker of an isolated worker, which has no reader.
 
 ## 9. Testing
 
