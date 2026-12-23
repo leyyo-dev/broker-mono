@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import {
   config,
   healthChecks,
+  Input,
   logger,
   provider as providers,
   settings,
@@ -10,7 +11,7 @@ import {
   ValidationError,
 } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
-import { brokers, listeners } from '@leyyo/broker';
+import { brokers, listeners, Producer, producers, Publish, published } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { httpClients } from '@leyyo/http';
 import { MemoryHttpClientProvider } from '@leyyo/http/testing';
@@ -32,6 +33,21 @@ import {
   OrderPlacedRenamed,
 } from './fixtures/nested.ts';
 import { OrderCreated, RegistryMemory } from './fixtures/registry-memory.ts';
+
+@Producer()
+class SecondProducer {
+  @Publish('orders.order-created')
+  @Input(OrderCreated)
+  created(data: OrderCreated): Promise<void> {
+    return published(data);
+  }
+
+  /** Without a type of its own: the event is declared by the setup. */
+  @Publish('orders.order-paid')
+  loose(data: unknown): Promise<void> {
+    return published(data);
+  }
+}
 
 const URL = 'https://registry.test';
 const CREATED = 'orders.order-created';
@@ -390,5 +406,93 @@ describe('schema registry of a broker, second round (broker-11; a fake of the RE
     for (const opened of [first, renamed, changed, reader, tree, other]) {
       await opened.broker.close();
     }
+  });
+
+  test('[broker-t563] the publish of an event without a kept id, while the registry is down, fails with an error that names the registry of the broker, the call, the topic and the subject; an event with a kept id still goes', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({}, [
+      [CREATED, OrderCreated],
+      [PAID, OrderCreated],
+    ]);
+    // Only the first event gets its id before the registry goes down.
+    await broker.publish(CREATED, { data: { orderId: 'a', amount: 1 } });
+    registry.failure = 503;
+    const down = await rejectionOf(broker.publish(PAID, { data: { orderId: 'p', amount: 1 } }));
+    assert.ok(down instanceof BrokerSchemaRegistryUnavailableError);
+    assert.equal(down.message, 'The schema registry of broker main is unavailable (register)');
+    assert.equal(down.params['$status'], 503);
+    assert.equal(down.params['connection'], 'main');
+    assert.equal(down.params['topic'], PAID);
+    assert.equal(down.params['subject'], 'orders.order-paid-value');
+    assert.equal(broker.native.get(PAID), undefined);
+    assert.equal((await check.health()).details.canPublish, false);
+    await broker.publish(CREATED, { data: { orderId: 'b', amount: 2 } });
+    assert.equal(broker.native.get(CREATED)?.length, 2);
+    await broker.close();
+  });
+
+  test('[broker-t566] a payload a @Publish method checked against the DTO of the event is not checked a second time on publish: no validator is made for it; broker.publish of the same event is still checked, and so is a method whose DTO is not the one of the declared schema', async () => {
+    const registry = registryOf();
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const check = BrokerSchemaRegistry.create()
+      .configure({ url: URL })
+      .event(PAID, OrderCreated)
+      .attach();
+    await check.prepare(producers.events());
+    const validatorOf = (topic: string): unknown =>
+      (
+        check as unknown as { _declared: Map<string, { topic: string; validator?: unknown }> }
+      )._declared
+        .values()
+        .find((d) => d.topic === topic)?.validator;
+    const producer = new SecondProducer();
+    await producer.created({ orderId: 'a', amount: 1 });
+    await producer.created({ orderId: 'b', amount: 2 });
+    assert.equal(broker.native.get(CREATED)?.length, 2);
+    assert.equal(broker.native.get(CREATED)?.[1]?.headers[SCHEMA_ID_HEADER], '1');
+    // The second check never ran: its validator was never made.
+    assert.equal(validatorOf(CREATED), undefined);
+    // Data the method refuses is refused once, by @Input, and nothing is sent.
+    await assert.rejects(
+      producer.created({ orderId: 'c', amount: 'one' } as unknown as OrderCreated),
+      ValidationError,
+    );
+    assert.equal(validatorOf(CREATED), undefined);
+    // A plain publish of the same event is checked as before.
+    await assert.rejects(
+      broker.publish(CREATED, { data: { orderId: 'c', amount: 'one' } }),
+      ValidationError,
+    );
+    assert.notEqual(validatorOf(CREATED), undefined);
+    assert.equal(broker.native.get(CREATED)?.length, 2);
+    // A method without a type checked nothing, so the registry's check runs for its event.
+    await assert.rejects(producer.loose({ orderId: 'd', amount: 'one' }), ValidationError);
+    await producer.loose({ orderId: 'd', amount: 4 });
+    assert.notEqual(validatorOf(PAID), undefined);
+    assert.equal(broker.native.get(PAID)?.length, 1);
+    assert.ok(registry.asked.length > 0);
+    await broker.close();
+  });
+
+  test('[broker-t567] what a @Publish method lets through fits the schema the registry holds for its event: data that @Input casts is sent in its cast form, and that message passes the check a plain publish gets', async () => {
+    registryOf();
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const check = BrokerSchemaRegistry.create().configure({ url: URL }).attach();
+    await check.prepare(producers.events());
+    // A number where a text is asked: @Input casts it, so the text is what was checked and sent.
+    await new SecondProducer().created({ orderId: 7, amount: 1 } as unknown as OrderCreated);
+    const sent = broker.native.get(CREATED)?.[0]?.value ?? '';
+    assert.equal(sent, '{"orderId":"7","amount":1}');
+    // The same message, published plainly, passes the registry's own check of the schema.
+    await broker.publish(CREATED, { data: JSON.parse(sent) as unknown });
+    assert.equal(broker.native.get(CREATED)?.length, 2);
+    // The data as the caller gave it would not have: only the cast form is ever sent.
+    await assert.rejects(
+      broker.publish(CREATED, { data: { orderId: 7, amount: 1 } }),
+      ValidationError,
+    );
+    await broker.close();
   });
 });

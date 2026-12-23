@@ -18,6 +18,7 @@ import {
   typeRecords,
 } from '@leyyo/core';
 import { BROKER_DEFAULT_NAME, type PublishInput } from './base.ts';
+import { checkedInputs } from './checked-inputs.ts';
 import type { BrokerPublishedEvent } from './payload-check.ts';
 import { brokers } from './pool.ts';
 import { brokerRelay } from './relay.ts';
@@ -261,23 +262,27 @@ function install(cls: AnyClass, options: ProducerOptions): void {
     // Without @Input the data is checked against the method's recorded input (types.json of
     // leyyo gen), as the receiver of the same type checks it; the record is read at the first send.
     let recorded: string | undefined | null = null;
-    const checked = (data: unknown): unknown => {
+    const typeOf = (): TypeInput | undefined => {
       if (given === undefined && recorded === null) {
         const input = typeRecords.signatureOf(cls, member)?.input;
         recorded = input === 'void' || input === 'undefined' ? undefined : input;
       }
-      const type = given ?? recorded ?? undefined;
-      return type === undefined ? data : parseInput(data, type);
+      return given ?? recorded ?? undefined;
     };
     Object.defineProperty(proto, member, {
       value: async (data: unknown, produce: ProduceOptions = {}): Promise<void> => {
-        const input: PublishInput = {
-          data: checked(data),
+        const type = typeOf();
+        const built: PublishInput = {
+          data: type === undefined ? data : parseInput(data, type),
           ...(spec.dataVersion === undefined ? {} : { dataVersion: spec.dataVersion }),
           ...(produce.key === undefined ? {} : { key: produce.key }),
           ...(produce.headers === undefined ? {} : { headers: produce.headers }),
           ...(produce.deadline === undefined ? {} : { deadline: produce.deadline }),
         };
+        // The broker writes the message in this same turn, before anything else runs, so a
+        // payload check of the same type need not check the data again (broker-11). An isolated
+        // worker's input crosses as a copy: the main thread knows nothing of the mark.
+        const input = type === undefined ? built : checkedInputs.mark(built, type);
         // An isolated worker has no broker of its own: the main thread publishes (common-1463).
         if (brokerRelay.isActive) {
           await brokerRelay.publish(options.broker, spec.topic, [input], false);

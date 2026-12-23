@@ -427,6 +427,14 @@ export class OrderProducer {
   sends tokens only on topics read soon, or a token of its own service.
 - A producer method checks its data with `@Input` before it is sent; a `ValidationError` sends
   nothing.
+- Nothing here takes a brand off a payload type: `publish<D>` reads `D` from the value it is
+  given, and a `@Publish` method has the parameter type its author writes. Where its callers hold
+  plain values, the method names `Unbranded<Dto>` of `@leyyo/rule-types`
+  (`created(data: Unbranded<OrderCreatedDto>, ...)`): the brands of formats (`Email`, `Uuid`) are
+  then plain, the project's own ids (`UserId`, `OrderId`) are still asked for. `@Input` checks the
+  data before it is sent, so the brand of a format proves nothing on the way in. The type is
+  imported from `@leyyo/rule-types`, which the producer's package has when its DTO names a
+  format; `@leyyo/broker` does not depend on it and does not re-export it.
 
 ### A publish that follows a database write
 
@@ -571,6 +579,12 @@ brokerPayloadChecks.attach('main', check);
   message: they win over the caller's own of the same name, never over the broker's
   (`RESERVED_HEADERS`). A rejection fails the publish, and nothing of the call is sent, also not
   the messages of a `publishMany` that passed (broker-t520).
+- `payload.checkedType` is set for a message a `@Publish` method publishes: the type the method
+  checked the data against (the `type` of its event), in the same turn as the broker wrote the
+  message, so what is sent is what was checked (broker-t565). A check of the same type may skip
+  its own. Only the broker sets it, from a record of its own: `publish` and `publishMany` called
+  with any object, a method without a type and a publish relayed from an isolated worker never
+  have it (broker-t564).
 - `incoming(topic, payload)` runs before every try of a received message, in the context of the
   try and within its `handlerTimeoutMs`. A rejection with a `ServiceUnavailableError` of
   `@leyyo/core` (503) is a failed try, tried again like a failing handler; any other rejection

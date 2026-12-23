@@ -222,6 +222,14 @@ to one of them is made in all four:
   worker's start taken off): a relayed call takes about 27 to 43 µs awaited one by one and about
   22 to 30 µs when many go at once, against about 1.3 to 3.6 µs on the main thread; each base
   README gives its area's numbers.
+- A bench that needs a package above the base lives in that package's own `bench/` folder
+  (`workspaces/schema-registry/bench/outgoing.bench.ts`: the checks of a published payload with
+  a registry attached); `npm run bench` at the root runs every `*.bench.ts`.
+- A publish input built by a `@Publish` method is recorded in `checkedInputs`
+  (`workspaces/base/src/checked-inputs.ts`, never exported from the package) and frozen; the
+  broker reads the record to fill `BrokerCheckedPayload.checkedType`. It holds only while the
+  method's check, `publish` and `_wire` stay in one synchronous turn: an `await` put between
+  them would let the caller change the data after the check (design 30, broker-t565).
 - Connection scope (sql-22, 2026-11-28): `connectionScope` of the options (`{Area}ConnectionScope`,
   `process` or `request`), given in code only; `connectionScopes` of the driver says which it runs,
   and the base refuses another at attach (options in code) or at the config read

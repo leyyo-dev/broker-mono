@@ -130,6 +130,8 @@ interface Declared {
   readonly subject: string;
   /** The JSON Schema as the text sent to the registry. */
   readonly schema: string;
+  /** The types declared for the event; all of them give `schema`. */
+  readonly types: TypeInput[];
   readonly source: string;
   id?: number;
   /** The registration under way, shared by the publishes that wait for it. */
@@ -253,7 +255,11 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       }
       return {};
     }
-    if (this._settings().shouldValidateOutgoing !== false) {
+    // A @Publish method that checked the data against a type of this very schema wrote the
+    // message in the same turn: the same check a second time would find nothing new.
+    const isChecked =
+      payload.checkedType !== undefined && declared.types.includes(payload.checkedType);
+    if (!isChecked && this._settings().shouldValidateOutgoing !== false) {
       await this._checkOutgoing(declared, payload.data);
     }
     if (declared.id !== undefined) {
@@ -458,9 +464,14 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
           dataVersion: event.dataVersion,
           subject: this.subjectOf(event.topic, event.dataVersion),
           schema,
+          types: [event.type],
           source: event.source,
         });
-      } else if (found.schema !== schema) {
+      } else if (found.schema === schema) {
+        if (!found.types.includes(event.type)) {
+          found.types.push(event.type);
+        }
+      } else {
         throw new DeveloperError(
           'leyyo.broker.schema.two-types',
           `${event.topic} (data version ${String(event.dataVersion)}) is declared with two different payload types`,

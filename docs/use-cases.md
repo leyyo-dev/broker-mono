@@ -1022,6 +1022,11 @@ schema of that id; `leyyo run broker.schema-check` asks the registry before a de
   `broker_schema_registry_*` metrics; no pod leaves the traffic for it (broker-t551, broker-t552).
 - On Kafka, one option writes the id in the Confluent wire format, so teams on Confluent's JSON
   Schema serializers and deserializers share the topics (broker-t554, broker-t556).
+- A `@Publish` method pays for one check of its payload, not two: the registry trusts the
+  `@Input` of the same DTO, and nothing a caller passes can claim that check (broker-t564,
+  broker-t565, broker-t566, broker-t567).
+- When the registry is down, the publish that needs it says so itself, with the topic and the
+  subject; the events that do not need it keep going (broker-t563).
 
 **Why it is shaped this way.** The id is in a header by default, not in the Confluent wire
 format in front of the payload: that format changes the bytes for every consumer that reads plain
@@ -1031,7 +1036,7 @@ speaks the Confluent REST API because Confluent, Apicurio, Redpanda and Karapace
 JSON Schema, because the DTOs already have one; Avro and Protobuf would need a second mapping
 that loses the DTO's rules.
 
-**broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531, broker-t549, broker-t550, broker-t551, broker-t552, broker-t553, broker-t554, broker-t555, broker-t556
+**broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531, broker-t549, broker-t550, broker-t551, broker-t552, broker-t553, broker-t554, broker-t555, broker-t556, broker-t563, broker-t564, broker-t565, broker-t566, broker-t567
 
 ## At parity with NestJS
 

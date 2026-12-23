@@ -23,6 +23,15 @@ export interface BrokerCheckedPayload {
   readonly dataVersion: number;
   /** The headers of a received message; empty for one being published. */
   readonly headers: Readonly<Record<string, string>>;
+  /**
+   * For a message being published by a `@Publish` method: the type the method checked `data`
+   * against (`@Input`, else its recorded input), the `type` of its `BrokerPublishedEvent`. The
+   * check and the writing of the message happen in one turn of this process, so what is sent is
+   * what was checked; a check of the same type may skip its own. Only the broker sets it, from a
+   * record no caller reaches: it is absent for `publish` and `publishMany` called with any
+   * object, for a publish relayed from an isolated worker, and for a received message.
+   */
+  readonly checkedType?: TypeInput;
 }
 
 /**

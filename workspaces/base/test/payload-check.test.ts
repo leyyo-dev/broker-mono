@@ -1,6 +1,6 @@
 import { afterEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { Field, Input, NotFoundError, ServiceUnavailableError } from '@leyyo/core';
+import { Field, Input, NotFoundError, ServiceUnavailableError, ValidationError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BrokerHost,
@@ -225,5 +225,48 @@ describe('payload checks of a broker (broker-11)', () => {
     // The reset of the pool forgets the checks.
     brokers.$testReset();
     assert.deepEqual(brokerPayloadChecks.names(), []);
+  });
+
+  test('[broker-t564] the check is told the type a @Publish method checked its data against, and of nothing else: not for publish or publishMany with any object, not for a method without a type, not for an input that claims it', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const check = new RecordingCheck();
+    brokerPayloadChecks.attach('main', check);
+    const producer = new CheckedProducer();
+    await producer.created({ orderId: 'a' });
+    assert.equal(check.outgoingOf[0]?.payload.checkedType, CheckedOrder);
+    assert.equal(check.outgoingOf[0].payload.dataVersion, 2);
+    // A method without @Input and without a recorded input checked nothing.
+    await producer.noted({ orderId: 'b' });
+    assert.equal('checkedType' in (check.outgoingOf[1]?.payload ?? {}), false);
+    // A caller of publish cannot say it: the mark is kept by the broker, not read from the input.
+    const forged = { data: { orderId: 1 }, dataVersion: 2, checkedType: CheckedOrder };
+    await broker.publish(TOPIC, forged);
+    await broker.publishMany(TOPIC, [Object.freeze({ ...forged })]);
+    // The data a method checked, published again by hand, is a plain publish too.
+    await broker.publish(TOPIC, { data: check.outgoingOf[0].payload.data, dataVersion: 2 });
+    assert.deepEqual(
+      check.outgoingOf.slice(2).map((o) => 'checkedType' in o.payload),
+      [false, false, false],
+    );
+    // Data that fails @Input never reaches the check.
+    await assert.rejects(producer.created({} as unknown as CheckedOrder), ValidationError);
+    assert.equal(check.outgoingOf.length, 5);
+    await broker.close();
+  });
+
+  test('[broker-t565] what a @Publish method sends is what it checked: data changed by the caller right after the call, before the publish settles, is not in the message', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const check = new RecordingCheck();
+    brokerPayloadChecks.attach('main', check);
+    const data: CheckedOrder = { orderId: 'a' };
+    const sending = new CheckedProducer().created(data);
+    // The same turn: the method has checked and the broker has written the message already.
+    (data as { orderId: unknown }).orderId = 7;
+    await sending;
+    assert.equal(broker.native.get(TOPIC)?.[0]?.value, '{"orderId":"a"}');
+    assert.equal(check.outgoingOf[0]?.payload.checkedType, CheckedOrder);
+    await broker.close();
   });
 });

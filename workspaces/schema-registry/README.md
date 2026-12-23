@@ -148,12 +148,24 @@ An id that is kept needs no registry: such an event is published while the regis
 event, in the form it is sent (JSON): one that does not fit fails the publish with the
 `ValidationError` of `@leyyo/core` (422, one item per broken rule with its path) and nothing is
 sent (broker-t550). It is what checks `broker.publish(...)` of an event declared with
-`.event(...)`, which no `@Input` checks; a `@Publish` method is checked twice. It calls no
+`.event(...)`, which no `@Input` checks. It calls no
 registry: the validator is made from the service's own schema at the first publish of the event
 (about 2 ms) and kept; a check then costs one `JSON.stringify`, one `JSON.parse` and one zod
-parse (about 2 µs for a 190-byte payload, measured 2026-12-23).
+parse.
 `shouldValidateOutgoing: false` turns it off. A schema zod cannot read is warned about once and
 its payloads go unchecked.
+
+A `@Publish` method is checked once, by its `@Input`: the broker tells the check the type the
+method checked its data against (`checkedType` of `BrokerCheckedPayload`), and when that type is
+one the schema of the event was made from, the check is not run a second time (broker-t566). The
+method checks and the broker writes the message in one turn, so what is sent is what was checked
+(broker-t565), in the form `@Input` cast it to (broker-t567). Nothing a caller passes to
+`publish` or `publishMany` can claim it (broker-t564), and a method without a type, or with a
+type of another schema, is checked by the registry as before. Measured with
+`bench/outgoing.bench.ts` (`npm run bench`; memory broker, a 222-byte payload, 5000 publishes a
+round; Apple M3 Max, Node.js 26.12.1, 2026-12-23): a `@Publish` call took about 9.9 µs with both
+checks and takes about 6.1 µs now, the same as with `shouldValidateOutgoing: false`; a plain
+`broker.publish` with the check takes about 5.0 µs.
 
 The id goes in the `schema-id` header (`SCHEMA_ID_HEADER`; `Schema-Id` in the
 header naming of HTTP, lowercase on the wire like `data-version`). The payload stays plain JSON
@@ -401,7 +413,10 @@ for it (broker-t551, broker-t555).
 | `canPublish` | `cached` is `declared`: every event of the service goes on without the registry |
 
 With `canPublish: false` and the registry down, the events without an id fail their publish
-(503) until it is back; the check stays not critical then too.
+until it is back, each with `BrokerSchemaRegistryUnavailableError` (503): "The schema registry of
+broker main is unavailable (register)", with the topic and the subject in its params, so the
+failing call itself says what is down (broker-t563). The check stays not critical then too: the
+events with a kept id still go, and a pod taken out of the traffic would stop those as well.
 
 **Metrics** (`metricFactory` of `@leyyo/core`; measured once a metrics package is plugged in).
 The labels are the broker (`connection`), the call (`op`) and a kind; never a topic, a subject or

@@ -59,6 +59,7 @@ import {
   type BrokerEventLedger,
 } from './event-ledger.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
+import { checkedInputs } from './checked-inputs.ts';
 import { brokerPayloadChecks } from './payload-check.ts';
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
@@ -1862,10 +1863,13 @@ export abstract class BrokerBase<
     if (check !== undefined) {
       // Before anything is sent: a refused payload fails the whole call (broker-11).
       for (const [index, input] of inputs.entries()) {
+        // Only an input a @Publish method built is known there (broker-11).
+        const checkedType = checkedInputs.typeOf(input);
         const added = await check.outgoing(topic, {
           data: input.data,
           dataVersion: input.dataVersion ?? 1,
           headers: {},
+          ...(checkedType === undefined ? {} : { checkedType }),
         });
         const message = messages[index];
         // The broker's own headers stay as it wrote them.

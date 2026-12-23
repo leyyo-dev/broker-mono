@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.96 (2026-12-23)
+
+the schema registry checks a @Publish payload once; a publish with the registry down names it (broker-11)
+
 ## 2.0.95 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

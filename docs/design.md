@@ -682,7 +682,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
       costs no call. On by default (`shouldValidateOutgoing`), since `broker.publish` of an
       event declared with `.event(...)` had no check at all. The seam (`BrokerCheckedPayload`)
       does not say whether a `@Publish` method already checked the payload, so those are checked
-      twice; telling them apart would put a registry concern into the base. Measured: about
+      twice (until decision 30); telling them apart would put a registry concern into the base. Measured: about
       2 µs per message for a 190-byte payload, 2 ms once per event.
     - **Health: not critical, so DEGRADED and never DOWN.** `broker-schema-registry-<name>` asks
       `GET /schemas/types`. A registry that does not answer makes the check `DOWN`, which for a
@@ -722,3 +722,67 @@ Each driver's README has its options, its mapping and its errors. The choices:
     - **Left for later:** Avro and Protobuf, AWS Glue, registration by `leyyo-build` at build
       time, a run against Confluent's own registry and its own serializers, a registry with
       authentication.
+30. **The schema registry, third round: the health check stays not critical, a `@Publish`
+    payload is checked once** (2026-12-23, broker-11; both decided by proposal (2026-12-23), by
+    the session that works the todo, not by the user yet, so the user can reverse them).
+    - **The health check `broker-schema-registry-<name>` stays never critical** (decided by
+      proposal (2026-12-23)). A registry that is down must not take a pod out of rotation while
+      kept ids still let it publish: readiness is per pod, not per event, so `DOWN` would stop
+      the events that need no registry together with the ones that do, and every pod at once,
+      since they all ask the same registry. A declared event without a kept id fails its own
+      publish with its own error instead, `BrokerSchemaRegistryUnavailableError` (503): its
+      message names the registry of the broker and the call ("The schema registry of broker main
+      is unavailable (register)"), its params the topic and the subject. Nothing was missing in
+      the code; broker-t563 now holds the text and the params. To reverse: `critical` of the
+      check in `BrokerSchemaRegistry.attach()`, as a function of `canPublish`.
+    - **A payload a `@Publish` method checked is not checked again by the registry** (decided by
+      proposal (2026-12-23)). Decision 29 left it out since the seam did not say who had checked.
+      Now `BrokerCheckedPayload.checkedType` says it: the type the method checked the data
+      against, which is the `type` of its `BrokerPublishedEvent`. The registry skips its own
+      check when that type is one the schema of the event was made from (`Declared.types`); a
+      method without a type, or an event whose schema comes from another type, is checked as
+      before. The base still knows nothing of registries: it says a fact about the publish.
+    - **Not forgeable.** The mark is not a field of `PublishInput`. The `@Publish` method records
+      the input object it builds in `checkedInputs` (`src/checked-inputs.ts`, a `WeakMap` by
+      identity, not exported from the package), and `_brokerPublish` asks that record. The input
+      object is made inside the method and handed to the broker only, so no caller holds it; an
+      object a caller passes to `publish` or `publishMany`, with whatever fields, is not in the
+      record (broker-t564). The data a method checked, published again by hand, is a plain
+      publish.
+    - **Not stale.** A payload changed after the check must not skip. Weighed: a deep freeze of
+      the data (it would freeze the caller's own nested objects where `parseInput` passes them
+      through, and costs a walk per message), a hash of the JSON (the cost the skip is meant to
+      save), or the order of the calls. The order is enough: the method's `parseInput`, the
+      broker's `publish` and `_wire`, which writes the JSON text of the message, run in one
+      synchronous turn; the check's `outgoing` is awaited only after the text exists. So no code
+      of the caller runs between the check and the bytes, and what is sent is what was checked,
+      whatever happens to the object later (broker-t565); skipping judges the sent text better
+      than a second look at the object after an await would. The marked input is frozen
+      (shallow) so its `data` cannot be exchanged. A publish relayed from an isolated worker
+      crosses as a copy: the main thread's record does not know it, and the registry checks it.
+    - **What the skip trusts.** The two checks are not the same code: `@Input` runs the DTO's
+      rules, the registry's check runs the JSON Schema `@leyyo/doc` writes from the same DTO.
+      What `@Input` lets through is sent in the form it cast it to, and that form fits the
+      schema (broker-t567: a number given for a text is sent as the text). A rule the DTO lacks
+      but its schema has would no longer stop a `@Publish` payload at the publisher; a consumer
+      with `shouldValidate` still refuses it. Such a difference is a defect of the mapping, to be
+      fixed there, and `@Publish` methods were in this state before round two as well.
+    - **Measured** (`workspaces/schema-registry/bench/outgoing.bench.ts`, not in the base: the
+      base cannot depend on the registry package; memory broker, a 222-byte payload, 5000
+      publishes a round, 15 rounds, two runs each; Apple M3 Max, Node.js 26.12.1, 2026-12-23): a
+      `@Publish` call with the registry's check on took 48.8 to 50.1 ms a round before (about
+      9.9 µs a call) and takes 30.4 to 30.6 ms now (about 6.1 µs), the same as with
+      `shouldValidateOutgoing: false` (30.2 to 31.0 ms); 3.8 µs a message saved, 38 %. For
+      comparison: `@Publish` without a registry 26.6 to 27.6 ms, a plain `broker.publish` with
+      the check 24.6 to 25.7 ms.
+    - **The producers section of the `@leyyo/broker` README** now says what holds since cli-884
+      (pubsub-mono, decision 22 there): nothing in this package takes a brand off, a method
+      names `Unbranded<Dto>` of `@leyyo/rule-types` itself; the package neither depends on it
+      nor re-exports it, and has no test of the type (its tests are in leyyo/http-mono).
+    - **Left for later:** Avro and Protobuf, AWS Glue, registration by `leyyo-build` at build
+      time, a run against Confluent's own registry and its own serializers, a registry with real
+      authentication. The generated lists of the Kafka README (`lists:start`) still lack
+      `BROKER_KAFKA_SHOULD_FRAME_SCHEMA_ID` and other keys: no command that writes that block
+      was found (the leyyo CLI, `leyyo-build`, the `commands/` folders), and a generated block
+      is not edited by hand. `leyyo.since.json` of both packages is written by
+      `leyyo-build manifest` in `npm run build` and was current.
