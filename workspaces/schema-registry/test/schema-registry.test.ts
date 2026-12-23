@@ -263,14 +263,15 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     assert.equal(registry.asked.length, before + 1);
     // The other event was never registered: still refused while the registry is down.
     await assert.rejects(
-      broker.publish(CREATED, { data: {}, dataVersion: 2 }),
+      broker.publish(CREATED, { data: { orderId: 'e', amount: '5' }, dataVersion: 2 }),
       BrokerSchemaRegistryUnavailableError,
     );
   });
 
   test('[broker-t526] with shouldValidate a received message is checked against the schema its Schema-Id names, read once per id: a failing payload, an unknown id, a schema that is not JSON and an invalid id go to the dead letters untried; a registry that is down is a failed try', async () => {
     const registry = registryOf();
-    const { broker, check } = await open({ shouldValidate: true });
+    // The publisher here stands for another service: its payloads are not checked before they go.
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
     await check.prepare(producers.events());
     const MOVED = 'orders.order-moved';
     const got: unknown[] = [];
@@ -327,10 +328,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     await broker.drain();
     assert.equal(letters(MOVED)[4], 'leyyo.broker.schema.BrokerSchemaRegistryUnavailableError 2');
     // Kept schemas need no registry.
-    await broker.publish(MOVED, {
-      data: { orderId: 'z', amount: 9 },
-      headers: { 'schema-id': '1' },
-    });
+    await broker.publish(CREATED, { data: { orderId: 'z', amount: 9 } });
     await broker.drain();
     assert.equal(got.length, 4);
 
@@ -371,7 +369,9 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     registry.failure = 503;
     const down = await open({ user: 'leyyo', password: 'S3cret-pass-41' }, 'down');
     await down.check.prepare(producers.events());
-    const unavailable = await rejectionOf(down.broker.publish(CREATED, { data: {} }));
+    const unavailable = await rejectionOf(
+      down.broker.publish(CREATED, { data: { orderId: 'a', amount: 1 } }),
+    );
     assert.ok(unavailable instanceof BrokerSchemaRegistryUnavailableError);
     const said = JSON.stringify([refused, unavailable, lines]);
     for (const secret of [

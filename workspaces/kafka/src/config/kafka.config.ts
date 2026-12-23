@@ -36,6 +36,15 @@ export interface BrokerKafkaOptions extends BrokerOptions {
    */
   readonly concurrency?: number | undefined;
   /**
+   * Writes and reads the id of a message's schema in the Confluent wire format: the `schema-id`
+   * header (`@leyyo/broker-schema-registry`) becomes the magic byte 0 and four bytes of the id in
+   * front of the value, and a received value that begins so gives the header back. Off when
+   * missing: the id stays a header and the value plain JSON. On, the serializers and
+   * deserializers of Confluent (JSON Schema) read and write the same messages; every producer
+   * and consumer of the topics must then read that format.
+   */
+  readonly shouldFrameSchemaId?: boolean | undefined;
+  /**
    * The exception from the transport policy of `@leyyo/core` (common-1660): off loopback the
    * connection must use TLS with the certificate verified unless it has `insecure: { reason }`,
    * which lets `ssl: false` or `rejectUnauthorized: false` through. The reason is required in
@@ -126,6 +135,13 @@ export class BrokerKafkaConfig implements BrokerKafkaOptions {
    */
   @Field('boolean | undefined')
   listeners: boolean | undefined;
+  /**
+   * `BROKER_KAFKA_SHOULD_FRAME_SCHEMA_ID`: the id of the schema in front of the value (the
+   * Confluent wire format) instead of the `schema-id` header; off when missing.
+   */
+  @Field('boolean | undefined')
+  @Sealed()
+  shouldFrameSchemaId: boolean | undefined;
   /** `BROKER_KAFKA_INSECURE_REASON`: the exception from the transport policy, with its reason. */
   @Field(TransportInsecureConfig)
   @Sealed()

@@ -1,13 +1,15 @@
-import { afterAll, afterEach, describe, test } from 'vitest';
+import { afterAll, afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { config, logger, provider as providers, settings, testResets } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { brokers, listeners } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
+import { BrokerKafka } from '@leyyo/broker-kafka';
 import { httpClients } from '@leyyo/http';
 import { FetchProvider } from '@leyyo/http-fetch';
 import {
+  BrokerSchemaForeignError,
   BrokerSchemaIncompatibleError,
   BrokerSchemaRegistry,
   BrokerSchemaUnknownError,
@@ -15,6 +17,7 @@ import {
   type BrokerSchemaRegistryOptions,
   type SchemaRegistryCheck,
 } from '@leyyo/broker-schema-registry';
+import { OrderPlaced, OrderPlacedChanged, OrderPlacedRenamed } from './fixtures/nested.ts';
 import { OrderCreated, OrderCreatedChanged } from './fixtures/registry-memory.ts';
 import { vitestKit } from '@leyyo/test/vitest';
 
@@ -24,6 +27,8 @@ import { vitestKit } from '@leyyo/test/vitest';
 // subjects of its own and deletes them at its end, so a shared server is fine.
 const live = testTool.envOf('BROKER_SCHEMA_REGISTRY');
 const liveUrl = live['url'];
+// The Kafka cluster of the wire format test (the ly-kafka container), when BROKER_KAFKA_BROKERS is set.
+const kafkaBrokers = testTool.envOf('BROKER_KAFKA')['brokers'];
 const RUN = `run-${String(process.pid)}-${randomBytes(3).toString('hex')}`;
 const CREATED = `${RUN}.order-created`;
 const PAID = `${RUN}.order-paid`;
@@ -46,7 +51,7 @@ async function registry(
 async function open(
   name: string,
   options: BrokerSchemaRegistryOptions,
-  events: readonly (readonly [string, typeof OrderCreated | typeof OrderCreatedChanged])[],
+  events: readonly (readonly [string, Parameters<BrokerSchemaRegistry['event']>[1]])[],
 ): Promise<{ broker: BrokerMemory; check: SchemaRegistryCheck }> {
   if (!hasProvider) {
     hasProvider = true;
@@ -109,7 +114,8 @@ describe.skipIf(liveUrl === undefined)(
     test('[broker-t530] the JSON Schema of a DTO is registered under <topic>-value and read back as JSON; the same schema again has the same id; a message carries the id, and a consumer checks the payload against the schema of that id', async () => {
       const { broker, check } = await open(
         'main',
-        { shouldValidate: true, compatibility: 'backward' },
+        // The second publish stands for another service: not checked before it goes.
+        { shouldValidate: true, shouldValidateOutgoing: false, compatibility: 'backward' },
         [[CREATED, OrderCreated]],
       );
       await check.prepare();
@@ -223,6 +229,186 @@ describe.skipIf(liveUrl === undefined)(
       for (const opened of [first, next, fresh, reader, lost]) {
         await opened.broker.close();
       }
+    });
+
+    test('[broker-t555] on a real registry: an id of another subject is refused as foreign and goes to the dead letters; a renamed nested DTO has the same id and no new version, a changed one is said to break a backward subject and is refused; the health check answers UP', async () => {
+      const PLACED = `${RUN}.order-placed`;
+      const first = await open('main', { shouldValidate: true, compatibility: 'backward' }, [
+        [CREATED, OrderCreated],
+        [PLACED, OrderPlaced],
+      ]);
+      await first.check.prepare();
+      const created = first.check.idOf(CREATED);
+      const placed = first.check.idOf(PLACED);
+      assert.ok(created !== undefined && placed !== undefined && created !== placed);
+      assert.deepEqual(await first.check.health(), {
+        status: 'UP',
+        details: { registry: 'up', declared: 2, cached: 2, schemas: 0, canPublish: true },
+      });
+      // An order-created message that carries the id of the order-placed schema.
+      const refused = await rejectionOf(
+        first.check.incoming(CREATED, {
+          data: { orderId: 'a', first: { sku: 's', quantity: 1 }, lines: [] },
+          dataVersion: 1,
+          headers: { [SCHEMA_ID_HEADER]: String(placed) },
+        }),
+      );
+      assert.ok(refused instanceof BrokerSchemaForeignError);
+      assert.equal(refused.params['subject'], `${CREATED}-value`);
+      assert.equal(refused.params['schemaId'], placed);
+      // Through the broker: the header of the check wins on a declared topic, so the foreign id
+      // is written on a topic the first service declares nothing for, read by a third service.
+      const MOVED = `${RUN}.order-moved`;
+      const reader = await open('reader', { shouldValidate: true }, []);
+      await reader.broker.subscribe({
+        topics: MOVED,
+        purpose: 'billing',
+        handler: () => Promise.resolve(),
+      });
+      await reader.broker.publish(MOVED, {
+        data: { orderId: 'a', amount: 1 },
+        headers: { [SCHEMA_ID_HEADER]: String(created) },
+      });
+      await reader.broker.drain();
+      assert.equal(
+        reader.broker.native.get(`${MOVED}.dlq`)?.[0]?.headers['dlq-error'],
+        'leyyo.broker.schema.BrokerSchemaForeignError',
+      );
+      // The nested class renamed: the same schema, so the same id and still one version.
+      const renamed = await open('renamed', {}, [[PLACED, OrderPlacedRenamed]]);
+      const same = await renamed.check.compatibility();
+      assert.deepEqual([same[0]?.isCompatible, same[0]?.isNew], [true, false]);
+      await renamed.check.prepare();
+      assert.equal(renamed.check.idOf(PLACED), placed);
+      const subject = encodeURIComponent(`${PLACED}-value`);
+      assert.deepEqual((await registry('GET', `/subjects/${subject}/versions`)).body, [1]);
+      const looked = await open('looked', { shouldRegister: false }, [
+        [PLACED, OrderPlacedRenamed],
+      ]);
+      await looked.check.prepare();
+      assert.equal(looked.check.idOf(PLACED), placed);
+      // The nested class changed: the registry sees inside it now.
+      const changed = await open('changed', {}, [[PLACED, OrderPlacedChanged]]);
+      const [result] = await changed.check.compatibility();
+      assert.equal(result?.isCompatible, false);
+      assert.ok(result.messages.length > 0);
+      assert.ok(
+        (await rejectionOf(changed.check.prepare())) instanceof BrokerSchemaIncompatibleError,
+      );
+      assert.deepEqual((await registry('GET', `/subjects/${subject}/versions`)).body, [1]);
+      for (const opened of [first, reader, renamed, looked, changed]) {
+        await opened.broker.close();
+      }
+    });
+
+    describe.skipIf(kafkaBrokers === undefined)('with Kafka (BROKER_KAFKA_BROKERS)', () => {
+      test('[broker-t556] with shouldFrameSchemaId of the Kafka driver a message is written in the Confluent wire format (the magic byte, the id of the registry, the JSON) without the schema-id header, and a value a Confluent serializer would write is read, checked against its schema and handled; one that does not fit goes to the dead letters', async () => {
+        const prefix = `frame${String(process.pid)}x${String(Date.now())}`;
+        const topic = `${prefix}.order-created`;
+        FetchProvider.create().client({ timeoutMs: 10_000 }).attach();
+        hasProvider = true;
+        const broker = BrokerKafka.create(prefix)
+          .configure({
+            brokers: (kafkaBrokers ?? '').split(';'),
+            partitions: 1,
+            shouldFrameSchemaId: true,
+          })
+          .attach();
+        await broker.connect();
+        made.add(`${topic}-value`);
+        const check = BrokerSchemaRegistry.create(prefix)
+          .configure({ url: liveUrl, shouldValidate: true })
+          .event(topic, OrderCreated)
+          .attach();
+        await check.prepare();
+        const id = check.idOf(topic) ?? 0;
+        assert.ok(id >= 1);
+        const frame = Buffer.alloc(5);
+        frame.writeUInt32BE(id, 1);
+        const seen: string[] = [];
+        const admin = broker.native.admin();
+        await admin.connect();
+        const sub = await broker.subscribe({
+          topics: topic,
+          purpose: prefix,
+          fromBeginning: true,
+          retries: 0,
+          handler: (message) => {
+            seen.push(`${JSON.stringify(message.data)} ${message.headers[SCHEMA_ID_HEADER] ?? ''}`);
+            return Promise.resolve();
+          },
+        });
+        const producer = broker.native.producer();
+        const raw = broker.native.consumer({
+          kafkaJS: { groupId: `${prefix}.raw`, fromBeginning: true },
+        });
+        const read: { topic: string; value: Buffer; headers: Record<string, string> }[] = [];
+        try {
+          await broker.publish(topic, { data: { orderId: 'a', amount: 1 } });
+          // As a Confluent JSON Schema serializer writes: the frame and the JSON, no header.
+          await producer.connect();
+          await producer.send({
+            topic,
+            messages: [
+              { value: Buffer.concat([frame, Buffer.from('{"orderId":"b","amount":2}')]) },
+              { value: Buffer.concat([frame, Buffer.from('{"orderId":"c","amount":"x"}')]) },
+            ],
+          });
+          await vi.waitFor(
+            () => {
+              assert.deepEqual(seen, [
+                `{"orderId":"a","amount":1} ${String(id)}`,
+                `{"orderId":"b","amount":2} ${String(id)}`,
+              ]);
+            },
+            { timeout: 30_000, interval: 200 },
+          );
+          await raw.connect();
+          await raw.subscribe({ topics: [topic, `${topic}.dlq`] });
+          await raw.run({
+            eachMessage: ({ topic: from, message }) => {
+              read.push({
+                topic: from,
+                value: message.value ?? Buffer.alloc(0),
+                headers: Object.fromEntries(
+                  Object.entries(message.headers ?? {}).map(([k, v]) => [k, String(v)]),
+                ),
+              });
+              return Promise.resolve();
+            },
+          });
+          await vi.waitFor(
+            () => {
+              assert.equal(read.length, 4);
+            },
+            { timeout: 30_000, interval: 200 },
+          );
+          const [own] = read.filter((m) => m.topic === topic);
+          assert.deepEqual([...(own?.value.subarray(0, 5) ?? [])], [...frame]);
+          assert.equal(own?.value.subarray(5).toString(), '{"orderId":"a","amount":1}');
+          assert.equal(SCHEMA_ID_HEADER in own.headers, false);
+          assert.equal(own.headers['data-version'], '1');
+          const [letter] = read.filter((m) => m.topic === `${topic}.dlq`);
+          assert.equal(letter?.headers['dlq-error'], 'leyyo.core.ValidationError');
+          // The dead letter keeps the format: the frame again, the payload as it came.
+          assert.deepEqual([...letter.value.subarray(0, 5)], [...frame]);
+          assert.equal(letter.value.subarray(5).toString(), '{"orderId":"c","amount":"x"}');
+        } finally {
+          await sub.stop();
+          await Promise.allSettled([raw.disconnect(), producer.disconnect()]);
+          await broker.close();
+          const existing = new Set(await admin.listTopics());
+          await admin.deleteTopics({
+            topics: [topic, `${topic}.dlq`].filter((t) => existing.has(t)),
+          });
+          const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+          const ours = [sub.group, `${prefix}.raw`].filter((g) => known.has(g));
+          if (ours.length > 0) {
+            await admin.deleteGroups(ours);
+          }
+          await admin.disconnect();
+        }
+      }, 90_000);
     });
   },
 );

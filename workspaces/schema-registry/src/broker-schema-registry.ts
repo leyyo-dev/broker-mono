@@ -1,4 +1,4 @@
-import { config, DeveloperError, type TypeInput } from '@leyyo/core';
+import { config, DeveloperError, healthChecks, type TypeInput } from '@leyyo/core';
 import { brokerPayloadChecks } from '@leyyo/broker';
 import type { BROKER_SCHEMA_REGISTRY_CONFIG } from './config/broker-schema-registry.config.ts';
 import {
@@ -63,7 +63,8 @@ export class BrokerSchemaRegistry {
 
   /**
    * Attaches the check to its broker (`brokerPayloadChecks.attach`), at start, before the first
-   * message; it calls the registry first when `BrokerHost` prepares it at bootstrap.
+   * message; it calls the registry first when `BrokerHost` prepares it at bootstrap. Registers the
+   * health check `broker-schema-registry-<name>` (not critical), once per name and process.
    * @throws {DeveloperError} `leyyo.broker.schema.not-configured` without `configure`,
    * `leyyo.broker.schema.attached` when called twice, and `leyyo.broker.payload-check-taken` for
    * a broker that has a check.
@@ -95,6 +96,11 @@ export class BrokerSchemaRegistry {
       [...this._events],
     );
     brokerPayloadChecks.attach(this._name, check);
+    // Not critical: a registry that is down makes the service DEGRADED, never unready.
+    const health = `broker-schema-registry-${this._name}`;
+    if (!healthChecks.has(health)) {
+      healthChecks.register({ name: health, critical: false, check: () => check.health() });
+    }
     return check;
   }
 }

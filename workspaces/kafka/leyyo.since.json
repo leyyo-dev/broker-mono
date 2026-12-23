@@ -17,5 +17,6 @@
   "leyyo.broker.kafka.BrokerKafkaConfig.retries": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.retryDelayMs": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.retryMaxDelayMs": "2.0.0",
+  "leyyo.broker.kafka.BrokerKafkaConfig.shouldFrameSchemaId": "2.0.0",
   "leyyo.broker.kafka.BrokerKafkaConfig.ssl": "2.0.0"
 }

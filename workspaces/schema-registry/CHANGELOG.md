@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-23)
+
+decided items: a clustered broker without Redis is not ready, Sentinel refused; number fields of a secret as text, read limits of the cloud stores; schema registry second round (mqtt-324, app-275, broker-11)
+
 ## 0.1.2 (2026-12-23)
 
 tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)

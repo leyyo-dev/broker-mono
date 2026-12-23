@@ -5,6 +5,7 @@ import { BrokerSchemaIncompatibleError } from './errors/broker-schema-incompatib
 import { BrokerSchemaRegistryAuthenticationError } from './errors/broker-schema-registry-authentication.error.ts';
 import { BrokerSchemaRegistryUnavailableError } from './errors/broker-schema-registry-unavailable.error.ts';
 import type { SchemaCompatibility } from './schema-compatibility.ts';
+import { schemaRegistryMetrics } from './schema-registry-metrics.ts';
 
 /** How long one call of the registry may take without `timeoutMs`. */
 const TIMEOUT_MS = 10_000;
@@ -68,10 +69,11 @@ export class SchemaRegistryClient {
       http.post<RegistryAnswer>(
         `/subjects/${encodeURIComponent(subject)}/versions`,
         { schemaType: 'JSON', schema },
-        { shouldReturnErrorStatus: true },
+        { query: { normalize: true }, shouldReturnErrorStatus: true },
       ),
     );
     if (reply.status === 409) {
+      schemaRegistryMetrics.failed(this._connection, 'incompatible');
       throw new BrokerSchemaIncompatibleError({
         connection: this._connection,
         topic,
@@ -92,7 +94,9 @@ export class SchemaRegistryClient {
         },
       );
     }
-    return this._idOf(this._ok(reply, about), about);
+    const id = this._idOf(this._ok(reply, about), about);
+    schemaRegistryMetrics.registered(this._connection);
+    return id;
   }
 
   /** The id of a schema registered under the subject; `undefined` when the subject lacks it. */
@@ -102,10 +106,12 @@ export class SchemaRegistryClient {
       http.post<RegistryAnswer>(
         `/subjects/${encodeURIComponent(subject)}`,
         { schemaType: 'JSON', schema },
-        { shouldReturnErrorStatus: true },
+        { query: { normalize: true }, shouldReturnErrorStatus: true },
       ),
     );
-    return reply.status === 404 ? undefined : this._idOf(this._ok(reply, about), about);
+    const id = reply.status === 404 ? undefined : this._idOf(this._ok(reply, about), about);
+    schemaRegistryMetrics.lookup(this._connection, 'lookup');
+    return id;
   }
 
   /** The schema of an id; `undefined` when the registry has none. */
@@ -115,17 +121,56 @@ export class SchemaRegistryClient {
       http.get<RegistryAnswer>(`/schemas/ids/${String(id)}`, { shouldReturnErrorStatus: true }),
     );
     if (reply.status === 404) {
+      schemaRegistryMetrics.lookup(this._connection, 'read');
       return undefined;
     }
     const body = this._ok(reply, about);
     if (typeof body.schema !== 'string') {
       throw this._unavailable(about, 'unexpected-answer');
     }
+    schemaRegistryMetrics.lookup(this._connection, 'read');
     // The API leaves the type out for Avro, its first one.
     return {
       schema: body.schema,
       schemaType: typeof body.schemaType === 'string' ? body.schemaType : 'AVRO',
     };
+  }
+
+  /**
+   * The subjects that hold the schema of an id (`GET /schemas/ids/{id}/subjects`); `undefined`
+   * when the registry has no such id.
+   */
+  async subjectsOf(topic: string, id: number): Promise<readonly string[] | undefined> {
+    const about = { op: 'subjects', topic };
+    const reply = await this._call(about, (http) =>
+      http.get<RegistryAnswer>(`/schemas/ids/${String(id)}/subjects`, {
+        shouldReturnErrorStatus: true,
+      }),
+    );
+    if (reply.status === 404) {
+      schemaRegistryMetrics.lookup(this._connection, 'subjects');
+      return undefined;
+    }
+    const body: unknown = this._ok(reply, about);
+    if (!Array.isArray(body)) {
+      throw this._unavailable(about, 'unexpected-answer');
+    }
+    schemaRegistryMetrics.lookup(this._connection, 'subjects');
+    return body.filter((s): s is string => typeof s === 'string');
+  }
+
+  /**
+   * Asks the registry one cheap question, for the health check: the schema types it serves
+   * (`GET /schemas/types`), which reads no subject and no schema.
+   * @throws {BrokerSchemaRegistryUnavailableError} When it does not answer with 2xx.
+   * @throws {BrokerSchemaRegistryAuthenticationError} When it refuses the credentials.
+   */
+  async ping(): Promise<void> {
+    const about = { op: 'ping' };
+    const reply = await this._call(about, (http) =>
+      http.get<RegistryAnswer>('/schemas/types', { shouldReturnErrorStatus: true }),
+    );
+    this._ok(reply, about);
   }
 
   /** Whether the schema keeps the compatibility of its subject, against its latest schema. */
@@ -198,16 +243,24 @@ export class SchemaRegistryClient {
     call: (http: HttpClient) => Promise<HttpResponse<RegistryAnswer>>,
   ): Promise<HttpResponse<RegistryAnswer | null | undefined>> {
     const http = this._client();
+    const startedAt = performance.now();
     try {
       return await call(http);
     } catch (e) {
       if (e instanceof DeveloperError) {
         throw e;
       }
+      schemaRegistryMetrics.failed(this._connection, 'unavailable');
       throw BrokerSchemaRegistryUnavailableError.from(e, {
         connection: this._connection,
         ...about,
       });
+    } finally {
+      schemaRegistryMetrics.requested(
+        this._connection,
+        about.op,
+        (performance.now() - startedAt) / 1000,
+      );
     }
   }
 
@@ -217,6 +270,7 @@ export class SchemaRegistryClient {
     about: CallSubject,
   ): RegistryAnswer {
     if (reply.status === 401 || reply.status === 403) {
+      schemaRegistryMetrics.failed(this._connection, 'authentication');
       throw new BrokerSchemaRegistryAuthenticationError({
         connection: this._connection,
         ...about,
@@ -241,6 +295,7 @@ export class SchemaRegistryClient {
     reason: string,
     status?: number,
   ): BrokerSchemaRegistryUnavailableError {
+    schemaRegistryMetrics.failed(this._connection, 'unavailable');
     return new BrokerSchemaRegistryUnavailableError({
       connection: this._connection,
       ...about,

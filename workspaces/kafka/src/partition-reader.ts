@@ -2,6 +2,7 @@ import { logger } from '@leyyo/core';
 import type { WireConsumerOptions } from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { kafkaCall } from './kafka-call.ctx.ts';
+import { schemaIdFrame } from './schema-id-frame.ts';
 
 /** What the reader drives of a consumer of the library. */
 export type ReaderConsumer = Pick<KafkaJS.Consumer, 'pause' | 'resume' | 'seek' | 'commitOffsets'>;
@@ -66,6 +67,8 @@ export class PartitionReader {
     private readonly _concurrency: number,
     /** A header value as text (`headerTextOf` of the base). */
     private readonly _textOf: (value: unknown) => string | undefined,
+    /** Reads values in the Confluent wire format (`shouldFrameSchemaId`). */
+    private readonly _isFramed = false,
   ) {}
 
   /** Queues a message the library read; called from the library's `eachMessage`. */
@@ -173,11 +176,14 @@ export class PartitionReader {
         headers[k] = text;
       }
     }
+    const read = this._isFramed
+      ? schemaIdFrame.read({ value: message.value, headers })
+      : { value: message.value?.toString() ?? 'null', headers };
     try {
       await this._options.onMessage(line.topic, {
         ...(message.key === null ? {} : { key: message.key.toString() }),
-        value: message.value?.toString() ?? 'null',
-        headers,
+        value: read.value,
+        headers: read.headers,
         deliveryCount,
         writeCallFields: () => {
           kafkaCall.setAll({ partition: line.partition, offset: message.offset });

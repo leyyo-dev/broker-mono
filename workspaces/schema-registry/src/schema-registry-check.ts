@@ -9,11 +9,15 @@ import {
 import { JSON_SCHEMA_DIALECT, SchemaBuilder } from '@leyyo/doc';
 import type { z } from '@leyyo/rule-zod';
 import type { BrokerSchemaRegistryOptions } from './config/broker-schema-registry.config.ts';
+import { BrokerSchemaForeignError } from './errors/broker-schema-foreign.error.ts';
 import { BrokerSchemaIdInvalidError } from './errors/broker-schema-id-invalid.error.ts';
+import { BrokerSchemaRegistryAuthenticationError } from './errors/broker-schema-registry-authentication.error.ts';
 import { BrokerSchemaRegistryUnavailableError } from './errors/broker-schema-registry-unavailable.error.ts';
 import { BrokerSchemaTypeUnsupportedError } from './errors/broker-schema-type-unsupported.error.ts';
 import { BrokerSchemaUnknownError } from './errors/broker-schema-unknown.error.ts';
+import { SchemaInliner } from './schema-inliner.ts';
 import { SchemaRegistryClient } from './schema-registry-client.ts';
+import { schemaRegistryMetrics } from './schema-registry-metrics.ts';
 
 /**
  * The header that carries the id of the schema of a message (`Schema-Id`, written in lowercase
@@ -25,6 +29,9 @@ export const SCHEMA_ID_HEADER = 'schema-id';
 const MAX_SCHEMAS = 1000;
 /** How long an id the registry does not know is remembered as unknown (`cas.1.5`). */
 const UNKNOWN_TTL_MS = 300_000;
+
+/** How long an id is believed to be outside a subject before the registry is asked again (`cas.1.5`). */
+const FOREIGN_TTL_MS = 300_000;
 
 const log = logger.named('leyyo.broker.schema.SchemaRegistryCheck');
 
@@ -47,6 +54,24 @@ export interface SchemaCompatibilityResult {
   readonly isNew: boolean;
   /** What the registry said of the difference; empty when compatible. */
   readonly messages: readonly string[];
+}
+
+/** What the health check of a schema registry answers. */
+export interface SchemaRegistryHealth {
+  /** `UP` while the registry answers, `DOWN` otherwise. */
+  readonly status: 'UP' | 'DOWN';
+  readonly details: {
+    /** `up`, `unreachable`, or `refused` when it does not take the credentials. */
+    readonly registry: 'up' | 'unreachable' | 'refused';
+    /** The declared events of the service. */
+    readonly declared: number;
+    /** The declared events whose id is kept: published without a call of the registry. */
+    readonly cached: number;
+    /** The schemas kept by id for received messages. */
+    readonly schemas: number;
+    /** Whether every declared event can be published without the registry (`cached` is `declared`). */
+    readonly canPublish: boolean;
+  };
 }
 
 /**
@@ -84,6 +109,14 @@ export interface SchemaRegistryCheck extends BrokerPayloadCheck {
    * @throws {BrokerSchemaRegistryUnavailableError} When the registry cannot be reached.
    */
   register(events?: readonly BrokerPublishedEvent[]): Promise<void>;
+  /**
+   * The health check of the registry (`broker-schema-registry-<name>`, not critical): asks it one
+   * cheap question. While it does not answer the check is `DOWN` (the service `DEGRADED`, still
+   * ready), and `canPublish` says whether every declared event has its id kept, so publishing
+   * goes on without it.
+   * @throws {DeveloperError} For a setup that cannot call the registry (no address).
+   */
+  health(): Promise<SchemaRegistryHealth>;
   /** The id of the schema of an event, once registered or looked up; `undefined` before. */
   idOf(topic: string, dataVersion?: number): number | undefined;
   /** The subject of an event. */
@@ -102,6 +135,11 @@ interface Declared {
   /** The registration under way, shared by the publishes that wait for it. */
   pending?: Promise<number>;
   isSubjectSet?: boolean;
+  /**
+   * The validator of the schema, made at the first publish of the event; `null` when zod cannot
+   * read the schema (warned about once), so its payloads are not checked before they are sent.
+   */
+  validator?: z.ZodType | null;
 }
 
 class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
@@ -112,6 +150,12 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
   private readonly _reading = new Map<number, Promise<z.ZodType>>();
   /** The ids the registry did not know, with the time until which that is believed. */
   private readonly _unknown = new Map<number, number>();
+  /** The subjects known to hold the schema of an id. */
+  private readonly _subjects = new Map<number, Set<string>>();
+  /** The reads of the subjects of an id under way. */
+  private readonly _asking = new Map<number, Promise<void>>();
+  /** The ids found outside a subject (`<id>\n<subject>`), with the time until which that is believed. */
+  private readonly _foreign = new Map<string, number>();
   private _options: BrokerSchemaRegistryOptions | undefined;
   /** Whether the events were declared once. */
   private _isDeclared = false;
@@ -209,6 +253,12 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       }
       return {};
     }
+    if (this._settings().shouldValidateOutgoing !== false) {
+      await this._checkOutgoing(declared, payload.data);
+    }
+    if (declared.id !== undefined) {
+      schemaRegistryMetrics.cacheHit(this.name, 'id');
+    }
     return { [SCHEMA_ID_HEADER]: String(await this._idOf(declared)) };
   }
 
@@ -224,6 +274,7 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
     }
     const id = Number(carried);
     if (carried === undefined || !/^[1-9][0-9]*$/.test(carried) || !Number.isSafeInteger(id)) {
+      schemaRegistryMetrics.failed(this.name, 'invalid-id');
       throw new BrokerSchemaIdInvalidError({
         connection: this.name,
         topic,
@@ -231,9 +282,137 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       });
     }
     const schema = await this._validatorOf(topic, id);
-    // The validation error of @leyyo/core (422), one item per broken rule with its path.
+    await this._checkSubject(topic, payload.dataVersion, id);
+    await this._parse(schema, payload.data);
+  }
+
+  async health(): Promise<SchemaRegistryHealth> {
+    let registry: SchemaRegistryHealth['details']['registry'] = 'up';
+    try {
+      await this._registry().ping();
+    } catch (e) {
+      if (e instanceof BrokerSchemaRegistryAuthenticationError) {
+        registry = 'refused';
+      } else if (e instanceof BrokerSchemaRegistryUnavailableError) {
+        registry = 'unreachable';
+      } else {
+        throw e;
+      }
+    }
+    const declared = [...this._declared.values()];
+    const cached = declared.filter((d) => d.id !== undefined).length;
+    return {
+      status: registry === 'up' ? 'UP' : 'DOWN',
+      details: {
+        registry,
+        declared: declared.length,
+        cached,
+        schemas: this._validators.size,
+        canPublish: cached === declared.length,
+      },
+    };
+  }
+
+  /**
+   * Checks a payload against a validator: the validation error of `@leyyo/core` (422), one item
+   * per broken rule with its path.
+   */
+  private async _parse(schema: z.ZodType, data: unknown): Promise<void> {
     const { validator } = await import('@leyyo/rule-zod');
-    validator.parse(schema, payload.data);
+    try {
+      validator.parse(schema, data);
+    } catch (e) {
+      schemaRegistryMetrics.failed(this.name, 'invalid-payload');
+      throw e;
+    }
+  }
+
+  /**
+   * Checks a payload about to be published against the schema of its event, in the form it is
+   * sent (JSON): no call of the registry. The validator is made once per event, at its first
+   * publish.
+   */
+  private async _checkOutgoing(declared: Declared, data: unknown): Promise<void> {
+    if (declared.validator === undefined) {
+      const { z } = await import('@leyyo/rule-zod');
+      try {
+        declared.validator = z.fromJSONSchema(
+          JSON.parse(declared.schema) as Parameters<typeof z.fromJSONSchema>[0],
+        );
+      } catch (e) {
+        declared.validator = null;
+        log.warn(
+          'the schema of an event cannot be read as a validator; its payloads are not checked before they are sent',
+          e,
+          { broker: this.name, topic: declared.topic, subject: declared.subject },
+        );
+      }
+    }
+    if (declared.validator === null) {
+      return;
+    }
+    // As the consumer gets it: a Date is its text, an undefined field is gone.
+    const text = JSON.stringify(data) as string | undefined;
+    await this._parse(declared.validator, text === undefined ? undefined : JSON.parse(text));
+  }
+
+  /**
+   * Refuses an id whose schema is not held by the subject of the topic and the data version. An
+   * id the service itself registered for the event belongs without a question; else the registry
+   * is asked once per id, and again after `FOREIGN_TTL_MS` for an id found outside the subject
+   * (the same schema may be registered under it later).
+   * @throws {BrokerSchemaForeignError}
+   */
+  private async _checkSubject(topic: string, dataVersion: number, id: number): Promise<void> {
+    if (this._declared.get(this._keyOf(topic, dataVersion))?.id === id) {
+      return;
+    }
+    const subject = this.subjectOf(topic, dataVersion);
+    if (this._subjects.get(id)?.has(subject) === true) {
+      return;
+    }
+    const key = `${String(id)}\n${subject}`;
+    const until = this._foreign.get(key);
+    if (until === undefined || until <= Date.now()) {
+      this._foreign.delete(key);
+      let asking = this._asking.get(id);
+      if (asking === undefined) {
+        asking = this._readSubjects(topic, id).finally(() => {
+          this._asking.delete(id);
+        });
+        this._asking.set(id, asking);
+      }
+      await asking;
+      if (this._subjects.get(id)?.has(subject) === true) {
+        return;
+      }
+      this._forget(this._foreign);
+      this._foreign.set(key, Date.now() + FOREIGN_TTL_MS);
+    }
+    schemaRegistryMetrics.failed(this.name, 'foreign');
+    throw new BrokerSchemaForeignError({
+      connection: this.name,
+      topic,
+      subject,
+      schemaId: id,
+    });
+  }
+
+  /** Reads the subjects of an id into `_subjects`; an id the registry lost has none. */
+  private async _readSubjects(topic: string, id: number): Promise<void> {
+    const subjects = await this._registry().subjectsOf(topic, id);
+    this._forget(this._subjects);
+    this._subjects.set(id, new Set(subjects ?? []));
+  }
+
+  /** Makes room in a kept map: the oldest entry goes when it is full. */
+  private _forget<K>(kept: Map<K, unknown>): void {
+    if (kept.size >= (this._settings().maxSchemas ?? MAX_SCHEMAS)) {
+      const oldest: K | undefined = kept.keys().next().value;
+      if (oldest !== undefined) {
+        kept.delete(oldest);
+      }
+    }
   }
 
   /** The declared events: the setup's own and the given ones, each built once. */
@@ -302,33 +481,20 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
   /**
    * The JSON Schema of a type as the text the registry keeps: the schema the AsyncAPI document of
    * `@leyyo/doc-asyncapi` writes for the payload of the message, every field kept (a message goes
-   * both ways), with the class of the payload written at the root instead of referred to. So the
-   * schema does not depend on the name of that class: a registry that compares two versions
-   * definition by definition would otherwise see a renamed DTO as one definition gone and one
-   * new, and miss what changed inside (Apicurio Registry 3.4 answered `is_compatible: true` then).
+   * both ways), with every class written where it is used instead of referred to by its name
+   * (`SchemaInliner`). So the schema does not depend on the name of any class, the payload's or a
+   * nested one's: a registry that compares two versions definition by definition would otherwise
+   * see a renamed DTO as one definition gone and one new, and miss what changed inside (Apicurio
+   * Registry 3.4 answered `is_compatible: true` then, and gave the renamed schema a new id).
    */
   private _schemaOf(type: TypeInput): string {
     const builder = new SchemaBuilder({ keepOtherSide: true });
     const schema = builder.of(type);
-    const defs = new Map<string, unknown>(Object.entries(builder.defs));
-    const ref = schema['$ref'];
-    const prefix = builder.refPrefix;
-    let root: Readonly<Record<string, unknown>> = schema;
-    if (typeof ref === 'string' && ref.startsWith(prefix) && Object.keys(schema).length === 1) {
-      const name = ref.slice(prefix.length);
-      const definition = defs.get(name) as Readonly<Record<string, unknown>> | undefined;
-      if (definition !== undefined) {
-        root = definition;
-        // Kept only when something still refers to it (a class that holds itself).
-        if (!JSON.stringify([...defs.values()]).includes(JSON.stringify(ref))) {
-          defs.delete(name);
-        }
-      }
-    }
+    const inlined = new SchemaInliner(builder.defs, builder.refPrefix).inline(schema);
     return JSON.stringify({
       $schema: JSON_SCHEMA_DIALECT,
-      ...root,
-      ...(defs.size === 0 ? {} : { $defs: Object.fromEntries(defs) }),
+      ...inlined.root,
+      ...(Object.keys(inlined.defs).length === 0 ? {} : { $defs: inlined.defs }),
     });
   }
 
@@ -351,6 +517,7 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
     if (settings.shouldRegister === false && !isForced) {
       const found = await registry.lookup(topic, subject, schema);
       if (found === undefined) {
+        schemaRegistryMetrics.failed(this.name, 'unknown');
         throw new BrokerSchemaUnknownError({ connection: this.name, topic, subject });
       }
       id = found;
@@ -370,6 +537,7 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
   private _validatorOf(topic: string, id: number): Promise<z.ZodType> {
     const kept = this._validators.get(id);
     if (kept !== undefined) {
+      schemaRegistryMetrics.cacheHit(this.name, 'schema');
       return Promise.resolve(kept);
     }
     const until = this._unknown.get(id);
@@ -390,19 +558,14 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
   }
 
   private async _read(topic: string, id: number): Promise<z.ZodType> {
-    const max = this._settings().maxSchemas ?? MAX_SCHEMAS;
     const stored = await this._registry().byId(topic, id);
     if (stored === undefined) {
-      if (this._unknown.size >= max) {
-        const oldest: number | undefined = this._unknown.keys().next().value;
-        if (oldest !== undefined) {
-          this._unknown.delete(oldest);
-        }
-      }
+      this._forget(this._unknown);
       this._unknown.set(id, Date.now() + UNKNOWN_TTL_MS);
       throw this._unknownOf(topic, id);
     }
     if (stored.schemaType !== 'JSON') {
+      schemaRegistryMetrics.failed(this.name, 'unsupported-type');
       throw new BrokerSchemaTypeUnsupportedError({
         connection: this.name,
         topic,
@@ -417,6 +580,7 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
         JSON.parse(stored.schema) as Parameters<typeof z.fromJSONSchema>[0],
       );
     } catch (e) {
+      schemaRegistryMetrics.failed(this.name, 'unsupported-type');
       throw BrokerSchemaTypeUnsupportedError.from(e, {
         connection: this.name,
         topic,
@@ -424,17 +588,13 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
         schemaType: 'JSON',
       });
     }
-    if (this._validators.size >= max) {
-      const oldest: number | undefined = this._validators.keys().next().value;
-      if (oldest !== undefined) {
-        this._validators.delete(oldest);
-      }
-    }
+    this._forget(this._validators);
     this._validators.set(id, validator);
     return validator;
   }
 
   private _unknownOf(topic: string, id: number): BrokerSchemaUnknownError {
+    schemaRegistryMetrics.failed(this.name, 'unknown');
     return new BrokerSchemaUnknownError({ connection: this.name, topic, schemaId: id });
   }
 

@@ -31,6 +31,7 @@ export interface RegistryCall {
 /**
  * A registry in memory: `POST /subjects/{subject}/versions` (register, the same schema again
  * answers its id), `POST /subjects/{subject}` (lookup), `GET /schemas/ids/{id}`,
+ * `GET /schemas/ids/{id}/subjects`, `GET /schemas/types`,
  * `POST /compatibility/subjects/{subject}/versions/latest` and `PUT /config/{subject}`, with the
  * error codes of the real API. A subject in `frozen` refuses every schema it does not hold (409).
  */
@@ -69,6 +70,7 @@ export class RegistryMemory {
     const register = /^\/subjects\/([^/]+)\/versions$/.exec(path);
     const lookup = /^\/subjects\/([^/]+)$/.exec(path);
     const byId = /^\/schemas\/ids\/(\d+)$/.exec(path);
+    const subjectsOf = /^\/schemas\/ids\/(\d+)\/subjects$/.exec(path);
     const compatibility = /^\/compatibility\/subjects\/([^/]+)\/versions\/latest$/.exec(path);
     const config = /^\/config\/([^/]+)$/.exec(path);
     const schema = body?.schema ?? '';
@@ -110,6 +112,18 @@ export class RegistryMemory {
             schema: stored.schema,
             ...(stored.schemaType === undefined ? {} : { schemaType: stored.schemaType }),
           });
+    }
+    if (request.method === 'GET' && subjectsOf !== null) {
+      const id = Number(subjectsOf[1]);
+      return this._schemas[id - 1] === undefined
+        ? this._reply(404, { message: 'Schema not found', error_code: 40403 })
+        : this._reply(
+            200,
+            [...this._subjects].filter(([, ids]) => ids.includes(id)).map(([subject]) => subject),
+          );
+    }
+    if (request.method === 'GET' && path === '/schemas/types') {
+      return this._reply(200, ['JSON', 'PROTOBUF', 'AVRO']);
     }
     if (request.method === 'POST' && compatibility !== null) {
       const subject = compatibility[1] ?? '';

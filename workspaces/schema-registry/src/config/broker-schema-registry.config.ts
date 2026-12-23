@@ -43,10 +43,19 @@ export interface BrokerSchemaRegistryOptions {
   readonly shouldRegister?: boolean | undefined;
   /**
    * Checks every received message against the schema its `Schema-Id` header names, before its
-   * handler; off when missing (the handler's own `@Input` checks the payload against the
+   * handler, and refuses an id whose schema is not held by the subject of the message's topic
+   * and data version (`BrokerSchemaForeignError`); off when missing (the handler's own `@Input` checks the payload against the
    * consumer's DTO either way).
    */
   readonly shouldValidate?: boolean | undefined;
+  /**
+   * Checks every payload of a declared event against the schema of that event before it is sent
+   * (no call of the registry); on when missing. A payload that does not fit fails the publish
+   * with the `ValidationError` of `@leyyo/core` and nothing is sent. A `@Publish` method with
+   * `@Input` checked its payload already; `broker.publish(...)` of an event declared with
+   * `.event(...)` has no other check.
+   */
+  readonly shouldValidateOutgoing?: boolean | undefined;
   /**
    * Refuses what the registry does not cover: a publish to a topic without a declared event (a
    * developer error) and, with `shouldValidate`, a received message without `Schema-Id`
@@ -108,6 +117,9 @@ export class BrokerSchemaRegistryConfig implements BrokerSchemaRegistryOptions {
   /** `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE`: checks received messages; off when missing. */
   @Field('boolean | undefined')
   shouldValidate: boolean | undefined;
+  /** `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE_OUTGOING`: checks payloads before they are sent; on when missing. */
+  @Field('boolean | undefined')
+  shouldValidateOutgoing: boolean | undefined;
   /** `BROKER_SCHEMA_REGISTRY_IS_REQUIRED`: refuses what the registry does not cover; off when missing. */
   @Field('boolean | undefined')
   isRequired: boolean | undefined;

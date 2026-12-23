@@ -7,6 +7,7 @@ export {
   BrokerSchemaRegistryConfig,
   type BrokerSchemaRegistryOptions,
 } from './config/broker-schema-registry.config.ts';
+export { BrokerSchemaForeignError } from './errors/broker-schema-foreign.error.ts';
 export { BrokerSchemaIdInvalidError } from './errors/broker-schema-id-invalid.error.ts';
 export { BrokerSchemaIncompatibleError } from './errors/broker-schema-incompatible.error.ts';
 export { BrokerSchemaRegistryAuthenticationError } from './errors/broker-schema-registry-authentication.error.ts';
@@ -22,4 +23,10 @@ export {
   type SchemaRegistryCheck,
   type SchemaRegistryChecks,
   type SchemaRegistryEvent,
+  type SchemaRegistryHealth,
 } from './schema-registry-check.ts';
+export {
+  schemaRegistryMetrics,
+  type SchemaRegistryFailure,
+  type SchemaRegistryMetrics,
+} from './schema-registry-metrics.ts';

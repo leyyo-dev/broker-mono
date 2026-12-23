@@ -128,7 +128,14 @@ describe('sealed fields', () => {
       .decoratorsOf(BrokerKafkaConfig, { def: registry.get(Sealed) })
       .map((e) => e.member)
       .sort();
-    testMatch.same(sealed, ['brokers', 'clientId', 'eventLedger', 'insecure', 'ssl']);
+    testMatch.same(sealed, [
+      'brokers',
+      'clientId',
+      'eventLedger',
+      'insecure',
+      'shouldFrameSchemaId',
+      'ssl',
+    ]);
   });
 });
 

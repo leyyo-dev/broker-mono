@@ -13,6 +13,7 @@
     "BrokerSchemaRegistryAuthenticationError": "The schema registry of broker {{connection}} refused the credentials or a grant ({{op}})",
     "BrokerSchemaIncompatibleError": "The schema of {{topic}} is not compatible with the schemas of the subject {{subject}}",
     "BrokerSchemaUnknownError": "The schema registry of broker {{connection}} does not know the schema of {{topic}}",
+    "BrokerSchemaForeignError": "The schema {{schemaId}} of a message of {{topic}} on broker {{connection}} does not belong to the subject {{subject}}",
     "BrokerSchemaIdInvalidError": "A message of {{topic}} on broker {{connection}} has no valid Schema-Id",
     "BrokerSchemaTypeUnsupportedError": "The schema {{schemaId}} of {{topic}} is {{schemaType}}, not a JSON Schema"
   }

@@ -47,8 +47,11 @@ Stability: experimental — 0.x, no stability promise yet.
 
 A schema registry for the events of `@leyyo/broker`: the JSON Schema of the DTO of every event is
 registered through the **Confluent Schema Registry REST API**, every message carries the id of its
-schema in the `Schema-Id` header, a consumer may check each payload against the schema its id
-names, and a pipeline asks the registry before a deploy whether a changed DTO breaks its consumers.
+schema in the `Schema-Id` header, a payload that does not fit its DTO is refused before it is
+sent, a consumer may check each payload against the schema its id names (and refuses an id of
+another event), and a pipeline asks the registry before a deploy whether a changed DTO breaks its
+consumers. On Kafka the id may travel in the Confluent wire format instead, so Confluent's JSON
+Schema serializers and deserializers read and write the same messages.
 
 | Registry                                    | Address                                        |
 | ------------------------------------------- | ---------------------------------------------- |
@@ -109,9 +112,13 @@ the registry answers is kept (broker-t523). The same schema again has the same i
 and every restart registers without adding a version (broker-t530).
 
 - The schema is the one `@leyyo/doc` writes for the DTO (`SchemaBuilder`, JSON Schema 2020-12),
-  the same the AsyncAPI document shows for the message, with the class of the payload at the root
-  instead of referred to. So there is one source of truth, the DTO, and renaming the DTO class
-  changes nothing in the schema.
+  the same the AsyncAPI document shows for the message, with every class written where it is
+  used instead of referred to by its name (broker-t553). So there is one source of truth, the
+  DTO, and renaming a DTO class, the payload's or a nested one's, changes nothing in the schema:
+  the same id, no new version (broker-t555). A class that holds itself cannot be written out; it
+  stays a definition named `def1`, `def2`, ... by the order it is met, never by its class.
+- Register and lookup ask with `normalize=true`, so a registry that normalizes (Confluent's)
+  compares the canonical form of the schema, whatever the order of its keys.
 - An event published with `broker.publish(...)` has no `@Publish` method; declare it on the setup:
   `.event('orders.order-shipped', OrderShippedDto, { dataVersion: 2 })`.
 - A `@Publish` method without a type of its payload is warned about once and left out: its
@@ -137,7 +144,18 @@ event never goes without its id. Publishes that wait for the same schema share o
 An id that is kept needs no registry: such an event is published while the registry is down
 (broker-t525).
 
-**On publish.** The id goes in the `schema-id` header (`SCHEMA_ID_HEADER`; `Schema-Id` in the
+**On publish.** The payload of a declared event is first checked against the schema of that
+event, in the form it is sent (JSON): one that does not fit fails the publish with the
+`ValidationError` of `@leyyo/core` (422, one item per broken rule with its path) and nothing is
+sent (broker-t550). It is what checks `broker.publish(...)` of an event declared with
+`.event(...)`, which no `@Input` checks; a `@Publish` method is checked twice. It calls no
+registry: the validator is made from the service's own schema at the first publish of the event
+(about 2 ms) and kept; a check then costs one `JSON.stringify`, one `JSON.parse` and one zod
+parse (about 2 µs for a 190-byte payload, measured 2026-12-23).
+`shouldValidateOutgoing: false` turns it off. A schema zod cannot read is warned about once and
+its payloads go unchecked.
+
+The id goes in the `schema-id` header (`SCHEMA_ID_HEADER`; `Schema-Id` in the
 header naming of HTTP, lowercase on the wire like `data-version`). The payload stays plain JSON
 (broker-t523). A topic without a declared event is published without the header; with
 `isRequired` it is the developer error `leyyo.broker.schema.undeclared-event` and nothing is sent
@@ -148,11 +166,20 @@ header naming of HTTP, lowercase on the wire like `data-version`). The payload s
 against the schema its `schema-id` names. The schema is read from the registry once per id and
 kept (at most `maxSchemas`, the oldest forgotten first) (broker-t526).
 
+The id must belong to the event: its schema has to be one of the subject of the message's topic
+and data version (`GET /schemas/ids/{id}/subjects`), else any schema of the registry would do,
+`{}` of another team included. The subjects of an id are asked once per id and kept; an id found
+outside the subject is asked about again after 5 minutes (the same schema may be registered under
+it later); the id the service itself registered for the event is not asked about
+(broker-t549, broker-t555). A consumer with its own `subjectOf` must name the subjects as the
+producers do.
+
 | The message                                   | What happens                                                                                                          |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | fits its schema                               | the handler runs                                                                                                      |
 | does not fit                                  | `ValidationError` of `@leyyo/core` (422, one item per broken rule with its path); to `<topic>.dlq`, no further try    |
 | names an id the registry does not know        | `BrokerSchemaUnknownError` (422); to the dead letters, no further try; the id is not asked again for 5 minutes        |
+| names a schema of another subject             | `BrokerSchemaForeignError` (422); to the dead letters, no further try                                                 |
 | names a schema that is Avro or Protobuf       | `BrokerSchemaTypeUnsupportedError` (422); to the dead letters, no further try                                         |
 | has a `schema-id` that is no positive integer | `BrokerSchemaIdInvalidError` (422); to the dead letters, no further try                                               |
 | has no `schema-id`                            | the handler runs (a publisher outside the registry); with `isRequired`, `BrokerSchemaIdInvalidError`                  |
@@ -210,21 +237,22 @@ registers with `--register`. A schema the registry lacks then ends the start wit
 
 ## Options and environment
 
-| Option            | Environment                              | Default  | What                                                                                  |
-| ----------------- | ---------------------------------------- | -------- | ------------------------------------------------------------------------------------- |
-| `url`             | `BROKER_SCHEMA_REGISTRY_URL`             | required | the address of the API, without a query and without credentials                       |
-| `client`          | `BROKER_SCHEMA_REGISTRY_CLIENT`          |          | the name of an attached HTTP client, instead of `url` and the credentials             |
-| `user`            | `BROKER_SCHEMA_REGISTRY_USER`            |          | HTTP Basic user (a Confluent Cloud API key)                                           |
-| `password`        | `BROKER_SCHEMA_REGISTRY_PASSWORD`        |          | HTTP Basic password (the API secret); a secret                                        |
-| `token`           | `BROKER_SCHEMA_REGISTRY_TOKEN`           |          | a bearer token; a secret; not together with `user`                                    |
-| `timeoutMs`       | `BROKER_SCHEMA_REGISTRY_TIMEOUT_MS`      | `10000`  | how long one call may take                                                            |
-| `shouldRegister`  | `BROKER_SCHEMA_REGISTRY_SHOULD_REGISTER` | `true`   | registers at start; `false` only looks ids up                                         |
-| `shouldValidate`  | `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE` | `false`  | checks received messages against the schema of their id                               |
-| `isRequired`      | `BROKER_SCHEMA_REGISTRY_IS_REQUIRED`     | `false`  | refuses a publish without a declared event and a received message without `schema-id` |
-| `compatibility`   | `BROKER_SCHEMA_REGISTRY_COMPATIBILITY`   |          | the mode set on every subject at start                                                |
-| `maxSchemas`      | `BROKER_SCHEMA_REGISTRY_MAX_SCHEMAS`     | `1000`   | the most schemas a consumer keeps by id                                               |
-| `insecure.reason` | `BROKER_SCHEMA_REGISTRY_INSECURE_REASON` |          | why a plain `http://` address off loopback is fine (the transport policy of the core) |
-| `subjectOf`       | code only                                |          | the subject of a topic and data version                                               |
+| Option                   | Environment                                       | Default  | What                                                                                    |
+| ------------------------ | ------------------------------------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `url`                    | `BROKER_SCHEMA_REGISTRY_URL`                      | required | the address of the API, without a query and without credentials                         |
+| `client`                 | `BROKER_SCHEMA_REGISTRY_CLIENT`                   |          | the name of an attached HTTP client, instead of `url` and the credentials               |
+| `user`                   | `BROKER_SCHEMA_REGISTRY_USER`                     |          | HTTP Basic user (a Confluent Cloud API key)                                             |
+| `password`               | `BROKER_SCHEMA_REGISTRY_PASSWORD`                 |          | HTTP Basic password (the API secret); a secret                                          |
+| `token`                  | `BROKER_SCHEMA_REGISTRY_TOKEN`                    |          | a bearer token; a secret; not together with `user`                                      |
+| `timeoutMs`              | `BROKER_SCHEMA_REGISTRY_TIMEOUT_MS`               | `10000`  | how long one call may take                                                              |
+| `shouldRegister`         | `BROKER_SCHEMA_REGISTRY_SHOULD_REGISTER`          | `true`   | registers at start; `false` only looks ids up                                           |
+| `shouldValidate`         | `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE`          | `false`  | checks received messages against the schema of their id, which must be of their subject |
+| `shouldValidateOutgoing` | `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE_OUTGOING` | `true`   | checks the payload of a declared event against its schema before it is sent             |
+| `isRequired`             | `BROKER_SCHEMA_REGISTRY_IS_REQUIRED`              | `false`  | refuses a publish without a declared event and a received message without `schema-id`   |
+| `compatibility`          | `BROKER_SCHEMA_REGISTRY_COMPATIBILITY`            |          | the mode set on every subject at start                                                  |
+| `maxSchemas`             | `BROKER_SCHEMA_REGISTRY_MAX_SCHEMAS`              | `1000`   | the most schemas a consumer keeps by id                                                 |
+| `insecure.reason`        | `BROKER_SCHEMA_REGISTRY_INSECURE_REASON`          |          | why a plain `http://` address off loopback is fine (the transport policy of the core)   |
+| `subjectOf`              | code only                                         |          | the subject of a topic and data version                                                 |
 
 The section is read only when a setup uses its token (`onDemand`); the address and the
 credentials are sealed, the password and the token are secrets of the config engine (masked in
@@ -259,12 +287,13 @@ BrokerSchemaRegistry.create().configure({ client: 'registry' }).attach();
 | `BrokerSchemaRegistryAuthenticationError` | 500    | the registry refused the credentials or a grant (401, 403)                |
 | `BrokerSchemaIncompatibleError`           | 409    | a schema breaks the compatibility of its subject                          |
 | `BrokerSchemaUnknownError`                | 422    | an id, or with `shouldRegister: false` a schema, the registry lacks       |
+| `BrokerSchemaForeignError`                | 422    | the id of a message names a schema of another subject                     |
 | `BrokerSchemaIdInvalidError`              | 422    | a message without a valid `schema-id`                                     |
 | `BrokerSchemaTypeUnsupportedError`        | 422    | the schema of an id is Avro or Protobuf, or a JSON Schema zod cannot read |
-| `ValidationError` of `@leyyo/core`        | 422    | a payload does not fit the schema of its id                               |
+| `ValidationError` of `@leyyo/core`        | 422    | a payload does not fit the schema of its id, or of its event on publish   |
 
 Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`register`, `lookup`,
-`read`, `compatibility`, `config`), and for the unavailable error `reason` (`error-status`,
+`read`, `subjects`, `compatibility`, `config`, `ping`), and for the unavailable error `reason` (`error-status`,
 `unexpected-answer`) with `status`. Developer errors: `leyyo.broker.schema.configured`,
 `.not-configured`, `.attached`, `.no-address`, `.two-credentials`,
 `.no-password`, `.no-type`, `.two-types`, `.undeclared-event`, `.refused-schema` (the registry's
@@ -273,19 +302,26 @@ Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`regi
 
 ## Edge cases
 
-- **Messages of other producers.** A consumer with `shouldValidate` reads the id only from the
+- **Messages of other producers.** A consumer with `shouldValidate` reads the id from the
   `schema-id` header. A message of a Confluent serializer carries its id in the first five bytes of
-  the value (the magic byte and the id), not in a header: the broker cannot read such a value as
-  JSON, and it goes to the dead letters as any value that is no JSON.
+  the value (the magic byte and the id), not in a header: without the wire format option below
+  the broker cannot read such a value as JSON, and it goes to the dead letters as any value that
+  is no JSON.
 - **Other consumers.** A consumer that is not Leyyo reads plain JSON and may ignore the header, or
-  read the schema of its id from the registry itself. A Confluent deserializer does not read these
-  messages: it expects the five bytes.
+  read the schema of its id from the registry itself. A Confluent deserializer expects the five
+  bytes: see the wire format option below.
 - **CloudEvents.** In binary mode the header goes next to the `ce_` headers; in structured mode
   the schema describes `data`, not the envelope.
-- **Renamed DTOs.** The class of the payload is written at the root of the schema, so its name is
-  not part of it. A nested DTO stays a named definition (`$defs`): renaming one changes the schema
-  text, and a registry that compares definition by definition (Apicurio Registry 3.4) then misses
-  what changed inside it. Keep the names of nested DTOs, or check a rename by hand.
+- **Renamed DTOs.** Every class is written where it is used, so no name of a class is in the
+  schema: a renamed DTO, nested or not, is the same schema, and a change inside a nested DTO is
+  seen by a registry that compares definition by definition (Apicurio Registry 3.4.1 said
+  `is_compatible: false` and refused it, broker-t555). The cost is a longer schema when a nested
+  class is used in several places. The registry's own means do not do this: `normalize=true`
+  leaves the names of definitions as they are (run on Apicurio 3.4.1: a renamed `$defs` entry got
+  a new id), and a schema reference names its target by subject, which a rename changes too.
+- **Schemas registered before 2026-12-23** had their nested classes as named definitions: the
+  first start after the upgrade registers the written-out form as a new version of the subject
+  (compatible, the same shape).
 - **`x-leyyo`.** The schemas carry the `x-leyyo` keyword of `@leyyo/doc` where a field has rules
   JSON Schema cannot say; registries ignore unknown keywords.
 - **A registry that lost its schemas** (an in-memory one restarted) gives ids again from 1: a
@@ -309,7 +345,77 @@ Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`regi
 - The calls go through `@leyyo/http`: its retries, circuit, metrics (`http_client_requests_total`,
   `remote` is `schema-registry-<broker>`) and transport policy apply. A plain `http://` address
   off loopback needs `BROKER_SCHEMA_REGISTRY_INSECURE_REASON`.
-- The package registers no health check of its own: the registry is not needed to keep serving.
+- A publish costs no call of the registry once the id of its event is kept, a received message
+  none once its id was seen; `broker_schema_registry_cache_hits_total` counts both.
+
+## The Confluent wire format on Kafka
+
+By default the id is a header and the value plain JSON, on every driver. Confluent's serializers
+and deserializers expect the id in front of the value instead: the magic byte `0`, the id as four
+bytes (big-endian), then the payload. The Kafka driver writes and reads that form with one
+option of its own:
+
+```ts
+BrokerKafka.create().configure({ brokers, shouldFrameSchemaId: true }).attach();
+// or BROKER_KAFKA_SHOULD_FRAME_SCHEMA_ID=true
+BrokerSchemaRegistry.create().configure(BROKER_SCHEMA_REGISTRY_CONFIG).attach();
+```
+
+- **Written:** a message with a `schema-id` header goes with the five bytes in front of its JSON
+  text and without the header; a message without one (a topic with no declared event) goes as
+  plain JSON (broker-t554, broker-t556).
+- **Read:** a value that begins with the byte 0 gives its id back as the `schema-id` header and
+  the rest as the JSON text, so `shouldValidate`, the handler and the dead letters work as with
+  the header; a JSON text never begins with that byte, so plain messages are read as before. A
+  message a Confluent serializer wrote has none of Leyyo's headers: its data version is 1.
+- **Dead letters** keep the format: the id is put in front again when the message is written to
+  `<topic>.dlq`.
+- Every producer and consumer of the topic must read the format: a consumer without the option
+  (or on another reader of plain JSON) sends such a value to the dead letters as no JSON.
+- A CloudEvent in structured mode is refused (`leyyo.broker.kafka.framed-cloud-event`): its value
+  is the envelope, which a Confluent deserializer would check against the schema of the payload.
+  An id that is no integer of 1 to 2147483647 is `leyyo.broker.kafka.schema-id-unframed`.
+- The subject of data version 1 is `<topic>-value`, the `TopicNameStrategy` of Confluent's
+  serializers, so both sides find the same schema.
+- It is the Kafka driver's only: the other drivers have no such convention, and their values
+  stay plain JSON. The value stays a text inside the broker (`WireMessage.value`); only the
+  driver sees bytes, since the payload behind the five bytes is the JSON text itself.
+
+Verified on Apache Kafka 4.1 and Apicurio Registry 3.4.1 with the bytes the format documents
+(broker-t556); no serializer of Confluent's own was run against it.
+
+## Health and metrics
+
+**Health.** `attach()` registers the check `broker-schema-registry-<broker>` (`healthChecks` of
+`@leyyo/core`, shown on `/infra/ready` by `@leyyo/app-infra`). It asks the registry one cheap
+question (`GET /schemas/types`) and is **not critical**: while the registry does not answer, the
+check is `DOWN` and the service `DEGRADED`, which is still ready, so no pod leaves the traffic
+for it (broker-t551, broker-t555).
+
+| Detail       | Meaning                                                                         |
+| ------------ | ------------------------------------------------------------------------------- |
+| `registry`   | `up`, `unreachable`, or `refused` (it does not take the credentials)            |
+| `declared`   | the declared events of the service                                              |
+| `cached`     | those whose id is kept: published without a call of the registry                |
+| `schemas`    | the schemas kept by id for received messages                                    |
+| `canPublish` | `cached` is `declared`: every event of the service goes on without the registry |
+
+With `canPublish: false` and the registry down, the events without an id fail their publish
+(503) until it is back; the check stays not critical then too.
+
+**Metrics** (`metricFactory` of `@leyyo/core`; measured once a metrics package is plugged in).
+The labels are the broker (`connection`), the call (`op`) and a kind; never a topic, a subject or
+an id (broker-t552).
+
+| Metric                                            | Labels                | Counts                                                                                                                     |
+| ------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `broker_schema_registry_registrations_total`      | `connection`          | schemas the registry took and answered the id of                                                                           |
+| `broker_schema_registry_lookups_total`            | `connection`, `op`    | answered questions: `lookup` (the id of a schema), `read` (the schema of an id), `subjects` (the subjects of an id)        |
+| `broker_schema_registry_cache_hits_total`         | `connection`, `cache` | messages served without a call: `id` (a publish), `schema` (a received message)                                            |
+| `broker_schema_registry_failures_total`           | `connection`, `kind`  | `unavailable`, `authentication`, `incompatible`, `unknown`, `foreign`, `invalid-id`, `unsupported-type`, `invalid-payload` |
+| `broker_schema_registry_request_duration_seconds` | `connection`, `op`    | a histogram of every call of the registry: `register`, `lookup`, `read`, `subjects`, `compatibility`, `config`, `ping`     |
+
+The calls also show in the metrics of `@leyyo/http` (`http_client_requests_total`).
 
 ## What it does not do
 
@@ -317,13 +423,15 @@ Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`regi
   Schema comes from `@leyyo/doc` without a second source of truth. Avro and Protobuf need a
   mapping from the DTO that loses what they cannot say (validators such as lengths, patterns and
   formats, unions told apart by a field), and a binary payload that no driver carries today
-  (`WireMessage.value` is a text).
-- **The Confluent wire format** (the magic byte and the id in front of the payload): it would
-  change the bytes of the payload for every transport and every consumer that reads plain JSON
-  today, and needs the same binary payload. The header keeps the payload as it is.
+  (`WireMessage.value` is a text; the wire format above needs none, its payload is JSON).
+- **The Confluent wire format on other drivers** than Kafka.
 - **AWS Glue Schema Registry**: another API.
-- **Schema references** between subjects, schema evolution rules of the registry beyond the
-  compatibility mode, and deleting subjects.
+- **Schema references** between subjects: a nested DTO is written into the schema of its event,
+  not registered under a subject of its own (a reference is a name too, and a rename would change
+  it). Apicurio Registry 3.4.1 takes references through its `ccompat` API (run by hand,
+  2026-12-23: registered, read back with `references`, listed by `referencedby`, an unresolved
+  one refused with 422).
+- Schema evolution rules of the registry beyond the compatibility mode, and deleting subjects.
 
 ## Exports
 
@@ -332,12 +440,14 @@ Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`regi
 - `schemaRegistryChecks`: `find(broker = 'main')`, the check of a broker.
 - `brokerSchemaCheckTask`: the task `broker.schema-check`.
 - `BROKER_SCHEMA_REGISTRY_CONFIG`, `BrokerSchemaRegistryConfig`, `SCHEMA_ID_HEADER`,
-  `SchemaCompatibilityItems`, and the six error classes.
+  `SchemaCompatibilityItems`, and the seven error classes.
+- `schemaRegistryMetrics`: the metrics above.
 
 Types: `BrokerSchemaRegistryOptions`, `SchemaRegistryCheck` (`name`, `prepare(events)`,
-`register(events)`, `compatibility(events)`, `idOf(topic, dataVersion)`,
+`register(events)`, `compatibility(events)`, `health()`, `idOf(topic, dataVersion)`,
 `subjectOf(topic, dataVersion)`, and `outgoing` / `incoming` of `BrokerPayloadCheck`),
-`SchemaRegistryChecks`, `SchemaRegistryEvent`, `SchemaCompatibilityResult`, `SchemaCompatibility`,
+`SchemaRegistryChecks`, `SchemaRegistryEvent`, `SchemaRegistryHealth`, `SchemaRegistryMetrics`,
+`SchemaRegistryFailure`, `SchemaCompatibilityResult`, `SchemaCompatibility`,
 `BrokerSchemaCheckTask`.
 
 Without `BrokerHost` (no lifecycle), call `await check.prepare(producers.events())` yourself to
@@ -346,9 +456,12 @@ register at start; otherwise each event is registered by its first publish.
 ## Testing
 
 The unit tests run on a fake of the REST API behind `MemoryHttpClientProvider` of `@leyyo/http`
-(broker-t523 to broker-t529). The tests of a real registry (broker-t530, broker-t531) run when
-`BROKER_SCHEMA_REGISTRY_URL` is set: the container `ly-schema-registry` of leyyo/docker-compose
-(Apicurio Registry 3.4.1, `http://127.0.0.1:38089/apis/ccompat/v7`; `test-containers/README.md`
-gives its values), last run on 2026-12-23. Each run uses subjects of its own and deletes them.
+(broker-t523 to broker-t529, broker-t549 to broker-t553). The tests of a real registry
+(broker-t530, broker-t531, broker-t555) run when `BROKER_SCHEMA_REGISTRY_URL` is set: the
+container `ly-schema-registry` of leyyo/docker-compose (Apicurio Registry 3.4.1,
+`http://127.0.0.1:38089/apis/ccompat/v7`; `test-containers/README.md` gives its values), last run
+on 2026-12-23. The wire format test (broker-t556) needs `BROKER_KAFKA_BROKERS` too (`ly-kafka`,
+Apache Kafka 4.1), and uses the Kafka driver of this repository. Each run uses subjects, topics
+and groups of its own and deletes them.
 Confluent's own registry was not run: the fake follows its documented answers (404 for the
 comparison with an unknown subject, where Apicurio answers `is_compatible: true`).

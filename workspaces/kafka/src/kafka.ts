@@ -22,6 +22,7 @@ import {
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { BrokerKafkaConfig, type BrokerKafkaOptions } from './config/kafka.config.ts';
 import { PartitionReader, type ReaderPartition } from './partition-reader.ts';
+import { schemaIdFrame } from './schema-id-frame.ts';
 
 /** The client of the Confluent library, in its KafkaJS-compatible form. */
 export type KafkaClient = KafkaJS.Kafka;
@@ -272,13 +273,18 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
+    const isFramed = this.resolved().shouldFrameSchemaId === true;
     await this._ready().producer.send({
       topic,
-      messages: messages.map((m) => ({
-        ...(m.key === undefined ? {} : { key: m.key }),
-        value: m.value,
-        headers: { ...m.headers },
-      })),
+      messages: messages.map((m) => {
+        // The id of the schema in front of the value, for Confluent's deserializers.
+        const sent = isFramed ? schemaIdFrame.write(m) : m;
+        return {
+          ...(m.key === undefined ? {} : { key: m.key }),
+          value: sent.value,
+          headers: { ...sent.headers },
+        };
+      }),
     });
   }
 
@@ -522,8 +528,12 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       signal?.throwIfAborted();
       await consumer.subscribe({ topics: [...options.topics] });
       signal?.throwIfAborted();
-      reader = new PartitionReader(consumer, options, this._concurrencyOf(), (v) =>
-        BrokerKafka.headerTextOf(v),
+      reader = new PartitionReader(
+        consumer,
+        options,
+        this._concurrencyOf(),
+        (v) => BrokerKafka.headerTextOf(v),
+        this.resolved().shouldFrameSchemaId === true,
       );
       return { consumer, reader };
     } catch (e) {

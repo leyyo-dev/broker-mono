@@ -123,7 +123,18 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   need no code for it. `@leyyo/broker-schema-registry` is the one implementation: it speaks the
   Confluent Schema Registry REST API through `HttpClient` of `@leyyo/http` (never `fetch`),
   makes its schemas with `SchemaBuilder` of `@leyyo/doc` and validates with `z.fromJSONSchema`
-  and `validator` of `@leyyo/rule-zod` (no `ajv`, the leyyo `zod` rule).
+  and `validator` of `@leyyo/rule-zod` (no `ajv`, the leyyo `zod` rule). Its second round
+  (design 29): `SchemaInliner` writes every class into the schema where it is used (no class
+  name in a registered schema), `outgoing` checks the payload against the event's own schema
+  before the id is asked, `incoming` asks the subjects of an id once
+  (`GET /schemas/ids/{id}/subjects`), `schemaRegistryMetrics` holds the
+  `broker_schema_registry_*` metrics (labels: `connection`, `op`, `cache`, `kind` only), and
+  `attach()` registers the health check `broker-schema-registry-<name>`, not critical.
+- The Confluent wire format is the Kafka driver's own (`src/schema-id-frame.ts`,
+  `shouldFrameSchemaId`): `send` and `PartitionReader` move the id between the `schema-id`
+  header and the first five bytes of the value. `WireMessage.value` stays a text and the base
+  and the other drivers know nothing of it; the driver names the header itself, since it does
+  not depend on `@leyyo/broker-schema-registry` (which depends on the driver only in its tests).
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
   `index.ts`.
 

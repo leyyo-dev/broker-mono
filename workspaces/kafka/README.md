@@ -80,6 +80,17 @@ BrokerKafka.create('events')
   context, next to the `messaging` fields of `@leyyo/core`; they are also the span attributes
   `messaging.destination.partition.id` and `messaging.kafka.offset` of its `process <topic>` span
   (tracing of `@leyyo/broker`).
+- `shouldFrameSchemaId: true` (`BROKER_KAFKA_SHOULD_FRAME_SCHEMA_ID`, off by default) writes and
+  reads the id of a message's schema in the Confluent wire format, for the serializers and
+  deserializers of Confluent (JSON Schema): the `schema-id` header of
+  `@leyyo/broker-schema-registry` becomes the magic byte `0` and four big-endian bytes of the id
+  in front of the JSON text, and a received value that begins with that byte gives the header
+  back; a message without the header and a plain JSON value pass as they are, and a dead letter
+  is framed again (broker-t554, broker-t556). Every producer and consumer of the topic must read
+  the format. An id that is no integer of 1 to 2147483647 is
+  `leyyo.broker.kafka.schema-id-unframed`, a CloudEvent in structured mode
+  `leyyo.broker.kafka.framed-cloud-event`. Verified with the documented bytes on Apache Kafka
+  4.1 and Apicurio Registry 3.4.1 (2026-12-23); no serializer of Confluent's own was run.
 - Redpanda speaks the Kafka protocol and needs no package of its own: give its brokers to this
   driver. The driver's suite (publish and consume, retries, dead letters and their replay, the
   hook transport, partitions after a rebalance) passed against Redpanda 26.2.7 on 2026-11-13.

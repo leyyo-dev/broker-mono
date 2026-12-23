@@ -1,4 +1,5 @@
 {
+  "leyyo.broker.schema.BrokerSchemaForeignError": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaIdInvalidError": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaIncompatibleError": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryAuthenticationError": "2.0.0",
@@ -11,6 +12,7 @@
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.password": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.shouldRegister": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.shouldValidate": "2.0.0",
+  "leyyo.broker.schema.BrokerSchemaRegistryConfig.shouldValidateOutgoing": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.timeoutMs": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.token": "2.0.0",
   "leyyo.broker.schema.BrokerSchemaRegistryConfig.url": "2.0.0",

@@ -1,0 +1,13 @@
+import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
+import { FQN } from '../namespace.ts';
+
+/**
+ * The id a received message carries names a schema of another subject (422): the registry knows
+ * the schema, but not under the subject of the message's topic and data version (`subject`), so
+ * the message was not written with the schema of its event.
+ */
+@ErrorDef(FQN, {
+  message:
+    'The schema {{schemaId}} of a message of {{topic}} on broker {{connection}} does not belong to the subject {{subject}}',
+})
+export class BrokerSchemaForeignError extends UnprocessableContentError {}

@@ -272,7 +272,8 @@ this file gathers the reasons.
   always and on PostgreSQL and MySQL when their keys are set.
 - The schema registry runs on a fake of the Confluent REST API always and on a real registry
   when `BROKER_SCHEMA_REGISTRY_URL` is set (`ly-schema-registry`, Apicurio Registry through its
-  `ccompat` API), with subjects of its own run that it deletes.
+  `ccompat` API), with subjects of its own run that it deletes. Its wire format test
+  (broker-t556) also needs `BROKER_KAFKA_BROKERS` and runs the Kafka driver against `ly-kafka`.
 - `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
   runs on a driver against a local server, as it will in production.
 
@@ -646,3 +647,63 @@ Each driver's README has its options, its mapping and its errors. The choices:
     - **Not done here:** the same trap in pubsub-mono, queue-mono and mqtt-mono (their hosts
       prepare subscribers, workers and publishers only in the bootstrap hook too), and the shared
       helper in `@leyyo/core` that record-39 names.
+29. **The schema registry, second round: safety, health, metrics, name-free schemas and the
+    Confluent wire format on Kafka** (2026-12-23, broker-11; decided by proposal, by the session
+    that works the todo, not by the user yet).
+    - **A foreign id is refused.** Until now a consumer with `shouldValidate` read the schema of
+      whatever id a message carried and checked the payload against it: an id of another event
+      passed when the payload happened to fit, and `{}` of any subject passed everything. Now
+      the schema of the id must be held by the subject of the message's topic and data version
+      (`GET /schemas/ids/{id}/subjects`), else `BrokerSchemaForeignError` (422, one class with
+      `topic`, `subject`, `schemaId`; final, so to the dead letters untried). Kept per id; an id
+      found outside the subject is asked about again after 5 minutes (the negative cache of
+      `cas`), since the same schema may be registered under the subject later; the id the
+      service itself registered for the event is not asked about. It is part of `shouldValidate`,
+      not an option of its own: a check against "some schema" is not the check the option names.
+      Cost: one more call per new id, none per message.
+    - **A payload is checked before it is sent.** `outgoing` validates the payload of a declared
+      event against the service's own schema (`z.fromJSONSchema`, made once per event at its
+      first publish), in its JSON form, before the id is asked: a wrong payload never leaves and
+      costs no call. On by default (`shouldValidateOutgoing`), since `broker.publish` of an
+      event declared with `.event(...)` had no check at all. The seam (`BrokerCheckedPayload`)
+      does not say whether a `@Publish` method already checked the payload, so those are checked
+      twice; telling them apart would put a registry concern into the base. Measured: about
+      2 µs per message for a 190-byte payload, 2 ms once per event.
+    - **Health: not critical, so DEGRADED and never DOWN.** `broker-schema-registry-<name>` asks
+      `GET /schemas/types`. A registry that does not answer makes the check `DOWN`, which for a
+      check that is not critical makes the service `DEGRADED`: still ready. The details say
+      `canPublish` (every declared event has its id kept, so publishing needs no call). Weighed:
+      making it critical while an event has no id. Not done: readiness `DOWN` takes every pod out
+      of the traffic for a failure that only fails the publishes of the events without an id,
+      and the broker's own check is not critical either. The health service knows `UP` and
+      `DOWN` per check, so "degraded" is said by the service's status, not the check's.
+    - **Metrics** by `nam.10`: `broker_schema_registry_registrations_total`, `_lookups_total`,
+      `_cache_hits_total`, `_failures_total` and `_request_duration_seconds`, with the broker,
+      the call and a kind as labels; no topic, subject or id (subjects grow with the topics).
+    - **No class name in a schema.** Decision 27 left nested DTOs as named definitions, so a
+      renamed nested class was a new schema, and Apicurio missed what changed inside it. The
+      registry's means were tried on Apicurio Registry 3.4.1 first: it gives two texts that
+      differ only in key order one id with or without `normalize=true`, but a renamed `$defs`
+      entry got a new id and no match on lookup with `normalize=true`; a reference
+      (`references`, taken by its `ccompat` API) names its target by subject, which a rename
+      changes as well. So the schema is made name-free on our side: `SchemaInliner` writes every
+      class where it is used; only a class that holds itself stays a definition, named `def1`,
+      `def2`, ... by the order it is met. Weighed against renaming the definitions by position
+      only: a new nested class would shift the names, and a registry that compares definition by
+      definition would then compare two different classes. The cost is a longer text for a class
+      used in several places, and one new (compatible) version of every subject registered
+      before. `normalize=true` is sent on register and lookup always: Confluent's registry then
+      compares canonical forms; registries that do not know the parameter ignore it.
+    - **The Confluent wire format, in the Kafka driver only** (`shouldFrameSchemaId`). Decision
+      27 tied it to a binary `WireMessage.value`. It needs none for JSON Schema: behind the magic
+      byte and the four bytes of the id the payload is the JSON text itself, so the driver moves
+      the id between the `schema-id` header and the front of the value in `send` and in its
+      partition reader, and everything above it still sees a text and a header. The base, the
+      other five drivers, `BrokerMemory`, the relay of the isolated workers and the dead letters
+      are unchanged (a dead letter is framed again by the same `send`). Off by default: on, every
+      reader of the topic must know the format. Refused: a CloudEvent in structured mode (its
+      value is the envelope) and an id outside 1 to 2147483647. A binary value is still what
+      Avro and Protobuf would need.
+    - **Left for later:** Avro and Protobuf, AWS Glue, registration by `leyyo-build` at build
+      time, a run against Confluent's own registry and its own serializers, a registry with
+      authentication.

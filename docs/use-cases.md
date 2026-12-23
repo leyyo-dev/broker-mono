@@ -1013,15 +1013,25 @@ schema of that id; `leyyo run broker.schema-check` asks the registry before a de
   payload stays plain JSON (broker-t520, broker-t521, broker-t522).
 - Basic credentials or a bearer token from the config, never in a log or an error; services
   without a write grant only look their ids up (broker-t527, broker-t528, broker-t529).
+- A payload that does not fit its DTO never leaves the service, also from a plain
+  `broker.publish`; a message that names the schema of another event is refused on the consumer
+  (broker-t549, broker-t550, broker-t555).
+- Renaming a DTO class, nested ones too, changes nothing in the registry; a change inside a
+  nested class is seen (broker-t553, broker-t555).
+- A registry outage shows as `DEGRADED` with whether publishing goes on, and in
+  `broker_schema_registry_*` metrics; no pod leaves the traffic for it (broker-t551, broker-t552).
+- On Kafka, one option writes the id in the Confluent wire format, so teams on Confluent's JSON
+  Schema serializers and deserializers share the topics (broker-t554, broker-t556).
 
-**Why it is shaped this way.** The id is in a header, not in the Confluent wire format in front
-of the payload: that format would change the bytes for every transport and every consumer that
-reads plain JSON, and Confluent's deserializers are the only readers it would add. The registry
+**Why it is shaped this way.** The id is in a header by default, not in the Confluent wire
+format in front of the payload: that format changes the bytes for every consumer that reads plain
+JSON, and Confluent's deserializers are the only readers it adds, so it is an option of the Kafka
+driver for the topics shared with them. The registry
 speaks the Confluent REST API because Confluent, Apicurio, Redpanda and Karapace all serve it.
 JSON Schema, because the DTOs already have one; Avro and Protobuf would need a second mapping
 that loses the DTO's rules.
 
-**broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531
+**broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531, broker-t549, broker-t550, broker-t551, broker-t552, broker-t553, broker-t554, broker-t555, broker-t556
 
 ## At parity with NestJS
 
