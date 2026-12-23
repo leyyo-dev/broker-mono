@@ -884,10 +884,82 @@ brokerEventLedgers.attach('main', {
 
 **Why it is shaped this way.** Losing the ledger loses no message, only lets a copy run, so a
 cache is allowed and a database is a choice, not a need. The ledgers are kept by the name of
-their broker: a broker has one inbox. A ready records backend (`BrokerInboxRecords`) is left for a
-package of its own.
+their broker: a broker has one inbox. The ready backend on a database is the next case.
 
 **broker-u502** broker-t498, broker-t499
+
+## The inbox in the database the service already has
+
+**Situation.** A service with several pods wants its copies dropped across pods and over restarts,
+and it has a database but no Redis, or does not want its inbox to vanish with a cache. Writing the
+table of handled ids by hand means the hard parts again: two pods that insert at the same moment,
+a hold that ended, a late release, and removing old rows.
+
+**In NestJS.** `@nestjs/microservices` has no inbox; the table, its unique key, its race and its
+cleanup job are the team's, per service and per database.
+
+**What Leyyo offers.** `@leyyo/broker-records` keeps the inbox in one collection of a record store
+of `@leyyo/record`, on every database the record stores run on:
+
+```ts
+import { BrokerInboxRecords } from '@leyyo/broker-records';
+
+PostgresRecordStore.create().database(database).attach();
+BrokerInboxRecords.create().configure({ store: 'main' }).attach();
+```
+
+**What it brings.**
+
+- One record per event of a group in `leyyo_broker_inbox`, claimed by one insert the database
+  decides, released at the revision read; times by the database's clock, so pods with different
+  clocks agree (broker-t511, broker-t512).
+- Two pods on one store run an event once per group, and a failed try gives its claim back
+  (broker-t517).
+- Old rows go by themselves: a claim removes the ended ones in the background, at most every 10
+  minutes, without a timer or a job to deploy; a failed removal never fails a message
+  (broker-t513, broker-t514).
+- The table comes with `leyyo run core.schema`; until it is there, messages are given back, never
+  run unasked (broker-t515). One setup per broker (broker-t516).
+
+**Why it is shaped this way.** The records contract already had what an inbox needs (an insert
+that fails on a taken key with a TTL field, a removal by revision), so the ledger fakes nothing
+with a read before a write. The purge rides on the claims because the ledger has no lifecycle of
+its own, and a consumer without messages has nothing to remove.
+
+**broker-u518** broker-t511, broker-t512, broker-t513, broker-t514, broker-t515, broker-t516, broker-t517
+
+## One suite for every inbox
+
+**Situation.** An inbox that is almost right is worse than none: a claim that two pods both get,
+or a late release that frees another delivery's claim, shows only under load, in production. A
+team that writes a ledger of its own (a table, another cache) has no way to know it is right.
+
+**In NestJS.** There is no inbox contract, so nothing to test against.
+
+**What Leyyo offers.** `ledgerSuite` of `@leyyo/broker-testing` is the contract as tests; every
+ledger of Leyyo runs it (memory, cache, records on memory, PostgreSQL and MySQL), and a ledger of
+the service's own runs it with one call:
+
+```ts
+import { ledgerSuite } from '@leyyo/broker-testing';
+
+ledgerSuite('our inbox', async () => ({ ledger: new OurInbox(database) }));
+```
+
+**What it brings.**
+
+- Twenty claims of one event at once: exactly one token, also when a hold just ran out
+  (broker-t505); a hold that blocks until its time passed (broker-t504, broker-t506).
+- A late release leaves the claim another delivery took; a finished event is never freed by the
+  claim that ran it (broker-t507, broker-t509).
+- The window of a finished event, and events kept apart by topic and group (broker-t508,
+  broker-t510).
+
+**Why it is shaped this way.** Each test takes event ids of its own, so the suite runs on a shared
+database without emptying it; a target may hand a clock to move, so a ledger on a fake clock runs
+it in milliseconds and one on a real server waits.
+
+**broker-u519** broker-t504, broker-t505, broker-t506, broker-t507, broker-t508, broker-t509, broker-t510
 
 ## At parity with NestJS
 

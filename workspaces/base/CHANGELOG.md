@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.90 (2026-12-23)
+
+broker: broker-records keeps the inbox of a consumer in a record store; ledgerSuite pins the ledger contract (broker-503)
+
 ## 2.0.89 (2026-12-23)
 
 broker: a service attaches its own event ledger as the inbox of a consumer (brokerEventLedgers); the inbox is tested and documented (broker-433)

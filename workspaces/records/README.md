@@ -1,0 +1,153 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+░██                        ░██
+░██                        ░██
+░████████ ░██░████░███████ ░██    ░██░███████ ░██░████
+░██    ░██░███   ░██    ░██░██   ░██░██    ░██░███
+░██    ░██░██    ░██    ░██░███████ ░█████████░██
+░███   ░██░██    ░██    ░██░██   ░██░██       ░██
+░██░█████ ░██     ░███████ ░██    ░██░███████ ░██
+
+                                                   ░██
+                                                   ░██
+░██░████░███████  ░███████  ░███████ ░██░████░████████ ░███████
+░███   ░██    ░██░██    ░██░██    ░██░███   ░██    ░██░██
+░██    ░█████████░██       ░██    ░██░██    ░██    ░██ ░███████
+░██    ░██       ░██    ░██░██    ░██░██    ░██   ░███       ░██
+░██     ░███████  ░███████  ░███████ ░██     ░█████░██ ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+🟩 leyyo
+🟩 broker
+🟩 records
+🟩 inbox
+🟩 experimental
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
+Stability: experimental — 0.x, no stability promise yet.
+
+# @leyyo/broker-records
+
+The inbox of the consumers of `@leyyo/broker` on the system records of `@leyyo/record`: the event
+ledger of a broker (`BrokerEventLedger`) in one collection of a record store, so the second copy
+of a message is dropped across pods and over restarts on every database the record stores run on
+(PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB)
+without a table of the service's own.
+
+```bash
+npm install @leyyo/broker @leyyo/broker-records @leyyo/record
+```
+
+```ts
+import { BrokerInboxRecords } from '@leyyo/broker-records';
+
+BrokerInboxRecords.create().configure({ store: 'main' }).attach(); // the broker `main`
+// The broker `events`, in a collection of its own:
+BrokerInboxRecords.create('events')
+  .configure({ store: 'main', collection: 'events_inbox' })
+  .attach();
+```
+
+The name is the broker's: a broker has one inbox (`brokerEventLedgers` of `@leyyo/broker`), and an
+attached one wins over `eventLedger` (a cache). Attach at start, before the listeners subscribe; a
+second ledger for a broker is `leyyo.broker.event-ledger-taken` (broker-t516). Two brokers whose
+setups name the same store and collection share their events, as the brokers of several pods do
+(broker-t517).
+
+What it guarantees is what every ledger does (the README of `@leyyo/broker`, "What each place
+guarantees"): a message may still come again, the inbox narrows the copies (broker-t517). A database keeps the
+window over restarts; a copy still runs past `eventWindowMs`, after a handler that outran its
+claim, and when the pod died between the handler and the finish.
+
+## What it keeps
+
+The collection `broker.inbox`, written `leyyo_broker_inbox` (the prefix is `RECORD_TABLE_PREFIX` of
+`@leyyo/record`), with the TTL index `ix_leyyo_broker_inbox_ttl` on `expiresAt`. One record per
+event of a group. Its key is the SHA-256 of the topic, the group and the event id (`keyOf`), so
+long names fit a record key; its body is `{ topic, group, eventId, claim?, expiresAt }`: the claim
+of the delivery that holds it (`held:<uuid>`, absent once finished) and when the hold or the
+window ends by the store's clock (broker-t511).
+
+| `BrokerEventLedger` | On the records                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `claim`             | `insertIfAbsent` of the key with a new claim: inserted, the claim; a live record there, `undefined`           |
+| `finish`            | `upsert` of the key without a claim, ending after `windowMs`                                                  |
+| `release`           | `get`, and while the record holds this claim `remove` at the revision read; a moved or missing record is left |
+
+- **Atomic.** A claim is one insert that the database decides by the key: of many pods that claim
+  an event at once, one inserts (broker-t505, on PostgreSQL and MySQL too). An ended record is
+  removed at its revision before the insert, so of the claimers of an ended hold one wins as
+  well. A release removes at the revision it read, so a delivery that outran its hold never frees
+  the claim another delivery took meanwhile (broker-t507). Nothing is read and then written
+  without that guard.
+- **Times** come from `now()` of the collection, the store's clock, never from the pod's: two pods
+  whose clocks differ agree on when a hold ended (broker-t512). The record layer keeps the offset
+  to the store's clock for `clockRefreshMs` (10 s), so a claim costs no extra round trip for it.
+- **Expiry.** A record store has no TTL of its own that the ledger could lean on everywhere, so
+  the end is the stored `expiresAt`: an ended record reads as absent at once (the record layer
+  checks it on every read and claim). The ended records are removed by `expire()` of the record
+  layer, **on a claim**: after a claim, when `expireEveryMs` (10 minutes) passed since the last
+  removal, one runs in the background, one at a time, never awaited by the message; a failure is
+  logged as a warning and tried again after the next `expireEveryMs` (broker-t513, broker-t514).
+  No timer: a consumer that gets no messages adds no records either. `ledger.expire()` removes
+  them at once, for a cron of the service.
+- **Cost.** A message with an `event-id` costs an insert before its first try, and a read and a
+  write after it settled.
+- **Durability.** The collection is defined `ephemeral`: losing the inbox loses no message (a copy
+  runs again), so a record store that may lose its records is taken too.
+
+## Schema
+
+The collection is in the schema step **`records.broker.{store}`** of `@leyyo/core`
+(`records.broker.main` for the store `main`), which `RecordCollection.define` of `@leyyo/record`
+registers when the ledger is made. Deploy with `leyyo run core.schema`. The first message of a
+listener (or `ledger.open()`) finds the record store:
+
+- **In development and test** (`SCHEMA_ON_START`, else on in `development` and `test` only) it
+  makes the collection first.
+- **In staging and production** it checks that the collection exists and fails with the developer
+  error `leyyo.record.missing-collection` until the schema step has run; the delivery is given
+  back (a claim that fails never runs the message) and the next message asks again (broker-t515).
+
+`ledger.ensure()` makes it at once, for a script of your own.
+
+## Options
+
+| Option           | Default  | What                                                                                     |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------- |
+| `store`          | required | the record store the events live in, by name; the ledger's `name` is `records:{store}`   |
+| `collection`     | `inbox`  | the collection in the namespace `broker`, snake_case                                     |
+| `expireEveryMs`  | `600000` | how often, at most, a claim also removes the ended records; a whole number of at least 1 |
+| `clockRefreshMs` | `10000`  | how long the offset to the store's clock is used; `0` reads it every time                |
+
+Developer errors: `leyyo.broker.records.configured`, `leyyo.broker.records.not-configured`,
+`leyyo.broker.records.invalid-number`, `leyyo.broker.event-ledger-taken` of `@leyyo/broker`, and
+those of `@leyyo/record` (`leyyo.record.store.not-found`, `leyyo.record.store.no-capability`,
+`leyyo.record.missing-collection`, `leyyo.record.invalid-name`). A store without a clock
+(ClickHouse) is refused with `leyyo.record.store.no-capability`. DynamoDB has no server time to
+read: its clock is the pod's, so there the pods need synchronized clocks.
+
+## Exports
+
+- `BrokerInboxRecords`: the setup, `create(broker = 'main').configure(options).attach()`; `attach()`
+  answers the ledger.
+- `BROKER_RECORDS_NAMESPACE` (`broker`), `BROKER_RECORDS_NAME` (`inbox`).
+
+Types: `BrokerInboxRecordsOptions`, `RecordsEventLedgerOptions`, `RecordsEventLedger` (the ledger:
+`name`, `records`, `open()`, `ensure()`, `expire()`, `keyOf(...)`), `InboxEventBody`.
+
+## Testing
+
+The shared suite of `@leyyo/broker-testing` (`ledgerSuite`, broker-t504 to broker-t510) runs on it
+on the memory record store always (on a fake store clock and on the real one), and on PostgreSQL
+and MySQL when their keys are set: the containers `ly-postgres` and `ly-mysql` of
+leyyo/docker-compose (`test-containers/README.md` gives their ports and env values), whose keys
+are `SQL_POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD` and the same five of
+`SQL_MYSQL_`. Each run makes a schema of its own and drops it.

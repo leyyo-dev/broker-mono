@@ -474,6 +474,11 @@ BrokerKafka.create()
   `BROKER_EVENT_LEDGER` names a cache for the others. Attach at start, before the listeners
   subscribe: a broker asks for its ledger once. A second ledger for a broker is
   `leyyo.broker.event-ledger-taken` (broker-t498).
+- A ready one on a database (broker-503): `@leyyo/broker-records` keeps the events in a
+  collection of a record store of `@leyyo/record`, shared by every pod and kept over restarts:
+  `BrokerInboxRecords.create().configure({ store: 'main' }).attach()`.
+- A ledger of your own runs `ledgerSuite` of `@leyyo/broker-testing`, the contract every ledger
+  keeps (broker-t504 to broker-t510).
 
 ```ts
 import { brokerEventLedgers, type BrokerEventLedger } from '@leyyo/broker';

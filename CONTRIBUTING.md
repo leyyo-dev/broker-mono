@@ -1,7 +1,8 @@
 # Contributing
 
 Leyyo monorepo of message brokers (the leyyo `mon` rules). The base package `@leyyo/broker` lives in
-`workspaces/base`; every driver is `@leyyo/broker-{role}` in `workspaces/{role}`. The root
+`workspaces/base`; every driver is `@leyyo/broker-{role}` in `workspaces/{role}`, and the inbox
+on the records `@leyyo/broker-records` in `workspaces/records`. The root
 `workspaces` field lists them in build order. The developer tools (version, commit, publish,
 banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a CI runs needs it.
 `workspaces.md` lists the drivers planned; `docs/design.md` gathers the decisions and their reasons.
@@ -219,6 +220,11 @@ to one of them is made in all four:
 - Every driver runs the shared suite of `@leyyo/broker-testing` (`brokerSuite`) against a real
   server when its own key is set (`dsr.7.1`); it uses topics and groups of its own and deletes
   them, and is skipped otherwise. The memory broker (`BrokerMemory`) runs it always.
+- Every event ledger (`BrokerEventLedger`, the inbox) runs `ledgerSuite` of
+  `@leyyo/broker-testing`: the memory and cache ledgers in `workspaces/base/test/ledger-suite.test.ts`,
+  the records ledger (`@leyyo/broker-records`) on the memory record store always and on
+  PostgreSQL and MySQL when `SQL_POSTGRES_HOST` / `SQL_MYSQL_HOST` are set (`ly-postgres`,
+  `ly-mysql`).
 - The contract of every data source area (pool, setup, host, attach guard, optional connections,
   closed and dropped connections, health checks, hooks, metrics) runs from `dataSourceContractSuite` of `@leyyo/test/vitest` in
   `workspaces/base/test/contract.test.ts`, through the memory broker; the guard tests of every

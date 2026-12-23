@@ -24,6 +24,7 @@
   "workspaces": [
     "workspaces/base",
     "workspaces/testing",
+    "workspaces/records",
     "workspaces/kafka",
     "workspaces/rabbitmq",
     "workspaces/nats",

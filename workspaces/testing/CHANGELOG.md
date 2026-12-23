@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.14 (2026-12-23)
+
+broker: broker-records keeps the inbox of a consumer in a record store; ledgerSuite pins the ledger contract (broker-503)
+
 ## 2.0.13 (2026-12-23)
 
 broker: a message past its deadline is acknowledged and counted as expired, never dead-lettered; a late dead letter is dropped at replay (server-441)

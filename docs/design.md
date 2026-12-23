@@ -21,15 +21,16 @@ this file gathers the reasons.
 
 ## 2. Packages
 
-| Folder                | Package                  | Class            | Library                                         |
-| --------------------- | ------------------------ | ---------------- | ----------------------------------------------- |
-| `workspaces/base`     | `@leyyo/broker`          | `BrokerBase`     | none                                            |
-| `workspaces/kafka`    | `@leyyo/broker-kafka`    | `BrokerKafka`    | `@confluentinc/kafka-javascript` (KafkaJS API)  |
-| `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | `BrokerRabbitmq` | `rabbitmq-client`                               |
-| `workspaces/nats`     | `@leyyo/broker-nats`     | `BrokerNats`     | `@nats-io/transport-node`, `@nats-io/jetstream` |
-| `workspaces/aws`      | `@leyyo/broker-aws`      | `BrokerAws`      | `@aws-sdk/client-sns`, `@aws-sdk/client-sqs`    |
-| `workspaces/gcp`      | `@leyyo/broker-gcp`      | `BrokerGcp`      | `@google-cloud/pubsub`                          |
-| `workspaces/azure`    | `@leyyo/broker-azure`    | `BrokerAzure`    | `@azure/service-bus`                            |
+| Folder                | Package                  | Class                | Library                                         |
+| --------------------- | ------------------------ | -------------------- | ----------------------------------------------- |
+| `workspaces/base`     | `@leyyo/broker`          | `BrokerBase`         | none                                            |
+| `workspaces/records`  | `@leyyo/broker-records`  | `BrokerInboxRecords` | `@leyyo/record` (a peer)                        |
+| `workspaces/kafka`    | `@leyyo/broker-kafka`    | `BrokerKafka`        | `@confluentinc/kafka-javascript` (KafkaJS API)  |
+| `workspaces/rabbitmq` | `@leyyo/broker-rabbitmq` | `BrokerRabbitmq`     | `rabbitmq-client`                               |
+| `workspaces/nats`     | `@leyyo/broker-nats`     | `BrokerNats`         | `@nats-io/transport-node`, `@nats-io/jetstream` |
+| `workspaces/aws`      | `@leyyo/broker-aws`      | `BrokerAws`          | `@aws-sdk/client-sns`, `@aws-sdk/client-sqs`    |
+| `workspaces/gcp`      | `@leyyo/broker-gcp`      | `BrokerGcp`          | `@google-cloud/pubsub`                          |
+| `workspaces/azure`    | `@leyyo/broker-azure`    | `BrokerAzure`        | `@azure/service-bus`                            |
 
 - `@leyyo/core` is a peer dependency of every package; `@leyyo/broker` is a peer dependency of
   every driver. The library of a driver is installed by that driver only.
@@ -38,7 +39,7 @@ this file gathers the reasons.
   (`@leyyo/broker-aws/sdk`), never from its main entry; importing `/sdk` loads it.
 - There is no `broker-contracts` and no `broker-types`.
 - `@leyyo/broker/testing` holds `BrokerMemory`, `@leyyo/broker-testing` the shared
-  `brokerSuite`, so `/testing` loads without Vitest.
+  `brokerSuite` and `ledgerSuite`, so `/testing` loads without Vitest.
 
 ## 3. Lifecycle
 
@@ -261,6 +262,9 @@ this file gathers the reasons.
   projects; it is skipped otherwise. `BrokerMemory` runs it always.
 - The contract of every data-source area runs from `dataSourceContractSuite` of `@leyyo/test/vitest`
   through the memory broker.
+- Every event ledger (the inbox) runs `ledgerSuite` of `@leyyo/broker-testing` (broker-503): the
+  memory and cache ledgers of the base always, the records ledger on the memory record store
+  always and on PostgreSQL and MySQL when their keys are set.
 - `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
   runs on a driver against a local server, as it will in production.
 
@@ -472,7 +476,36 @@ Each driver's README has its options, its mapping and its errors. The choices:
     the message back, since running it unasked could run it twice; a finish that fails leaves it
     settled and warns. The base does not write the ledger in the handler's transaction (it has
     none): a handler whose effect and "done" must commit together keeps its own table of handled
-    ids. **Left for later:** a records backend in a package of its own (`BrokerInboxRecords` of
-    `docs/stores.md`, on `@leyyo/record`, `create(name).configure({ store }).attach()`), which
-    needs an atomic insert-if-absent with an expiry and a delete-if-equal of the records
-    contract, and a shared suite of the ledger in `@leyyo/broker-testing` for it to run.
+    ids. The records backend and the shared suite left for later here are decision 26.
+26. **The inbox on the records, and one suite for every ledger** (2026-12-23, broker-503; the
+    choices below are the agent's own, taken while building it). `ledgerSuite` of
+    `@leyyo/broker-testing` pins the contract of `BrokerEventLedger` (broker-t504 to broker-t510):
+    of many claims of an event at once one gets the token, also of an ended hold; a hold blocks
+    until `holdMs` passed; a release frees only its own token; a finished event blocks for
+    `windowMs` and is never freed by the claim that ran it; topics, groups and events never meet.
+    It takes a clock to move (`advance`) or waits, and event ids of its own per test, so a ledger
+    on a shared database needs no emptying. The memory and cache ledgers passed it unchanged.
+    `@leyyo/broker-records` (`workspaces/records`, the package name of the `-records` backends of
+    `docs/stores.md` of leyyo/common-mono; the setup is `BrokerInboxRecords`, named by its
+    broker, since a broker has one inbox) keeps an event of a group as one record of
+    `broker.inbox`:
+    - **Nothing the records contract lacked.** The atomic insert-if-absent with an expiry is
+      `insertIfAbsent` on a collection with a TTL field (an ended record is removed at its
+      revision first, then the insert decides); the delete-if-equal is `get` and `remove` at the
+      revision read, a compare-and-set of the store. No step reads and then writes unguarded.
+    - **The key is a SHA-256** of `[topic, group, eventId]`: the names together may pass the 250
+      bytes of a record key, and no separator is safe inside them; the body keeps the three for a
+      look at the table.
+    - **Expiry is the stored `expiresAt`**, by the store's clock, read as absent at once; the
+      ended records are removed on a claim, at most once per `expireEveryMs` (10 minutes), in the
+      background, never awaited by the message. No timer and no loop host: the ledger contract
+      has no start or stop, and a consumer without messages adds no records. `expire()` is there
+      for a cron.
+    - **The store is found at the first message**, not at attach (`open()` is remembered, a
+      failed one tried again): the contract has no open, and a claim that fails gives the message
+      back, so a missing collection in production stops no start and runs no message unasked.
+    - **`ephemeral` durability**: losing the inbox loses no message, so a store that may lose its
+      records is taken, as a cache is.
+    - The cache ledger's key joins the names with `:`; an event id or a group containing `:`
+      could in theory meet another event there. Left as it is (keys in use); the records key
+      cannot.

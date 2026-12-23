@@ -3,3 +3,9 @@
 import './guard.ts';
 
 export { brokerSuite, type BrokerSuiteFactory, type BrokerSuiteTarget } from './suite.ts';
+export {
+  ledgerSuite,
+  type LedgerSuiteFactory,
+  type LedgerSuiteOptions,
+  type LedgerSuiteTarget,
+} from './ledger-suite.ts';
