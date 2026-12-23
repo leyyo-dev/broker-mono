@@ -272,6 +272,9 @@ BrokerKafka.named('jobs').configure({ brokers, listeners: false }); // its liste
   - A listener or a producer whose broker is still not attached when the ready hooks are over
     stops the start with `leyyo.broker.not-found`, as it always did; the error now comes from
     `connectLate` at `verify` (or from `listeners.mount`) instead of the bootstrap hook.
+  - A setup left without `.attach()` in a ready hook is attached by that last check (the pool
+    attaches the left ones on a read) and waited for like the others: its wrong config or failed
+    open stops the start.
   - So a broker attached while the application runs has no `@Listener` or `@Producer` class of
     its own: use `subscribe` and `publish` on it. A lazy listener is still declared before the
     start (`leyyo.broker.lazy-after-start`).

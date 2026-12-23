@@ -592,9 +592,12 @@ Each driver's README has its options, its mapping and its errors. The choices:
     check, never opened when eager, and a `@Listener` or `@Producer` class that named it stopped
     the start with `leyyo.broker.not-found` at the host's bootstrap hook, so attaching in an
     application's own hook needed `before: [BrokerHost]`.
-    - **The watch.** The pool tells the host of every attach through `onAdd` and
-      `brokerAttachWatch` (`src/attach-watch.ts`, internal; watched from the moment the host took
-      its list until its shutdown hook, and forgotten by `brokers.$testReset()`). In the attach
+    - **The watch.** The pool tells the host of every attach through its own watch,
+      `brokers.$leyyo.watch` (watched from the moment the host took its list until its shutdown
+      hook, and ended by `brokers.$testReset()`). Since 2026-12-23 it is the one helper of
+      `@leyyo/core` 2.0.269 (`createAttachWatch`), which also keeps the late work of the start
+      (`begin`, `late`, `settle`); the host's own copy and its `_late` / `_isStarting` fields are
+      gone, the behaviour is the same. In the attach
       itself the host registers the broker with `connections` (not eager yet, since its config is
       not read) and its health check, so its first publish opens it (`ensureOpen`, one shared
       open) whichever hook uses it first.
@@ -610,6 +613,12 @@ Each driver's README has its options, its mapping and its errors. The choices:
       `request-inbound`) or what a payload check rejects with. `BrokerHost.connect()` (the start
       outside a lifecycle) runs it between bootstrap and serve. After `verify` nothing waits: a
       failure is logged as an error (`A broker attached after the start failed`).
+    - **A setup left without `.attach()` is waited for too** (2026-12-23, broker-t544). The
+      last check of `connectLate` at `verify` reads the pool, and a read attaches the setups left
+      without `.attach()`; such a broker joined as a late one after the host had stopped waiting,
+      so a wrong config or a failed open of it was dropped silently and the start passed. The
+      host now waits again after the check (`settle(false)`, the check, `settle()`), and the
+      start fails with its error like any other late one.
     - **Listeners are prepared once, globally; only their assignment to a broker is per broker.**
       `listeners.prepare` still compiles every listener class of the container at bootstrap
       (topics, duplicate checks, lazy records). What moved is the last step: a compiled listener

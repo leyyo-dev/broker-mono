@@ -12,6 +12,10 @@ import { vitestKit } from '@leyyo/test/vitest';
 // Env block in the leyyo catalog, leyyo/docker-compose); skipped otherwise. Every run uses exchanges and queues of its own
 // and deletes them at the end.
 const url = testTool.envOf('BROKER_RABBITMQ')['url'];
+// The management API of the same server (`http://127.0.0.1:45672` for `ly-rabbitmq`), with the user
+// of the URL above; a test key only, no option of the driver. The test that closes connections on
+// the server is skipped without it: the port is not derivable from the AMQP URL.
+const managementUrl = testTool.envOf('BROKER_RABBITMQ')['managementUrl'];
 
 describe.skipIf(url === undefined)(
   'rabbitmq',
@@ -66,7 +70,7 @@ describe.skipIf(url === undefined)('the channel of running messages', () => {
    */
   const closeOnServer = async (broker: string): Promise<number> => {
     const given = new URL(url ?? '');
-    const api = `http://${given.hostname}:15672/api`;
+    const api = `${(managementUrl ?? '').replace(/\/+$/, '')}/api`;
     const auth = `Basic ${Buffer.from(`${decodeURIComponent(given.username)}:${decodeURIComponent(given.password)}`).toString('base64')}`;
     // The management API lists a new connection only after its next statistics round (~5 s).
     for (let round = 0; round < 30; round++) {
@@ -90,56 +94,60 @@ describe.skipIf(url === undefined)('the channel of running messages', () => {
     return 0;
   };
 
-  test('[broker-t245] a connection the server closes under a running handler stops it; the message comes again', async () => {
-    const prefix = `l${String(process.pid)}x${String(Date.now())}`;
-    const broker = BrokerRabbitmq.create(prefix)
-      .configure({ url: url ?? '' })
-      .attach();
-    await broker.connect();
-    const topic = `${prefix}.order-placed`;
-    const reasons: unknown[] = [];
-    let deliveries = 0;
-    const subscription = await broker.subscribe<number>({
-      topics: topic,
-      // Its own group: a queue left by an aborted run never hands this run an old message.
-      purpose: prefix,
-      handler: (m) => {
-        deliveries++;
-        if (deliveries > 1) {
-          return Promise.resolve();
-        }
-        return new Promise<void>((_resolve, reject) => {
-          m.signal.addEventListener('abort', () => {
-            reasons.push(m.signal.reason as unknown);
-            reject(m.signal.reason as Error);
+  test.skipIf(managementUrl === undefined)(
+    '[broker-t245] a connection the server closes under a running handler stops it; the message comes again',
+    async () => {
+      const prefix = `l${String(process.pid)}x${String(Date.now())}`;
+      const broker = BrokerRabbitmq.create(prefix)
+        .configure({ url: url ?? '' })
+        .attach();
+      await broker.connect();
+      const topic = `${prefix}.order-placed`;
+      const reasons: unknown[] = [];
+      let deliveries = 0;
+      const subscription = await broker.subscribe<number>({
+        topics: topic,
+        // Its own group: a queue left by an aborted run never hands this run an old message.
+        purpose: prefix,
+        handler: (m) => {
+          deliveries++;
+          if (deliveries > 1) {
+            return Promise.resolve();
+          }
+          return new Promise<void>((_resolve, reject) => {
+            m.signal.addEventListener('abort', () => {
+              reasons.push(m.signal.reason as unknown);
+              reject(m.signal.reason as Error);
+            });
           });
-        });
-      },
-    });
-    try {
-      await broker.publish(topic, { data: 1 });
-      await vi.waitFor(() => {
-        assert.equal(deliveries, 1);
-      }, 10_000);
-      assert.ok((await closeOnServer(prefix)) > 0);
-      await vi.waitFor(() => {
-        assert.equal(reasons.length, 1);
-      }, 10_000);
-      assert.ok(reasons[0] instanceof BrokerUnavailableError);
-      // Given back by the server: the client consumes again once it reconnected.
-      await vi.waitFor(() => {
-        assert.equal(deliveries, 2);
-      }, 20_000);
-    } finally {
-      await subscription.stop();
-      await broker.close();
-      const client = new Connection(url ?? '');
-      await client.onConnect(10_000);
-      await client.queueDelete({ queue: `${systemInfo.serviceName ?? 'service'}.${prefix}` });
-      await client.queueDelete({ queue: `${topic}.dlq` });
-      await client.exchangeDelete({ exchange: topic });
-      await client.exchangeDelete({ exchange: `${topic}.dlq` });
-      await client.close();
-    }
-  }, 60_000);
+        },
+      });
+      try {
+        await broker.publish(topic, { data: 1 });
+        await vi.waitFor(() => {
+          assert.equal(deliveries, 1);
+        }, 10_000);
+        assert.ok((await closeOnServer(prefix)) > 0);
+        await vi.waitFor(() => {
+          assert.equal(reasons.length, 1);
+        }, 10_000);
+        assert.ok(reasons[0] instanceof BrokerUnavailableError);
+        // Given back by the server: the client consumes again once it reconnected.
+        await vi.waitFor(() => {
+          assert.equal(deliveries, 2);
+        }, 20_000);
+      } finally {
+        await subscription.stop();
+        await broker.close();
+        const client = new Connection(url ?? '');
+        await client.onConnect(10_000);
+        await client.queueDelete({ queue: `${systemInfo.serviceName ?? 'service'}.${prefix}` });
+        await client.queueDelete({ queue: `${topic}.dlq` });
+        await client.exchangeDelete({ exchange: topic });
+        await client.exchangeDelete({ exchange: `${topic}.dlq` });
+        await client.close();
+      }
+    },
+    60_000,
+  );
 });

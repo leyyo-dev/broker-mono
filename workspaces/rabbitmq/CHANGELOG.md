@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.43 (2026-12-23)
+
+broker: the host uses the core's attach watch and awaits a leftover source; tests take RabbitMQ's management address from a key and guard a group delete (record-39, broker-543)
+
 ## 2.0.42 (2026-12-23)
 
 tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)

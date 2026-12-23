@@ -17,7 +17,6 @@ import {
   tasks,
   timeLimits,
 } from '@leyyo/core';
-import { brokerAttachWatch } from './attach-watch.ts';
 import type { BrokerBase } from './base.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { listeners } from './listener.ts';
@@ -28,6 +27,8 @@ import { brokerRelay } from './relay.ts';
 
 const log = logger.named('leyyo.broker.BrokerHost');
 const DEFAULT_SHUTDOWN_MS = 10_000;
+/** The pool's watch of `@leyyo/core`: told of every attach, and keeps the late work of the start. */
+const watch = brokers.$leyyo.watch;
 
 /**
  * Puts the brokers into the lifecycle: a broker with a listener (or an eager one) opens at
@@ -46,10 +47,6 @@ const DEFAULT_SHUTDOWN_MS = 10_000;
 export class BrokerHost {
   /** Removes the main thread's side of the relays of isolated workers. */
   private _unserve: (() => void) | undefined;
-  /** The starts of the brokers attached after `bootstrap`, not waited for yet. */
-  private _late: Promise<unknown>[] = [];
-  /** Whether the start still waits for the late ones (`connectLate` at `verify` has not run). */
-  private _isStarting = true;
   /** The brokers whose payload check was told its events (`prepare`), once per start. */
   private readonly _checked = new Set<string>();
 
@@ -91,12 +88,9 @@ export class BrokerHost {
     brokers.$leyyo.verify();
     const list = brokers.list();
     // From here on a broker joins as it is attached (record-39).
-    this._late = [];
-    this._isStarting = true;
+    watch.begin();
     this._checked.clear();
-    brokerAttachWatch.watch((b) => {
-      this._startLate(b);
-    });
+    watch.watch(this._startLate);
     // Read and checked at start, also for a broker that opens later.
     list.forEach((b) => b.$leyyo.options());
     const specs = list.map((b) => this._specOf(b));
@@ -125,7 +119,9 @@ export class BrokerHost {
    * A wrong config, a required broker that cannot open or a declaration that is refused stops the
    * start here, as in `bootstrap`. Runs at `ready` and again at `verify`, after every ready hook;
    * at `verify` a listener or a producer whose broker is still not attached stops the start, as it
-   * did at bootstrap. A broker attached later still joins (its failure logged as an error).
+   * did at bootstrap; a setup left without `.attach()` that this check attaches (the pool attaches
+   * the left ones on a read) is waited for too. A broker attached later still joins (its failure
+   * logged as an error).
    * @throws {ConfigLoadError}, the errors of a broker's open, the checks of `listeners.prepare`
    * and `producers.declare`, what a payload check's `prepare` rejects with, and
    * {DeveloperError} `leyyo.broker.not-found`.
@@ -136,49 +132,41 @@ export class BrokerHost {
     if (brokerRelay.isActive) {
       return;
     }
-    try {
-      while (this._late.length > 0) {
-        const batch = this._late;
-        this._late = [];
-        const failed = (await Promise.allSettled(batch)).find((r) => r.status === 'rejected');
-        if (failed !== undefined) {
-          throw failed.reason;
-        }
-      }
-      if (call?.stage !== 'ready') {
-        this._assertAttached();
-      }
-    } finally {
-      if (call?.stage !== 'ready') {
-        this._isStarting = false;
-      }
+    if (call?.stage === 'ready') {
+      await watch.settle(false);
+      return;
     }
+    try {
+      await watch.settle(false);
+      // Reads the pool, which attaches the setups left without `.attach()`: they join as late ones.
+      this._assertAttached();
+    } catch (e) {
+      // The start ends on its first error; what is still joining is waited for, its error dropped.
+      await watch.settle().catch(() => undefined);
+      throw e;
+    }
+    await watch.settle();
   }
 
   /**
    * Brings a broker attached after `bootstrap` into the lifecycle: known to `connections` at
    * once, so its first publish opens it; the rest (`_joinLate`) in the background, waited for by
-   * `connectLate` during the start and logged as an error after it.
+   * `connectLate` during the start and logged as an error after it. A field, so the same function
+   * is watched once however often `bootstrap` runs.
    */
-  private _startLate(broker: BrokerBase): void {
+  private readonly _startLate = (broker: BrokerBase): void => {
     const spec = this._specOf(broker, false);
     connections.register(spec);
     this._registerChecks([broker]);
     // After the code that attached it: a payload check or a ledger attached right after is there.
     const starting = Promise.resolve().then(() => this._joinLate(broker));
-    if (this._isStarting) {
-      // `connectLate` reads the error; this copy keeps one nobody waits for from being unhandled.
-      starting.catch(() => undefined);
-      this._late.push(starting);
-      return;
-    }
-    starting.catch((e: unknown) => {
+    watch.late(starting, (e) => {
       log.error('A broker attached after the start failed', e, {
         connection: broker.name,
         driver: broker.tech,
       });
     });
-  }
+  };
 
   /**
    * What `bootstrap` does for a broker attached in time, for one attached late, in its order: the
@@ -244,8 +232,7 @@ export class BrokerHost {
   async close(call?: HookCall): Promise<void> {
     this._unserve?.();
     this._unserve = undefined;
-    brokerAttachWatch.unwatch();
-    this._late = [];
+    watch.unwatch();
     connections.stop('broker');
     const phaseMs = Math.floor((call?.timeoutMs ?? DEFAULT_SHUTDOWN_MS) / 3);
     const stopping = closing.quietly(() => listeners.stop(), {

@@ -66,7 +66,12 @@ describe.skipIf(brokers === undefined)(
         await sub.stop();
         await broker.close();
         await admin.deleteTopics({ topics: [topic, topic + '.dlq'] });
-        await admin.deleteGroups([sub.group]);
+        // An empty group whose last offsets went with its topic is gone at once on Redpanda
+        // (DeleteGroups answers GROUP_ID_NOT_FOUND); Apache Kafka keeps it until its next cleanup.
+        const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+        if (known.has(sub.group)) {
+          await admin.deleteGroups([sub.group]);
+        }
         await admin.disconnect();
       }
     }, 25_000);

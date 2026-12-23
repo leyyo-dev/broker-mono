@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.93 (2026-12-23)
+
+broker: the host uses the core's attach watch and awaits a leftover source; tests take RabbitMQ's management address from a key and guard a group delete (record-39, broker-543)
+
 ## 2.0.92 (2026-12-23)
 
 broker: a broker attached after the host's bootstrap is opened, checked and closed by the host, with its listeners and producers (record-39)

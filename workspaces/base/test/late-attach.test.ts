@@ -379,4 +379,19 @@ describe('brokers attached inside a bootstrap hook (record-39)', () => {
     }
     assert.equal(late.isConnected, false);
   });
+
+  test('[broker-t544] a setup left without .attach() that the last check of the start attaches is waited for: its wrong config fails the start', async () => {
+    load({ BROKER_LATE_MEMORY_RETRIES: 'many' });
+    BrokerMemory.create().configure({}).attach();
+    steps.ready = () => {
+      // Never attached by its author: the first read of the pool attaches it, which is the host's
+      // own check at `verify`, after it waited for the late ones of the ready hooks.
+      LateMemory.createLate('late').configure(LateMemoryConfig);
+    };
+    const lifecycle = testTool.lifecycle([BrokerHost, AppSetup, LateProducer]);
+    const error = (await testTool.rejectionOf(lifecycle.start())) as BaseError;
+    testMatch.like(error.params, { target: 'BrokerHost', member: 'connectLate' });
+    assert.ok(error.$causes[0] instanceof ConfigLoadError, String(error.$causes[0]));
+    assert.equal(lifecycle.state, 'failed');
+  });
 });

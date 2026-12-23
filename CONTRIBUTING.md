@@ -37,8 +37,8 @@ standard TC39 decorators, `@leyyo/core` imported first.
   `BrokerBase` opens it). A driver's `static direction` is `mixed` unless it only publishes. Its
   `static defaultEager` is `false` unless it opens nothing real: `BrokerMemory` sets `true`, so it
   opens at bootstrap when neither `eager` nor `BROKER_EAGER` says otherwise.
-- A broker attached after the host's bootstrap hook (record-39): the pool's `onAdd` tells
-  `brokerAttachWatch` (`src/attach-watch.ts`), the host registers it with `connections` and its
+- A broker attached after the host's bootstrap hook (record-39): the pool tells its own watch
+  (`brokers.$leyyo.watch`, the `createAttachWatch` of `@leyyo/core`), the host registers it with `connections` and its
   health check at once and runs the rest of bootstrap for it in the background
   (`_joinLate`: config, `listeners.prepareLate`, `connections.start`, `producers.declare(container,
 name)`, the payload check's `prepare`); `connectLate` (`ready`, `verify`) waits for it and
@@ -260,6 +260,7 @@ to one of them is made in all four:
   | `BROKER_KAFKA_BROKERS`            | `ly-kafka-test` (`localhost:39095`)                             |
   | `BROKER_KAFKA_BROKERS` (Redpanda) | `ly-redpanda` (`localhost:49092`)                               |
   | `BROKER_RABBITMQ_URL`             | `ly-rabbitmq` (`127.0.0.1:35672`)                               |
+  | `BROKER_RABBITMQ_MANAGEMENT_URL`  | `ly-rabbitmq` (`http://127.0.0.1:45672`); tests only, `t245`    |
   | `BROKER_NATS_SERVERS`             | `ly-nats` (`127.0.0.1:44222`)                                   |
   | `BROKER_AWS_ENDPOINT`             | `ly-localstack` (`127.0.0.1:34566`), with `BROKER_AWS_REGION`   |
   | `BROKER_GCP_EMULATOR_HOST`        | `ly-pubsub-emulator` (`127.0.0.1:38085`)                        |

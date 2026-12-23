@@ -21,7 +21,7 @@
       "target": "RabbitMQ 4 (rabbitmq:4-management)",
       "kind": "container",
       "date": "2026-12-23",
-      "result": "fail",
+      "result": "pass",
       "tests": 17
     },
     {
@@ -69,7 +69,7 @@
       "target": "Redpanda v26.2.7 (redpandadata/redpanda:v26.2.7)",
       "kind": "container",
       "date": "2026-12-23",
-      "result": "fail",
+      "result": "pass",
       "tests": 22
     }
   ]
