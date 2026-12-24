@@ -17,6 +17,9 @@ banner) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`); nothing a
   when the broker opens (types with `import type`), so importing the driver loads no library. A
   cloud driver (aws, gcp, azure) re-exports its SDK from its `/sdk` entry
   (`@leyyo/broker-aws/sdk`), never from its main entry.
+- The Kafka client is a native module, built for the Node.js that ran `npm install`. After a change
+  of the Node.js major its tests fail with `ERR_DLOPEN_FAILED` (`NODE_MODULE_VERSION`): install with
+  the Node.js of `.nvmrc`, or run `npm rebuild @confluentinc/kafka-javascript`.
 - There is no `broker-contracts` and no `broker-types`.
 - Inside this repository packages resolve to their source through the `@leyyo/broker-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
