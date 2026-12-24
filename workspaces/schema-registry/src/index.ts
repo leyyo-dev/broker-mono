@@ -22,6 +22,7 @@ export {
 } from './config/schema-registry-check.config.ts';
 export { SchemaBuildModeItems, type SchemaBuildMode } from './schema-build-mode.ts';
 export { brokerSchemaCheckTask, type BrokerSchemaCheckTask } from './schema-check-task.ts';
+export { brokerSchemaFilesTask, type BrokerSchemaFilesTask } from './schema-files-task.ts';
 export { SchemaCompatibilityItems, type SchemaCompatibility } from './schema-compatibility.ts';
 export { SchemaFormatItems, type SchemaFormat } from './schema-format.ts';
 export type { SchemaId } from './schema-id.ts';

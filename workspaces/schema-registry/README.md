@@ -366,7 +366,12 @@ of its subject, against its latest schema; it prints one line per event and fail
 `BrokerSchemaIncompatibleError` when one does not. It registers and changes nothing without
 `--register` (broker-t528, broker-t531).
 
-From a build or a script, once the modules of the application are loaded (broker-t579):
+`leyyo run broker.schema-files [--broker <name>] [--out <dir>]` writes the schemas to files,
+`dist/broker-schemas/{topic}.v{dataVersion}.json` (`.avsc`, `.proto`), without asking the registry:
+to keep them in a review, or to generate consumers in another language (broker-t587). Files of
+events that are gone stay; empty the folder first.
+
+From a script, once the modules of the application are loaded (broker-t579):
 
 ```ts
 const result = await schemaRegistryBuild.run({ broker: 'main', mode: 'check' });
@@ -591,7 +596,8 @@ The calls also show in the metrics of `@leyyo/http` (`http_client_requests_total
 - `BrokerSchemaRegistry`: the setup, `create(broker = 'main').configure(options | token)
 .event(topic, type, { dataVersion })... .attach()`; `attach()` answers the check.
 - `schemaRegistryChecks`: `find(broker = 'main')`, the check of a broker.
-- `brokerSchemaCheckTask`: the task `broker.schema-check`.
+- `brokerSchemaCheckTask`: the task `broker.schema-check`; `brokerSchemaFilesTask`: the task
+  `broker.schema-files`.
 - `BROKER_SCHEMA_REGISTRY_CONFIG`, `BrokerSchemaRegistryConfig`, `SCHEMA_ID_HEADER`,
   `SchemaCompatibilityItems`, `SchemaFormatItems`, `SchemaBuildModeItems`, and the nine error
   classes.
@@ -605,7 +611,7 @@ Types: `BrokerSchemaRegistryOptions`, `SchemaRegistryCheck` (`name`, `prepare(ev
 `subjectOf(topic, dataVersion)`, and `outgoing` / `incoming` of `BrokerPayloadCheck`),
 `SchemaRegistryChecks`, `SchemaRegistryEvent`, `SchemaRegistryHealth`, `SchemaRegistryMetrics`,
 `SchemaRegistryFailure`, `SchemaCompatibilityResult`, `SchemaCompatibility`,
-`BrokerSchemaCheckTask`, `SchemaRegistryCheckOptions`, `SchemaRegistryCheckConfig`, `SchemaFormat`,
+`BrokerSchemaCheckTask`, `BrokerSchemaFilesTask`, `SchemaRegistryCheckOptions`, `SchemaRegistryCheckConfig`, `SchemaFormat`,
 `SchemaId`, `EventSchema`, `SchemaRegistryBuild`, `SchemaBuildOptions`, `SchemaBuildResult`,
 `SchemaBuildEvent`, `SchemaBuildMode`.
 

@@ -835,12 +835,14 @@ Each driver's README has its options, its mapping and its errors. The choices:
       follows the source of the serializers of AWS (`SerializationDataEncoder`,
       `MessageIndexFinder`, `ProtobufWireFormatEncoder`), read on 2026-12-24.
     - **The build**: `schemaRegistryBuild.run({ broker, mode })` answers values and prints nothing;
-      `leyyo-build` (leyyo/cli-mono) does not call it yet.
+      the task `leyyo run broker.schema-files` writes its schemas to files (broker-t587) and
+      `broker.schema-check` compares and registers. They are tasks of the application, not commands
+      of `leyyo-build`: the events and the registry's setup exist only once its modules are loaded
+      with its config, which `leyyo run` does and a build tool would have to repeat.
     - **Verified** on Apicurio Registry 3.4.1 (register, look up, read, compare and refuse, Avro and
       Protobuf, broker-t580), Apache Kafka (broker-t585 and the shared broker-t572), NATS, RabbitMQ
       and the Pub/Sub emulator (broker-t572). Service Bus and SNS/SQS without a server (the
       `ly-localstack` container ends at its start: its image asks for a license now), Glue with
       the real SDK against a fake.
     - **Left for later:** a run against AWS Glue and against Confluent's own registry (it is not in
-      the container catalog) and its own serializers, a registry with real authentication, the call
-      of `schemaRegistryBuild` from `leyyo-build`.
+      the container catalog) and its own serializers, a registry with real authentication.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-24)
+
+schema registry: the task broker.schema-files writes the event schemas to files (broker-11)
+
 ## 0.1.6 (2026-12-24)
 
 floors raised

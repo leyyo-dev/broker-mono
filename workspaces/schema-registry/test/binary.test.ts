@@ -1,5 +1,8 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   config,
   DeveloperError,
@@ -19,6 +22,7 @@ import {
   BROKER_SCHEMA_REGISTRY_CONFIG,
   BrokerSchemaPayloadUnfitError,
   BrokerSchemaRegistry,
+  brokerSchemaFilesTask,
   SCHEMA_ID_HEADER,
   schemaRegistryBuild,
   type BrokerSchemaRegistryOptions,
@@ -517,5 +521,35 @@ message Outer {
       }),
       'leyyo.broker.schema.build.no-registry',
     );
+  });
+
+  test('[broker-t587] broker.schema-files writes a file per event in its format, without asking the registry; an unknown word is a developer error', async () => {
+    const registry = registryOf();
+    await open({ formatOf: (topic) => (topic === HELD ? 'avro' : undefined) }, [
+      [HELD, ParcelHeld],
+      ['orders.order-created', OrderCreated],
+    ]);
+    const out = await mkdtemp(path.join(tmpdir(), 'leyyo-schemas-'));
+    const written = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await brokerSchemaFilesTask.run(['--out', out]);
+      assert.equal(registry.asked.length, 0);
+      const files = await readdir(out);
+      assert.ok(files.includes(`${HELD}.v1.avsc`), files.join());
+      assert.ok(files.includes('orders.order-created.v1.json'), files.join());
+      const avro = JSON.parse(await readFile(path.join(out, `${HELD}.v1.avsc`), 'utf8')) as {
+        type: string;
+      };
+      assert.equal(avro.type, 'record');
+      for (const args of [['--nope'], ['--out'], ['--broker', '--out']]) {
+        assert.equal(
+          await testTool.rejectionCodeOf(brokerSchemaFilesTask.run(args)),
+          'leyyo.broker.schema.files.invalid-argument',
+        );
+      }
+    } finally {
+      written.mockRestore();
+      await rm(out, { recursive: true });
+    }
   });
 });
