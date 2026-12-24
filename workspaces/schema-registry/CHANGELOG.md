@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-24)
+
+floors raised
+
 ## 0.1.5 (2026-12-24)
 
 schema registry: Avro and Protobuf payloads, AWS Glue, schemaRegistryBuild; brokers carry bytes (broker-t572 to broker-t585)

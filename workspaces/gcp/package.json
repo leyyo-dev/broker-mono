@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-gcp",
-  "version": "2.0.43",
+  "version": "2.0.44",
   "description": "The Google Cloud driver of the Leyyo broker: Pub/Sub topics and subscriptions",
   "keywords": [
     "leyyo",
@@ -62,7 +62,7 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/broker": "^2.0.65",
+    "@leyyo/broker": "^2.0.99",
     "@leyyo/cloud-gcp": "^0.1.0",
     "@leyyo/core": "^2.0.185"
   },
