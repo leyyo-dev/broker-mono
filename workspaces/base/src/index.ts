@@ -36,6 +36,7 @@ export { BrokerDataVersionInvalidError } from './errors/broker-data-version-inva
 export { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 export { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 export { BrokerQuotaError } from './errors/broker-quota.error.ts';
+export { BrokerEventHeldError } from './errors/broker-event-held.error.ts';
 export { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 export { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';

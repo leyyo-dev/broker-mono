@@ -840,8 +840,9 @@ is a table or a Redis key written by hand in each handler, or a community packag
 **What Leyyo offers.** The base drops the copy before the handler, on every driver. A message
 with an `event-id` header (the outbox's relay writes it) is claimed
 for its topic and its group before its first try, marked finished once it is settled, and released
-when it comes again, so a failed handler never leaves its event taken. A copy is acknowledged
-without a run and counted in `broker_messages_duplicate_total`.
+when it comes again, so a failed handler never leaves its event taken. A copy of a finished event is
+acknowledged without a run and counted in `broker_messages_duplicate_total`; a copy of an event
+that still runs elsewhere waits for it, so the message survives a pod that dies on it.
 
 ```ts
 CacheIoredis.create('events').configure(CACHE_IOREDIS_CONFIG).attach();
@@ -854,6 +855,8 @@ BrokerKafka.create()
 
 - No code in a handler: a second copy within the window never reaches it (broker-t493), and two
   copies taken at the same moment run it once (broker-t495).
+- A pod that dies in the handler loses nothing: the copy another pod holds runs once the claim of
+  the dead one ran out (broker-t594).
 - A handler that fails keeps its retries: its event is free for the next delivery (broker-t494).
 - Each group runs an event once, so the mailer and the invoice generator of one service both get
   it; a message without an `event-id` is never taken for a copy (broker-t496).
@@ -866,7 +869,7 @@ consumer should not need the caller packages, and an inbox only drops, where `@I
 an answer to replay. It narrows the copies and does not promise exactly-once: past the window, or
 when a pod dies between the handler and the finish, a copy runs, so a handler stays idempotent.
 
-**broker-u501** broker-t450, broker-t493, broker-t494, broker-t495, broker-t496, broker-t497
+**broker-u501** broker-t450, broker-t493, broker-t494, broker-t495, broker-t496, broker-t497, broker-t594, broker-t595, broker-t596
 
 ## The inbox in a store of the service's own
 

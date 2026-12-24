@@ -1,10 +1,15 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { logger } from '@leyyo/core';
+import { logger, systemInfo } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
-import { brokerEventLedgers, brokers, type BrokerEventLedger } from '@leyyo/broker';
+import {
+  BrokerEventHeldError,
+  brokerEventLedgers,
+  brokers,
+  type BrokerEventLedger,
+} from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 
 // Tests of internal modules (`../src/...`) run on the sources only; see CONTRIBUTING.md.
@@ -61,10 +66,7 @@ describe('events of the outbox (outbox-65)', () => {
     assert.equal(billing, 1);
     assert.equal(mails, 1);
     assert.equal(
-      lines.filter(
-        (l) =>
-          l.message === 'a message whose event was settled or runs in another delivery is dropped',
-      ).length,
+      lines.filter((l) => l.message === 'a message whose event was settled is dropped').length,
       2,
     );
     await broker.publish(TOPIC, relayed('e-2'));
@@ -289,6 +291,7 @@ describe('the inbox of a consumer (broker-433)', () => {
         calls.push('claim');
         return memory.claim(topic, group, eventId, holdMs);
       },
+      isFinished: (topic, group, eventId) => memory.isFinished(topic, group, eventId),
       finish: (topic, group, eventId, windowMs) => {
         calls.push('finish');
         return memory.finish(topic, group, eventId, windowMs);
@@ -314,7 +317,7 @@ describe('the inbox of a consumer (broker-433)', () => {
     await broker.close();
   });
 
-  test('[broker-t495] two copies delivered at once run the handler once', async () => {
+  test('[broker-t495] of two pushed copies at once one runs; the other is given back with a delay and acknowledged once the first settled', async () => {
     const broker = BrokerMemory.create().configure({}).attach();
     await broker.connect();
     const { state, subscription, deliver } = await pushed(broker, () => wait(50));
@@ -325,8 +328,15 @@ describe('the inbox of a consumer (broker-433)', () => {
     assert.equal(state.runs, 1);
     assert.deepEqual(
       outcomes.map((o) => o[0]?.isAcked),
-      [true, true],
+      [true, false],
     );
+    const held = outcomes[1][0];
+    assert.ok(held !== undefined && !held.isAcked);
+    assert.ok(held.error instanceof BrokerEventHeldError);
+    // The longest the other delivery may hold the event, so one more delivery is enough.
+    assert.ok((held.retryDelayMs ?? 0) >= 60_000);
+    assert.equal((await deliver({ 'event-id': 'e-twice' }, 2))[0]?.isAcked, true);
+    assert.equal(state.runs, 1);
     await subscription.stop();
     await broker.close();
   });
@@ -391,6 +401,7 @@ describe('the inbox of a consumer (broker-433)', () => {
         state.claimFails
           ? Promise.reject(new Error('store down'))
           : memory.claim(topic, group, eventId, holdMs),
+      isFinished: (topic, group, eventId) => memory.isFinished(topic, group, eventId),
       finish: (topic, group, eventId, windowMs) =>
         state.finishFails
           ? Promise.reject(new Error('store down'))
@@ -415,6 +426,149 @@ describe('the inbox of a consumer (broker-433)', () => {
       1,
     );
     await subscription.stop();
+    await broker.close();
+  });
+});
+
+describe('a replay of an event the ledger settled', () => {
+  test('[broker-t592] the group that gave the event up runs the replayed letter; a group that handled it does not', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    let isBroken = true;
+    const billing: string[] = [];
+    let mails = 0;
+    await broker.subscribe({
+      topics: TOPIC,
+      purpose: 'billing',
+      retries: 0,
+      handler: (m) => {
+        if (isBroken) {
+          return Promise.reject(new Error('down'));
+        }
+        billing.push(m.headers['event-id'] ?? '');
+        return Promise.resolve();
+      },
+    });
+    await broker.subscribe({
+      topics: TOPIC,
+      purpose: 'mails',
+      handler: () => {
+        mails++;
+        return Promise.resolve();
+      },
+    });
+    await broker.publish(TOPIC, relayed('e-1'));
+    await broker.drain();
+    assert.equal(broker.native.get(`${TOPIC}.dlq`)?.length, 1);
+    // Still broken: the replayed letter goes back to the dead letters, never lost.
+    assert.equal((await broker.replay(TOPIC, { idleMs: 50 })).moved, 1);
+    await broker.drain();
+    isBroken = false;
+    assert.equal((await broker.replay(TOPIC, { idleMs: 50 })).moved, 1);
+    await broker.drain();
+    assert.deepEqual(billing, ['e-1']);
+    assert.equal(mails, 1);
+    // A late copy of the event itself is still a copy.
+    await broker.publish(TOPIC, relayed('e-1'));
+    await broker.drain();
+    assert.deepEqual(billing, ['e-1']);
+    await broker.close();
+  });
+
+  test('[broker-t593] a letter a replay sent twice runs once', async () => {
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    let isBroken = true;
+    let runs = 0;
+    await broker.subscribe({
+      topics: TOPIC,
+      purpose: 'billing',
+      retries: 0,
+      handler: () => {
+        if (isBroken) {
+          return Promise.reject(new Error('down'));
+        }
+        runs++;
+        return Promise.resolve();
+      },
+    });
+    await broker.publish(TOPIC, relayed('e-1'));
+    await broker.drain();
+    // A stop between the send and the end of the letter leaves it there: the next replay sends it
+    // again.
+    const letters = broker.native.get(`${TOPIC}.dlq`) ?? [];
+    const letter = letters[0];
+    assert.ok(letter !== undefined);
+    letters.push({ ...letter });
+    isBroken = false;
+    assert.equal((await broker.replay(TOPIC, { idleMs: 50 })).moved, 2);
+    await broker.drain();
+    assert.equal(runs, 1);
+    await broker.close();
+  });
+});
+
+describe('a pulled message whose event another pod holds', () => {
+  const GROUP = `${systemInfo.serviceName ?? 'service'}.invoices`;
+
+  /** A pulled listener whose ledger is shared with a pod that holds the event `e-held`. */
+  async function held(holdMs: number) {
+    const ledger = memoryLedger();
+    brokerEventLedgers.attach('main', ledger);
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const state = { runs: 0 };
+    const subscription = await broker.subscribe({
+      topics: TOPIC,
+      purpose: 'invoices',
+      // One try only: a wait that was given back would send it to the dead letters unrun.
+      retries: 0,
+      handler: () => {
+        state.runs++;
+        return Promise.resolve();
+      },
+    });
+    const claim = await ledger.claim(TOPIC, GROUP, 'e-held', holdMs);
+    assert.ok(claim !== undefined);
+    await broker.publish(TOPIC, relayed('e-held'));
+    return { ledger, broker, state, subscription };
+  }
+
+  test('[broker-t594] it waits and runs once the claim of a dead pod ran out, in the same delivery, never in the dead letters', async () => {
+    const { ledger, broker, state } = await held(300);
+    await wait(50);
+    assert.equal(state.runs, 0);
+    await broker.drain();
+    assert.equal(state.runs, 1);
+    assert.equal(await ledger.isFinished(TOPIC, GROUP, 'e-held'), true);
+    assert.equal(broker.native.get(`${TOPIC}.dlq`)?.length ?? 0, 0);
+    await broker.close();
+  });
+
+  test('[broker-t595] it is dropped without a run once the other pod finished the event', async () => {
+    const lines = logger.$testCapture();
+    const dropped = (): number =>
+      lines.filter((l) => l.message === 'a message whose event was settled is dropped').length;
+    const { ledger, broker, state } = await held(600_000);
+    await wait(50);
+    assert.equal(dropped(), 0);
+    await ledger.finish(TOPIC, GROUP, 'e-held', 600_000);
+    await broker.drain();
+    assert.equal(state.runs, 0);
+    assert.equal(dropped(), 1);
+    await broker.close();
+  });
+
+  test('[broker-t596] a stop ends the wait at once and leaves the message for its next delivery', async () => {
+    const { ledger, broker, state, subscription } = await held(600_000);
+    await wait(50);
+    const startedAt = performance.now();
+    await subscription.stop();
+    await broker.drain();
+    assert.ok(performance.now() - startedAt < 5_000);
+    assert.equal(state.runs, 0);
+    // Neither finished nor claimed by the stopped consumer: the other pod still holds it.
+    assert.equal(await ledger.isFinished(TOPIC, GROUP, 'e-held'), false);
     await broker.close();
   });
 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.18 (2026-12-24)
+
+broker: a copy of a finished event is acknowledged, one still being handled waits or is given back (broker-t594..t596)
+
 ## 2.0.17 (2026-12-24)
 
 floors raised

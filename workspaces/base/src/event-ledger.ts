@@ -4,8 +4,8 @@ import type { CacheBase, CachePool } from '@leyyo/cache';
 
 /**
  * What a broker remembers of the events its listeners ran (outbox-65): a message whose `event-id`
- * header names an event that a listener of its topic and group finished within `eventWindowMs`,
- * or one that holds it now, is dropped, so a message that the outbox's relay published twice (its
+ * header names an event that a listener of its topic and group finished within `eventWindowMs`
+ * is dropped, and one whose event another delivery holds now waits for it, so a message that the outbox's relay published twice (its
  * row's delete failed, another pod sent it again after the lease) runs once per group. The shape
  * of `EventLedger` of `@leyyo/queue`, kept here so the broker never depends on the queue, with a
  * `release` instead of a holder: the broker retries in its own process, so one claim covers every
@@ -16,9 +16,14 @@ export interface BrokerEventLedger {
   /**
    * Claims the event of a message of a group before its first try, for `holdMs` from now (every
    * try of the delivery and the waits between them). Answers the claim, a token that `release`
-   * takes, or `undefined` when the event is finished or held, and the message is dropped.
+   * takes, or `undefined` when the event is finished or held; `isFinished` tells which.
    */
   claim(topic: string, group: string, eventId: string, holdMs: number): Promise<string | undefined>;
+  /**
+   * Whether the event is finished and its window lasts: only then its message may be dropped. An
+   * event that is held, free or unknown answers `false`: its holder may die, so its message stays.
+   */
+  isFinished(topic: string, group: string, eventId: string): Promise<boolean>;
   /** Marks the event finished for `windowMs` from now, once the message was settled. */
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void>;
   /**
@@ -71,6 +76,13 @@ class MemoryEventLedger implements BrokerEventLedger {
     return Promise.resolve(claim);
   }
 
+  isFinished(topic: string, group: string, eventId: string): Promise<boolean> {
+    const found = this._events.get(this._keyOf(topic, group, eventId));
+    return Promise.resolve(
+      found !== undefined && found.claim === undefined && found.expiresAt > Date.now(),
+    );
+  }
+
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void> {
     this._set(this._keyOf(topic, group, eventId), { expiresAt: Date.now() + windowMs });
     return Promise.resolve();
@@ -120,6 +132,10 @@ class CacheEventLedger implements BrokerEventLedger {
     const claim = newClaim();
     const key = this._keyOf(topic, group, eventId);
     return (await this._cache.setIfAbsent(key, claim, this._seconds(holdMs))) ? claim : undefined;
+  }
+
+  async isFinished(topic: string, group: string, eventId: string): Promise<boolean> {
+    return (await this._cache.get(this._keyOf(topic, group, eventId))) === DONE;
   }
 
   finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void> {

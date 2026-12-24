@@ -143,7 +143,7 @@ this file gathers the reasons.
 - A failed message is tried again in the process (`retries`, 3 by default) with a doubling wait
   (`retryDelayMs` 1000 up to `retryMaxDelayMs` 30000), then moved to `<topic>.dlq` with
   `dlq-error` (the FQN of the error class, so `findByFqn` of `@leyyo/core` revives it; never the
-  message), `dlq-attempts` and `dlq-topic`. Data that does not pass `@Input` is not tried again.
+  message), `dlq-attempts`, `dlq-topic`, `dlq-group` and `dlq-id`. Data that does not pass `@Input` is not tried again.
   `retries` is at most 100 and the waits at most 300000 ms, so a message never waits for hours
   between its tries or is tried without end.
 - A dead letter drops the headers the logger masks (`logger.piiKeys()`), since dead letters are
@@ -153,7 +153,12 @@ this file gathers the reasons.
 - `broker.replay(topic)` sends each dead letter to the topic before it leaves `<topic>.dlq`, so a
   stop between the two sends it twice and never loses it. It reads what the driver keeps for the
   `.dlq` topic, or the log with the group `<service>.dlq-replay` (Kafka, NATS), so a second replay
-  moves only what came since. It runs as a task once the cause is fixed, never by a service while
+  moves only what came since. The group a letter failed in (`dlq-group`) settled its event, so the
+  replay sends the group and the letter's own id (`dlq-id`) along as `replay-group` and
+  `replay-id`: that group claims the id instead of the event and runs the letter once more, while
+  the groups that handled the event drop it as a copy (broker-t592). A letter without the two (a
+  broker's own dead letter) keeps its event. A replay ends at the first letter that failed again
+  meanwhile, so an unfixed cause never sends the same letters round. It runs as a task once the cause is fixed, never by a service while
   it serves.
 - One try takes at most `handlerTimeoutMs` (60000). Past it the try's signal is aborted with
   `HandlerTimeoutError` and the base waits `handlerGraceMs` (5 % of the timeout, at least 1 s). A
@@ -186,8 +191,10 @@ this file gathers the reasons.
   and wait of the delivery), marked finished for `eventWindowMs` (24 h, `0` off) once it is
   settled (`ok`, `dead-letter`, `expired`), and released when it comes again (a failed try given
   back, a stop, a lost lease, an overrun), so a failed handler never leaves its event taken. A
-  copy that finds the event finished or held is acknowledged without a run and counted in
-  `broker_messages_duplicate_total`. A message without the header is never dropped. The ledger of
+  copy that finds the event finished is acknowledged without a run and counted in
+  `broker_messages_duplicate_total`; one that finds it held is never acknowledged: a pulled copy
+  waits in its delivery until the event is finished (dropped) or free (run), a pushed one is
+  given back with a delay (`BrokerEventHeldError`, decision 32). A message without the header is never dropped. The ledger of
   a broker is the one attached to its name (`brokerEventLedgers`), else a cache connection
   (`eventLedger`, shared by the pods), else the memory of the process (one pod, 100000 events).
 - `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
@@ -479,7 +486,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
     it met its own; both are gone.
 25. **The inbox is the broker's own ledger, not `@Idempotent`** (2026-12-23, broker-433, decided
     by proposal): a consumer drops the second copy of a message by the `event-id` of its envelope
-    and its group in a ledger of the broker (`BrokerEventLedger`: `claim`, `finish`, `release`),
+    and its group in a ledger of the broker (`BrokerEventLedger`: `claim`, `isFinished`, `finish`, `release`),
     never through `@Idempotent` of `@leyyo/caller-idempotency`. The key is in the envelope, not
     in the data, which is where `@Idempotent` reads it; a consumer must not need leyyo/caller-mono;
     and the two answer different questions: `@Idempotent` keeps an answer and replays it to a
@@ -854,3 +861,20 @@ Each driver's README has its options, its mapping and its errors. The choices:
       and with its own Java serializers and deserializers, both ways, for the three formats
       (broker-t588).
     - **Left for later:** a run against AWS Glue.
+32. **A copy of an event another delivery holds is never acknowledged** (2026-12-24, decided by the
+    user after an audit): the inbox used to acknowledge a copy whether its event was finished or
+    still held. When the holder then died, the broker had no copy left and the message was lost,
+    although nothing had failed. Now only a finished event drops its copy. `claim` answers
+    `undefined` for both, so the ledger got `isFinished`, required: a ledger without it could not
+    be told apart from one that loses messages.
+    - **A pulled copy waits in its delivery** (asked again after 100 ms, doubled up to 2 s), at
+      most as long as a claim lasts. Giving it back instead would count as a delivery, and the
+      server's count sends a message to the dead letters after `retries + 1` of them: a copy of a
+      long handler, or of a dead pod, would end there unrun. The price is that the consumer takes
+      nothing behind it meanwhile, up to `maxHandlingMs` after a pod died.
+    - **A copy that got its claim late may outrun the lock of the server**, which covers
+      `maxHandlingMs`, not the wait before it. The next copy then waits for this one, so no
+      message is lost and none runs twice; the locks are not made longer for it.
+    - **A pushed copy is given back** with `retryDelayMs`, the longest a claim lasts: a platform
+      bills and bounds the time of a call. It uses up one delivery, so a pushed listener with
+      `retries: 0` still sends such a copy to the dead letters.

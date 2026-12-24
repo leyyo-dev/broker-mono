@@ -35,6 +35,7 @@
     "BrokerValueBinaryError": "A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads",
     "HookRequestTimeoutError": "No answer on the {{channel}} hook channel within {{timeoutMs}} ms",
     "HookReplyInvalidError": "The answer on the {{channel}} hook channel is not a hook reply",
+    "BrokerEventHeldError": "The event of a message of the {{topic}} topic on the {{connection}} broker runs in another delivery; the message comes again",
     "BrokerReplayEndedError": "The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays"
   }
 }

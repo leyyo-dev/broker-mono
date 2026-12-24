@@ -78,6 +78,7 @@ window ends by the store's clock (broker-t511).
 | `BrokerEventLedger` | On the records                                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `claim`             | `insertIfAbsent` of the key with a new claim: inserted, the claim; a live record there, `undefined`           |
+| `isFinished`        | `get`: a live record without a claim                                                                          |
 | `finish`            | `upsert` of the key without a claim, ending after `windowMs`                                                  |
 | `release`           | `get`, and while the record holds this claim `remove` at the revision read; a moved or missing record is left |
 
@@ -145,7 +146,7 @@ Types: `BrokerInboxRecordsOptions`, `RecordsEventLedgerOptions`, `RecordsEventLe
 
 ## Testing
 
-The shared suite of `@leyyo/broker-testing` (`ledgerSuite`, broker-t504 to broker-t510) runs on it
+The shared suite of `@leyyo/broker-testing` (`ledgerSuite`, broker-t504 to broker-t510, broker-t597) runs on it
 on the memory record store always (on a fake store clock and on the real one), and on PostgreSQL
 and MySQL when their keys are set: the containers `ly-postgres` and `ly-mysql` of
 leyyo/docker-compose (`test-containers/README.md` gives their ports and env values), whose keys

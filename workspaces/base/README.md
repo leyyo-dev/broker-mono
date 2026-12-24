@@ -95,7 +95,7 @@ broker message past its deadline is not handled`, with the tries it had and the 
   `dlq-error` (the FQN of the error class, as the answers name it, so `findByFqn` of `@leyyo/core`
   revives it: `leyyo.broker.BrokerTimeoutError`; named through `contractNames` of `@leyyo/core`,
   so an error class without an FQN goes by its class name with the warning
-  `leyyo.core.fqn.missing`, a revived error by the name it came with; never the message; broker-t287, broker-t307), `dlq-attempts` and `dlq-topic` headers. A dead letter keeps no credentials: the
+  `leyyo.core.fqn.missing`, a revived error by the name it came with; never the message; broker-t287, broker-t307), `dlq-attempts`, `dlq-topic`, `dlq-group` (the consumer group that gave it up) and `dlq-id` headers. A dead letter keeps no credentials: the
   headers whose name the logger masks (`logger.piiKeys()` of `@leyyo/core`: `authorization`,
   `cookie`, `x-api-key`, `token`, ... and the keys the application added) are dropped, so a
   replayed message that needs a token (`@Authenticate`) fails again unless its consumer has
@@ -164,7 +164,9 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   `<topic>` (key, data and headers, without the `dlq-*` ones and the credentials), so its consumers try them again; it
   ends after `limit` messages or when none came for `idleMs` (5000), and answers `{ topic, moved, expired }` (`expired`: dead letters past their deadline, dropped).
   Each one is sent before it leaves the dead letters: a stop between the two sends it twice, never
-  loses it (broker-t406). Run it once the cause is fixed, as a task of the application:
+  loses it (broker-t406). The group a letter failed in runs it again, also when the message has an
+  `event-id`; the groups that handled it drop it as a copy (broker-t592). A replay ends at the
+  first letter that failed again meanwhile; it stays with those behind it. Run it once the cause is fixed, as a task of the application:
   `leyyo run broker.replay orders.order-created [--broker <name>] [--limit <n>] [--idle-ms <ms>]`.
   It reads what the driver keeps for the `.dlq` topic (the RabbitMQ and SQS queue, the Pub/Sub and
   Service Bus subscription), or the log from the start with the group `<service>.dlq-replay`
@@ -467,11 +469,18 @@ message with an `event-id` header, the broker claims its event for the topic and
 once the message is settled (handled, or moved to the dead letters) it marks the event finished
 for `eventWindowMs` (24 hours by default, `BROKER_{DRIVER}_EVENT_WINDOW_MS`, `0` turns it off).
 
-- A message whose event its group settled within the window, or holds now in another delivery, is
-  acknowledged without running its handler, logged at `info` (`a message whose event was settled
-or runs in another delivery is dropped`, with `topic`, `group`, `eventId`) and counted in
-  `broker_messages_duplicate_total`, never as consumed (broker-t450). Every group runs the event
-  once: a group of another service is not a copy.
+- A message whose event its group settled within the window is acknowledged without running its
+  handler, logged at `info` (`a message whose event was settled is dropped`, with `topic`, `group`,
+  `eventId`) and counted in `broker_messages_duplicate_total`, never as consumed (broker-t450).
+  Every group runs the event once: a group of another service is not a copy.
+- A message whose event another delivery holds now is not acknowledged, since that delivery may die
+  and this copy may be the only one left. A pulled one waits in its delivery: it is dropped once
+  the event is finished (broker-t595) and runs once the event is free, e.g. when the claim of a
+  dead pod ran out (broker-t594). The wait uses up no try, and holds up what the consumer would
+  take next. A stop, a lost lease, or an event still held after the longest claim ends it with
+  `BrokerEventHeldError`, and the message comes again (broker-t596). A pushed one is given back at
+  once, `retryDelayMs` being the longest a claim lasts (broker-t495); the platform counts it as a
+  delivery, so give a pushed listener at least one retry.
 - The claim holds the event for every try of the delivery and the waits between them
   (`retries`, `handlerTimeoutMs`, `handlerGraceMs`, the retry waits). A message that comes again
   (a stop, a lost lease, an overrun, a pushed try given back) gives the claim up, so its next
@@ -510,15 +519,17 @@ BrokerKafka.create()
   collection of a record store of `@leyyo/record`, shared by every pod and kept over restarts:
   `BrokerInboxRecords.create().configure({ store: 'main' }).attach()`.
 - A ledger of your own runs `ledgerSuite` of `@leyyo/broker-testing`, the contract every ledger
-  keeps (broker-t504 to broker-t510).
+  keeps (broker-t504 to broker-t510, broker-t597).
 
 ```ts
 import { brokerEventLedgers, type BrokerEventLedger } from '@leyyo/broker';
 
 const ledger: BrokerEventLedger = {
   // One atomic write: of two pods only one gets a claim (an insert that fails on its key, a
-  // compare-and-set). `undefined`: the event is finished or held, the message is dropped.
+  // compare-and-set). `undefined`: the event is finished or held.
   claim: (topic, group, eventId, holdMs) => inbox.claim(topic, group, eventId, holdMs),
+  // Only a finished event within its window: its copy is dropped. A held one answers `false`.
+  isFinished: (topic, group, eventId) => inbox.isFinished(topic, group, eventId),
   // The message was settled: remember the event for `windowMs`.
   finish: (topic, group, eventId, windowMs) => inbox.finish(topic, group, eventId, windowMs),
   // The message comes again: free the event, only while it still holds this claim.
@@ -1279,19 +1290,20 @@ a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and ove
 
 The error classes the package defines.
 
-| Error                           | Status | Extends                     | Message                                                                                                       |
-| ------------------------------- | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `BrokerAuthenticationError`     | 500    | `BaseError`                 | Broker {{connection}} refused the credentials or a grant ({{op}})                                             |
-| `BrokerDataVersionInvalidError` | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version                     |
-| `BrokerDeliveryLimitError`      | 508    | `LoopDetectedError`         | A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled |
-| `BrokerMessageTooLargeError`    | 413    | `ContentTooLargeError`      | Broker {{connection}} refused a message as too large ({{op}})                                                 |
-| `BrokerQuotaError`              | 429    | `TooManyRequestsError`      | Broker {{connection}} refused the call: a limit was reached ({{op}})                                          |
-| `BrokerReplayEndedError`        | 409    | `ConflictError`             | The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays               |
-| `BrokerTimeoutError`            | 504    | `GatewayTimeoutError`       | Broker {{connection}} did not finish the call in time ({{op}})                                                |
-| `BrokerUnavailableError`        | 503    | `ServiceUnavailableError`   | Broker {{connection}} is unavailable ({{op}})                                                                 |
-| `BrokerValueBinaryError`        | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads                |
-| `HookReplyInvalidError`         | 502    | `BadGatewayError`           | The answer on the {{channel}} hook channel is not a hook reply                                                |
-| `HookRequestTimeoutError`       | 504    | `GatewayTimeoutError`       | No answer on the {{channel}} hook channel within {{timeoutMs}} ms                                             |
+| Error                           | Status | Extends                     | Message                                                                                                                      |
+| ------------------------------- | ------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `BrokerAuthenticationError`     | 500    | `BaseError`                 | Broker {{connection}} refused the credentials or a grant ({{op}})                                                            |
+| `BrokerDataVersionInvalidError` | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version                                    |
+| `BrokerDeliveryLimitError`      | 508    | `LoopDetectedError`         | A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled                |
+| `BrokerEventHeldError`          | 409    | `ConflictError`             | The event of a message of the {{topic}} topic on the {{connection}} broker runs in another delivery; the message comes again |
+| `BrokerMessageTooLargeError`    | 413    | `ContentTooLargeError`      | Broker {{connection}} refused a message as too large ({{op}})                                                                |
+| `BrokerQuotaError`              | 429    | `TooManyRequestsError`      | Broker {{connection}} refused the call: a limit was reached ({{op}})                                                         |
+| `BrokerReplayEndedError`        | 409    | `ConflictError`             | The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays                              |
+| `BrokerTimeoutError`            | 504    | `GatewayTimeoutError`       | Broker {{connection}} did not finish the call in time ({{op}})                                                               |
+| `BrokerUnavailableError`        | 503    | `ServiceUnavailableError`   | Broker {{connection}} is unavailable ({{op}})                                                                                |
+| `BrokerValueBinaryError`        | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads                               |
+| `HookReplyInvalidError`         | 502    | `BadGatewayError`           | The answer on the {{channel}} hook channel is not a hook reply                                                               |
+| `HookRequestTimeoutError`       | 504    | `GatewayTimeoutError`       | No answer on the {{channel}} hook channel within {{timeoutMs}} ms                                                            |
 
 ## Developer error codes
 

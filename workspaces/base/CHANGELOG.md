@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.102 (2026-12-24)
+
+broker: a copy of a finished event is acknowledged, one still being handled waits or is given back (broker-t594..t596)
+
 ## 2.0.101 (2026-12-24)
 
 broker: the error texts read well once the hidden topic, broker, channel, group and subject are dropped (broker-t591)

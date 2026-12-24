@@ -43,6 +43,7 @@ import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
 import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
+import { BrokerEventHeldError } from './errors/broker-event-held.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { BrokerValueBinaryError } from './errors/broker-value-binary.error.ts';
@@ -313,10 +314,21 @@ const LIMITED_OPTIONS = {
 
 /** The header the outbox's relay writes its id into (`OUTBOX_EVENT_ID_HEADER` of `@leyyo/outbox`). */
 const EVENT_ID_HEADER = 'event-id';
+/** The consumer group a replayed dead letter failed in; the ledger lets that group run it again. */
+const REPLAY_GROUP_HEADER = 'replay-group';
+/** The id of a replayed dead letter: its event for the ledger of `REPLAY_GROUP_HEADER`. */
+const REPLAY_ID_HEADER = 'replay-id';
 /** The content type of a CloudEvent in structured mode. */
 const STRUCTURED_TYPE = 'application/cloudevents+json';
 /** How long a settled event is remembered without `eventWindowMs`: 24 hours. */
 const DEFAULT_EVENT_WINDOW_MS = 86_400_000;
+
+/** The wait before a held event is asked again: doubled every time, up to the most. */
+const HELD_POLL_MS = 100;
+const HELD_POLL_MAX_MS = 2_000;
+
+/** Past the longest hold: a ledger may round its times up to whole seconds. */
+const HELD_MARGIN_MS = 2_000;
 
 /** A message to publish. */
 export interface PublishInput<D = unknown> {
@@ -656,6 +668,10 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'dlq-error',
   'dlq-attempts',
   'dlq-topic',
+  'dlq-group',
+  'dlq-id',
+  REPLAY_GROUP_HEADER,
+  REPLAY_ID_HEADER,
   // Written from `deadline` of the publish (`callDeadline.messageHeader`, `Deadline`).
   callDeadline.messageHeader.toLowerCase(),
 ]);
@@ -1496,8 +1512,10 @@ export abstract class BrokerBase<
    * not moved, since it would not be run: it leaves the dead letters, warned about once and counted
    * with the result `expired` (in `expired` of the answer, never in `moved` or the limit).
    * Each one is sent before it leaves the dead letters:
-   * a stop between the two sends it twice, never loses it. Ends after `limit` messages or when
-   * none came for `idleMs`. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
+   * a stop between the two sends it twice, never loses it. The group a letter failed in runs it
+   * again though its ledger settled the event; the other groups drop it as a copy. Ends after
+   * `limit` messages, when none came for `idleMs`, or at the first letter that failed again during
+   * the replay: it stays, with those behind it, for a replay once the cause is fixed. Run by a person or a pipeline (`leyyo run broker.replay <topic>`),
    * once the cause of the failures is fixed; never by a service while it serves. In an isolated
    * worker it runs on the main thread's broker of the same name (`leyyo.broker.replay`), which
    * answers its result or its error; an abort of the worker's call never stops it there.
@@ -1537,6 +1555,10 @@ export abstract class BrokerBase<
     let moved = 0;
     // The dead letters past their deadline: dropped, as a consumer of the topic would drop them.
     let expired = 0;
+    // The ids of the letters moved: one met again failed again meanwhile, so the cause is not
+    // fixed and moving it on would go round without an end.
+    const movedIds = new Set<string>();
+    let isOver = false;
     let finish: () => void = () => undefined;
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -1564,7 +1586,18 @@ export abstract class BrokerBase<
             idle();
           },
           onMessage: async (_topic, wire) => {
-            if (moved >= limit) {
+            const failedAgain = wire.headers[REPLAY_ID_HEADER];
+            if (!isOver && failedAgain !== undefined && movedIds.has(failedAgain)) {
+              isOver = true;
+              log.warn('a replayed dead letter failed again; the replay ends', {
+                broker: this.name,
+                driver: this.tech,
+                topic,
+                moved,
+              });
+              finish();
+            }
+            if (isOver || moved >= limit) {
               // Not handled: it stays among the dead letters for the next replay.
               throw new BrokerReplayEndedError({ connection: this.name, driver: this.tech, topic });
             }
@@ -1577,11 +1610,12 @@ export abstract class BrokerBase<
             }
             moved++;
             idle();
-            const headers = Object.fromEntries(
-              Object.entries(this._storedHeaders(wire.headers)).filter(
-                ([name]) => !name.startsWith('dlq-'),
-              ),
-            );
+            const headers = this._replayHeaders(wire.headers);
+            const letterId = headers[REPLAY_ID_HEADER];
+            if (letterId !== undefined) {
+              // Before the send: a memory driver runs the consumers within it.
+              movedIds.add(letterId);
+            }
             try {
               await this.bounded('replay', () =>
                 this.send(topic, [
@@ -2973,14 +3007,21 @@ export abstract class BrokerBase<
     stopping: AbortSignal,
     how: ConsumeMode,
   ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
-    const startedAt = performance.now();
-    const eventId = this._eventIdOf(wire);
-    const claim =
-      eventId === undefined ? undefined : await this._claimEvent(topic, group, eventId, retry);
-    if (eventId !== undefined && claim === undefined) {
-      // A second copy: no handler ran, so nothing is counted as consumed.
-      return 'ok';
+    const eventId = this._eventIdOf(wire, group);
+    let claim: string | undefined;
+    if (eventId !== undefined) {
+      const signals = [signal, stopping, ...(wire.leaseLost === undefined ? [] : [wire.leaseLost])];
+      const found = await this._claimEvent(topic, group, eventId, retry, signals, how);
+      if (typeof found === 'object') {
+        return found;
+      }
+      if (found === 'finished') {
+        // A second copy: no handler ran, so nothing is counted as consumed.
+        return 'ok';
+      }
+      claim = found;
     }
+    const startedAt = performance.now();
     let result: ConsumeResult | KeptDeadLetter | RetryLater;
     try {
       result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
@@ -3046,55 +3087,101 @@ export abstract class BrokerBase<
     return this.resolved().eventWindowMs ?? DEFAULT_EVENT_WINDOW_MS;
   }
 
-  /** The `event-id` of a message when the ledger is on, else `undefined`. Dead letters keep theirs: a topic of its own. */
-  private _eventIdOf(wire: WireMessage): string | undefined {
+  /**
+   * The `event-id` of a message when the ledger is on, else `undefined`. Dead letters keep theirs:
+   * a topic of its own. For the group a replayed dead letter failed in it is the id of the letter
+   * (`_replayHeaders`), since that group settled the event itself.
+   */
+  private _eventIdOf(wire: WireMessage, group: string): string | undefined {
     const eventId = wire.headers[EVENT_ID_HEADER];
-    return eventId === undefined || eventId === '' || this._eventWindowMs() === 0
-      ? undefined
+    if (eventId === undefined || eventId === '' || this._eventWindowMs() === 0) {
+      return undefined;
+    }
+    const replayId = wire.headers[REPLAY_ID_HEADER];
+    return replayId !== undefined && replayId !== '' && wire.headers[REPLAY_GROUP_HEADER] === group
+      ? replayId
       : eventId;
   }
 
   /**
-   * Claims the event of a message for every try of its delivery (`maxHandlingMsOf`); answers
-   * the claim when it runs, `undefined` when it is dropped. A dropped one is logged and counted. A claim that fails fails the delivery
-   * back to the driver, so the message comes again: running it could run it twice.
-   * @throws {BrokerUnavailableError} When the ledger could not be asked.
+   * Claims the event of a message for every try of its delivery (`maxHandlingMsOf`). Answers the
+   * claim when the message runs and `finished` when its event was settled: the copy is dropped,
+   * logged and counted.
+   *
+   * An event another delivery holds is not settled: that delivery may die, and this copy may be
+   * the only one left, so it is never acknowledged. A pulled one waits here, since a delivery
+   * given back counts as a try and would end in the dead letters unrun: once the event is
+   * finished it is dropped, once it is free (given up, or the claim of a dead pod ran out) it
+   * runs. A pushed one is given back at once (`RetryLater`), to come again after the longest a
+   * claim lasts: its platform waits for the answer.
+   * @throws {BrokerUnavailableError} When the ledger could not be asked: the message comes again,
+   * since running it could run it twice.
+   * @throws {BrokerEventHeldError} When the consumer stopped or lost the message during the wait,
+   * or the event is still held after it.
    */
   private async _claimEvent(
     topic: string,
     group: string,
     eventId: string,
     retry: RetryPolicy,
-  ): Promise<string | undefined> {
-    let claim: string | undefined;
-    try {
-      const ledger = await this._eventLedger();
-      claim = await ledger.claim(topic, group, eventId, BrokerBase.maxHandlingMsOf(retry));
-    } catch (e) {
-      log.error('the event of a message could not be claimed; the message comes again', e, {
-        broker: this.name,
-        driver: this.tech,
-        topic,
-        group,
-        eventId,
+    signals: readonly AbortSignal[],
+    how: ConsumeMode,
+  ): Promise<string | RetryLater> {
+    const holdMs = BrokerBase.maxHandlingMsOf(retry);
+    const fields = { broker: this.name, driver: this.tech, topic, group, eventId };
+    let waited: { readonly signal: AbortSignal; readonly until: number } | undefined;
+    for (let round = 0; ; round++) {
+      const claim = await this._askLedger(fields, async (ledger) => {
+        const taken = await ledger.claim(topic, group, eventId, holdMs);
+        return taken ?? ((await ledger.isFinished(topic, group, eventId)) ? 'finished' : undefined);
       });
+      if (claim === 'finished') {
+        log.info('a message whose event was settled is dropped', fields);
+        brokerMetrics.duplicate(this.name, topic);
+      }
+      if (claim !== undefined) {
+        return claim;
+      }
+      const error = new BrokerEventHeldError({ connection: this.name, driver: this.tech, topic });
+      if (how.isPushed) {
+        log.info('a message whose event runs in another delivery is given back', {
+          ...fields,
+          retryDelayMs: holdMs,
+        });
+        return { kind: 'retry', error, retryDelayMs: holdMs };
+      }
+      if (waited === undefined) {
+        log.info('a message whose event runs in another delivery waits for it', fields);
+        waited = {
+          signal: AbortSignal.any([...signals]),
+          until: performance.now() + holdMs + HELD_MARGIN_MS,
+        };
+      }
+      if (!waited.signal.aborted && performance.now() < waited.until) {
+        await retryTool.wait(Math.min(HELD_POLL_MS * 2 ** round, HELD_POLL_MAX_MS), waited.signal);
+      }
+      if (waited.signal.aborted || performance.now() >= waited.until) {
+        log.info('a message whose event runs in another delivery comes again', fields);
+        throw error;
+      }
+    }
+  }
+
+  /** Asks the ledger; a failure is logged and fails the delivery back to the driver. */
+  private async _askLedger<T>(
+    fields: Readonly<Record<string, string>>,
+    ask: (ledger: BrokerEventLedger) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await ask(await this._eventLedger());
+    } catch (e) {
+      log.error('the event of a message could not be claimed; the message comes again', e, fields);
       throw BrokerUnavailableError.from(e, {
         connection: this.name,
         driver: this.tech,
         op: 'event-ledger',
       });
     }
-    if (claim === undefined) {
-      log.info('a message whose event was settled or runs in another delivery is dropped', {
-        broker: this.name,
-        driver: this.tech,
-        topic,
-        group,
-        eventId,
-      });
-      brokerMetrics.duplicate(this.name, topic);
-    }
-    return claim;
   }
 
   /** Marks the event of a settled message finished; a failure is logged, the message stays settled. */
@@ -3464,6 +3551,8 @@ export abstract class BrokerBase<
             'dlq-error': name,
             'dlq-attempts': String(attempts),
             'dlq-topic': topic,
+            'dlq-group': group,
+            'dlq-id': randomUUID(),
           },
         };
         try {
@@ -3777,6 +3866,26 @@ export abstract class BrokerBase<
     return Object.fromEntries(
       Object.entries(headers).filter(([name]) => !secret.has(name.toLowerCase())),
     );
+  }
+
+  /**
+   * The headers of a dead letter moved back to its topic: without the `dlq-*` ones, but with the
+   * group it failed in and its id. That group settled the event when it gave the message up, so
+   * its ledger would drop it; under the id it runs once more (the letter sent twice still runs
+   * once), while the groups that handled the event drop it as the copy it is to them.
+   */
+  private _replayHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+    const kept = Object.fromEntries(
+      Object.entries(this._storedHeaders(headers)).filter(
+        ([name]) =>
+          !name.startsWith('dlq-') && name !== REPLAY_GROUP_HEADER && name !== REPLAY_ID_HEADER,
+      ),
+    );
+    const group = headers['dlq-group'];
+    const id = headers['dlq-id'];
+    return group === undefined || id === undefined
+      ? kept
+      : { ...kept, [REPLAY_GROUP_HEADER]: group, [REPLAY_ID_HEADER]: id };
   }
 
   private _instance(): string {

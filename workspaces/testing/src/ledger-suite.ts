@@ -199,5 +199,23 @@ export function ledgerSuite(
       assert.notEqual(await ledger.claim('orders.a', `b.${cut}`, 'c', LONG_MS), undefined);
       assert.notEqual(await ledger.claim('orders.a', 'b', `${cut}.c`, LONG_MS), undefined);
     });
+
+    test('[broker-t597] only a finished event within its window says so: a held, released, ended or unknown one does not', async () => {
+      const event = newEvent();
+      const isFinished = (): Promise<boolean> => ledger.isFinished(TOPIC, GROUP, event);
+      assert.equal(await isFinished(), false);
+      const claim = await ledger.claim(TOPIC, GROUP, event, LONG_MS);
+      assert.ok(claim !== undefined);
+      // Held: its holder may die, so a copy of the message must not be dropped.
+      assert.equal(await isFinished(), false);
+      await ledger.release(TOPIC, GROUP, event, claim);
+      assert.equal(await isFinished(), false);
+      await ledger.finish(TOPIC, GROUP, event, passMs);
+      assert.equal(await isFinished(), true);
+      assert.equal(await ledger.isFinished('orders.order-paid', GROUP, event), false);
+      assert.equal(await ledger.isFinished(TOPIC, 'mail-service.receipts', event), false);
+      await pass();
+      assert.equal(await isFinished(), false);
+    });
   });
 }

@@ -162,6 +162,13 @@ class RecordsEventLedgerImpl implements RecordsEventLedger {
     return done.isInserted ? claim : undefined;
   }
 
+  async isFinished(topic: string, group: string, eventId: string): Promise<boolean> {
+    await this.open();
+    // An ended record reads as absent; a held one carries its claim.
+    const found = await this.records.get(this.keyOf(topic, group, eventId));
+    return found !== undefined && found.value.claim === undefined;
+  }
+
   async finish(topic: string, group: string, eventId: string, windowMs: number): Promise<void> {
     await this.open();
     const expiresAt = (await this.records.now()) + windowMs;
