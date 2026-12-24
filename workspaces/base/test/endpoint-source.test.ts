@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { brokers, type BrokerBase } from '@leyyo/broker';
+import { BrokerMemory } from '@leyyo/broker/testing';
 import { openMemory } from './fixtures/support.ts';
 
 const EARLY = 'leyyo.core.hub.endpoints.early';
@@ -182,5 +183,19 @@ describe('endpoints read again for a late hook (leyyo/common-mono docs/hooks.md,
     );
     await subscription.stop();
     await broker.close();
+  });
+
+  test('[broker-t570] a declared topic stays known to a hook attached later after the broker wrote to more other topics than `maxTopics`', async () => {
+    const item = BrokerMemory.create('bounded').configure({ maxTopics: 2 }).attach();
+    await item.connect();
+    item.declare('orders.order-shipped');
+    for (const name of ['orders.order-paid', 'orders.order-packed', 'orders.order-sent']) {
+      await item.publish(name, { data: {} });
+    }
+    const declared: MessagingEndpoint[] = [];
+    sourceHooks.hook({ endpointDeclared: (e: MessagingEndpoint) => void declared.push(e) });
+    await testTool.settle();
+    testMatch.same(told(declared), ['writer orders.order-shipped']);
+    await item.close();
   });
 });

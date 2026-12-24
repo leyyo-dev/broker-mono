@@ -267,11 +267,12 @@ this file gathers the reasons.
   leftover setup) gives the endpoints of its living readers (`BrokerReader.endpoints`) and its
   declared writers; a closed broker gives none, and one opened again gives its declared
   writers again (`_brokerIsClosed`; the same flag in queue, pubsub and mqtt, broker-t562).
-  - The base kept no declared writer before: `declare` only told the hooks. No second list was
-    added for it: the per-topic cache of writer markers now holds `{ marker, policy, isDeclared }`
-    and `declare` marks the writer of its topic there (so `declare` makes the marker the first
-    publish would). It is bounded by `maxTopics`; a declared topic evicted from it is not read
-    again. `BrokerTopicCache` got `entries()` for it.
+  - The base kept no declared writer before: `declare` only told the hooks. `declare` keeps its topics in a map of its own, apart from the bounded cache of writer
+    markers, so writing to more than `maxTopics` other topics never drops a declared one (until
+    2026-12-24 it was marked in that cache and lost with it). The map keeps at most 10,000, as
+    the endpoint memory of core. (broker-t570)
+  - Tested on the real servers too (2026-12-24, common-2069): the case is part of `brokerSuite`
+    (broker-t569), so every driver runs it where its server suite runs.
   - A broker never attached to the pool is not read (every setup is attached by a read of the
     pool at the latest), nor a relayed broker of an isolated worker, which has no reader.
 

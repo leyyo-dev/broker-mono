@@ -275,13 +275,6 @@ interface ConsumerEntry {
   readonly turns: Turns;
 }
 
-/** The producer side of a topic: the marker of its messages, and whether `declare` named it. */
-interface BrokerWriter {
-  readonly marker: () => void;
-  readonly policy: MessagingPolicy | undefined;
-  isDeclared: boolean;
-}
-
 /** A consumer the hub may pause: its endpoints and how it starts again. */
 interface BrokerReader {
   readonly endpoints: readonly MessagingEndpointInput[];
@@ -634,6 +627,8 @@ const RECONNECT_RETRY = { times: 0, delayMs: 1000, maxDelayMs: 30_000, jitter: 0
 /** The longest a call of the broker takes without `callTimeoutMs`. */
 const CALL_TIMEOUT_MS = 120_000;
 
+/** The most declared topics a broker keeps for a late hook, as the endpoint memory of core. */
+const MAX_DECLARED = 10_000;
 /** The most topics a broker keeps something for without `maxTopics`. */
 const MAX_TOPICS = 1000;
 
@@ -792,7 +787,12 @@ export abstract class BrokerBase<
   /** Called after every open (`$leyyo.onOpened`). */
   private readonly _brokerOpenListeners = new Set<() => void>();
   /** The markers of the topics the broker wrote to (`_writerOf`). */
-  private readonly _brokerWriters: BrokerTopicCache<BrokerWriter>;
+  private readonly _brokerWriters: BrokerTopicCache<() => void>;
+  /**
+   * The topics `declare` named, with their policies, for a hook attached later; apart from the
+   * markers, so writing to many other topics never drops one. At most `MAX_DECLARED`.
+   */
+  private readonly _brokerDeclared = new Map<string, MessagingPolicy | undefined>();
   private _brokerOwnHooks: HookSet<BrokerHook> | undefined;
   /**
    * The topics with a misplaced version segment warned about once (`_checkTopic`); at most
@@ -1455,8 +1455,10 @@ export abstract class BrokerBase<
     this._checkTopic(name, false, false);
     messagingPolicyTool.checkDeclared('broker', topic, 'writer');
     const policy = messagingPolicyTool.policyOf(topic);
-    // Kept with the writer of the topic, so a hook attached later still learns of it.
-    this._writerOf(name, policy).isDeclared = true;
+    // Kept, so a hook attached later still learns of it.
+    if (this._brokerDeclared.size < MAX_DECLARED || this._brokerDeclared.has(name)) {
+      this._brokerDeclared.set(name, policy);
+    }
     messagingHookTool.declared(brokerHooks, this._writerEndpoint(name, policy));
   }
 
@@ -1890,27 +1892,22 @@ export abstract class BrokerBase<
     });
     brokerMetrics.published(this.name, topic, messages.length);
     if (!isLeyyo) {
-      this._writerOf(topic, messagingPolicyTool.policyOf(target)).marker();
+      this._writerOf(topic, messagingPolicyTool.policyOf(target))();
     }
   }
 
   /**
-   * The producer side of a topic, made on its first publish or by `declare`. At most `maxTopics`
+   * The producer side of a topic, made on its first publish. At most `maxTopics`
    * are kept, the least recently used dropped first: topics per tenant or per device would grow
-   * the map without end; a dropped one is made again on the next publish, and is no longer among
-   * the declared ones a hook attached later reads.
+   * the map without end; a dropped one is made again on the next publish.
    */
-  private _writerOf(topic: string, policy: MessagingPolicy | undefined): BrokerWriter {
-    let writer = this._brokerWriters.get(topic);
-    if (writer === undefined) {
-      writer = {
-        marker: messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy)),
-        policy,
-        isDeclared: false,
-      };
-      this._brokerWriters.set(topic, writer);
+  private _writerOf(topic: string, policy: MessagingPolicy | undefined): () => void {
+    let marker = this._brokerWriters.get(topic);
+    if (marker === undefined) {
+      marker = messagingHookTool.observer(brokerHooks, this._writerEndpoint(topic, policy));
+      this._brokerWriters.set(topic, marker);
     }
-    return writer;
+    return marker;
   }
 
   /** The endpoints of the living readers and of the declared writers; none after a close. */
@@ -1918,10 +1915,9 @@ export abstract class BrokerBase<
     if (this._brokerIsClosed) {
       return [];
     }
-    const writers = this._brokerWriters
-      .entries()
-      .filter(([, writer]) => writer.isDeclared)
-      .map(([topic, writer]) => this._writerEndpoint(topic, writer.policy));
+    const writers = [...this._brokerDeclared].map(([topic, policy]) =>
+      this._writerEndpoint(topic, policy),
+    );
     return [...[...this._brokerReaders].flatMap((r) => r.endpoints), ...writers];
   }
 

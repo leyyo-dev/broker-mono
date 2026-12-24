@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.15 (2026-12-24)
+
+a declared writer is kept apart from the bounded writer cache, so a hook attached later always learns it; the late hook runs in the driver suite
+
 ## 2.0.14 (2026-12-23)
 
 broker: broker-records keeps the inbox of a consumer in a record store; ledgerSuite pins the ledger contract (broker-503)

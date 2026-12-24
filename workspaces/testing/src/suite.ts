@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { asl, callDeadline, DeveloperError, messaging } from '@leyyo/core';
+import {
+  asl,
+  callDeadline,
+  DeveloperError,
+  messaging,
+  messagingHookTool,
+  sourceHooks,
+  type MessagingEndpoint,
+} from '@leyyo/core';
 import {
   brokerHookReplier,
   brokerHookTransport,
@@ -420,6 +428,84 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
       );
       await sub.stop();
       await deadSub.stop();
+    });
+  });
+
+  describe(`a hook attached late`, () => {
+    test(`[broker-t569] a hook attached after the consumers started learns their topics and the declared ones once, and what is subscribed, read and published from then on`, async () => {
+      const got: string[] = [];
+      const handler = (m: BrokerMessage): Promise<void> => {
+        got.push(m.topic);
+        return Promise.resolve();
+      };
+      const created = topic('late-created');
+      const paid = topic('late-paid');
+      const shipped = topic('late-shipped');
+      used.push(created, paid);
+      const early = await broker.subscribe({
+        topics: created,
+        purpose: purpose('late'),
+        fromBeginning: true,
+        reason: 'bills every order',
+        handler,
+      });
+      broker.declare(shipped);
+      try {
+        /** What the hook was told of this connection, each time: `role target`. */
+        const declared: string[] = [];
+        const observed: string[] = [];
+        const events: MessagingEndpoint[] = [];
+        const note = (into: string[]) => (e: MessagingEndpoint) => {
+          if (e.source === broker.name) {
+            into.push(`${e.role} ${e.target}`);
+            events.push(e);
+          }
+        };
+        // The endpoints declared before it are read again from the connection.
+        sourceHooks.hook({ endpointDeclared: note(declared), endpointObserved: note(observed) });
+        const before = [`reader ${created}`, `writer ${shipped}`];
+        await testTool.until(() => declared.length >= 2, { timeoutMs: waitMs, intervalMs: 20 });
+        testMatch.same([...declared].sort(), before);
+        testMatch.like(
+          events.find((e) => e.role === 'reader'),
+          {
+            area: 'broker',
+            tech: broker.tech,
+            mode: 'shared',
+            group: early.group,
+            purpose: purpose('late'),
+            reason: 'bills every order',
+            kind: 'declared',
+          },
+        );
+        testMatch.same(observed, []);
+        const late = await broker.subscribe({
+          topics: paid,
+          purpose: purpose('late-paid'),
+          fromBeginning: true,
+          handler,
+        });
+        try {
+          await broker.publish(created, { data: 1 });
+          await broker.publish(created, { data: 2 });
+          await broker.publish(paid, { data: 3 });
+          await testTool.until(() => got.length === 3, { timeoutMs: waitMs, intervalMs: 20 });
+          await testTool.settle(50);
+        } finally {
+          await late.stop();
+        }
+        // Each once, however often it is used.
+        testMatch.same([...declared].sort(), [...before, `reader ${paid}`].sort());
+        testMatch.same(
+          [...observed].sort(),
+          [`reader ${created}`, `reader ${paid}`, `writer ${created}`, `writer ${paid}`].sort(),
+        );
+        testMatch.same([...got].sort(), [created, created, paid].sort());
+      } finally {
+        sourceHooks.$testReset();
+        messagingHookTool.$testReset();
+        await early.stop();
+      }
     });
   });
 
