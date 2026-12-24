@@ -288,7 +288,7 @@ this file gathers the reasons.
   always and on PostgreSQL and MySQL when their keys are set.
 - The schema registry runs on a fake of the Confluent REST API always and on a real registry
   when `BROKER_SCHEMA_REGISTRY_URL` is set (`ly-schema-registry`, Apicurio Registry through its
-  `ccompat` API), with subjects of its own run that it deletes. Its wire format test
+  `ccompat` API, or `ly-confluent-registry`, Confluent's own), with subjects of its own run that it deletes. Its wire format test
   (broker-t556) also needs `BROKER_KAFKA_BROKERS` and runs the Kafka driver against `ly-kafka`.
 - `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
   runs on a driver against a local server, as it will in production.
@@ -592,8 +592,8 @@ Each driver's README has its options, its mapping and its errors. The choices:
       schema. Nested DTOs stay named definitions; renaming one still hides its changes from
       such a registry (in the README's edge cases).
     - **Whether a subject is new is asked from its versions**, not from the comparison: for an
-      unknown subject Confluent's registry answers the comparison with 404, Apicurio's with
-      `is_compatible: true`.
+      unknown subject both Confluent's registry (8.4.1, run 2026-12-24) and Apicurio's answer the
+      comparison with `is_compatible: true`; a 404 is taken too.
     - **HTTP through `@leyyo/http`**, as `@leyyo/protect-vault` does: an own `HttpClient` from
       `BROKER_SCHEMA_REGISTRY_URL` with Basic credentials (`basicAuth`) or a bearer token (a
       `signer`, since `tokenProvider` is for services of the same system), `audience: 'external'`
@@ -802,6 +802,12 @@ Each driver's README has its options, its mapping and its errors. The choices:
       than tab, LF and CR. No JSON text begins so (RFC 8259), and both wire formats do (0 and 3). A
       header would miss the messages of other producers. A payload check must therefore put such a
       byte first.
+      What follows the id of a framed Kafka value (`shouldFrameSchemaId`) has no such byte: found
+      2026-12-24 with Confluent's own Avro serializer, whose record began with the length of a text
+      (6 is a form feed, 5 a line feed) or was one integer (25 is the text `2`), so it went to the
+      dead letters or was read as a number. With a payload check that reads bytes, only an object or
+      a list is taken as JSON there; everything else is left to the check, which has the schema of
+      the id (broker-t589; both ways with Confluent's serializers: broker-t588).
     - **The seam** is `BrokerPayloadCheck.binary` (`has`, `encode`, `decode`), optional, so a check
       that knows JSON only is unchanged. A JSON publish pays one property read and one map lookup.
       Measured (memory broker, `broker.publish`, 4000 publishes a round, the best of 10 rounds,
@@ -844,5 +850,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
       and the Pub/Sub emulator (broker-t572). Service Bus and SNS/SQS without a server (the
       `ly-localstack` container ends at its start: its image asks for a license now), Glue with
       the real SDK against a fake.
-    - **Left for later:** a run against AWS Glue and against Confluent's own registry (it is not in
-      the container catalog) and its own serializers, a registry with real authentication.
+      Since 2026-12-24 also on Confluent Schema Registry 8.4.1 with HTTP Basic (the whole live suite)
+      and with its own Java serializers and deserializers, both ways, for the three formats
+      (broker-t588).
+    - **Left for later:** a run against AWS Glue.

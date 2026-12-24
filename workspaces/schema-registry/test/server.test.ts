@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { afterAll, afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { randomBytes } from 'node:crypto';
@@ -24,12 +25,23 @@ import { vitestKit } from '@leyyo/test/vitest';
 
 // Runs against a real registry that serves the Confluent Schema Registry API when
 // BROKER_SCHEMA_REGISTRY_URL is set (the ly-schema-registry container of leyyo/docker-compose:
-// Apicurio Registry, http://127.0.0.1:38089/apis/ccompat/v7); skipped otherwise. Each run uses
+// Apicurio Registry, http://127.0.0.1:38089/apis/ccompat/v7; or ly-confluent-registry: Confluent's
+// own, http://127.0.0.1:38098, with BROKER_SCHEMA_REGISTRY_USER and _PASSWORD); skipped otherwise. Each run uses
 // subjects of its own and deletes them at its end, so a shared server is fine.
 const live = testTool.envOf('BROKER_SCHEMA_REGISTRY');
 const liveUrl = live['url'];
+/** The address and the sign-in of the registry, as the package takes them. */
+const SERVER: BrokerSchemaRegistryOptions = {
+  url: liveUrl,
+  ...(live['user'] === undefined ? {} : { user: live['user'], password: live['password'] }),
+};
+const TARGET = (liveUrl ?? '').includes('/apis/ccompat')
+  ? 'Apicurio Registry 3.4.1, Confluent Schema Registry API /apis/ccompat/v7 (apicurio/apicurio-registry:3.4)'
+  : 'Confluent Schema Registry 8.4.1, HTTP Basic (confluentinc/cp-schema-registry:8.4.1)';
 // The Kafka cluster of the wire format test (the ly-kafka container), when BROKER_KAFKA_BROKERS is set.
 const kafkaBrokers = testTool.envOf('BROKER_KAFKA')['brokers'];
+/** The container of Confluent's registry, whose image has its serializers as command line tools. */
+const container = live['container'];
 const RUN = `run-${String(process.pid)}-${randomBytes(3).toString('hex')}`;
 const CREATED = `${RUN}.order-created`;
 const PAID = `${RUN}.order-paid`;
@@ -43,7 +55,16 @@ async function registry(
   method: 'GET' | 'DELETE',
   path: string,
 ): Promise<{ readonly status: number; readonly body: unknown }> {
-  const response = await fetch(`${liveUrl ?? ''}${path}`, { method });
+  const response = await fetch(`${liveUrl ?? ''}${path}`, {
+    method,
+    ...(live['user'] === undefined
+      ? {}
+      : {
+          headers: {
+            authorization: `Basic ${Buffer.from(`${live['user']}:${live['password'] ?? ''}`).toString('base64')}`,
+          },
+        }),
+  });
   const text = await response.text();
   return { status: response.status, body: text === '' ? undefined : (JSON.parse(text) as unknown) };
 }
@@ -60,7 +81,7 @@ async function open(
   }
   const broker = BrokerMemory.create(name).configure({}).attach();
   await broker.connect();
-  const setup = BrokerSchemaRegistry.create(name).configure({ url: liveUrl, ...options });
+  const setup = BrokerSchemaRegistry.create(name).configure({ ...SERVER, ...options });
   for (const [topic, type] of events) {
     setup.event(topic, type);
     made.add(`${topic}-value`);
@@ -108,8 +129,7 @@ describe.skipIf(liveUrl === undefined)(
   () => {
     vitestKit.useRealRun({
       package: '@leyyo/broker-schema-registry',
-      target:
-        'Apicurio Registry 3.4.1, Confluent Schema Registry API /apis/ccompat/v7 (apicurio/apicurio-registry:3.4)',
+      target: TARGET,
       kind: 'container',
     });
     test('[broker-t530] the JSON Schema of a DTO is registered under <topic>-value and read back as JSON; the same schema again has the same id; a message carries the id, and a consumer checks the payload against the schema of that id', async () => {
@@ -126,7 +146,9 @@ describe.skipIf(liveUrl === undefined)(
       assert.equal(stored.status, 200);
       const body = stored.body as { schema: string; schemaType: string };
       assert.equal(body.schemaType, 'JSON');
-      assert.match(body.schema, /"orderId":\{"type":"string"/);
+      // Confluent's registry answers the normalized text: the keys in its own order.
+      const schema = JSON.parse(body.schema) as { properties: { orderId: { type: string } } };
+      assert.equal(schema.properties.orderId.type, 'string');
       const versions = await registry(
         'GET',
         `/subjects/${encodeURIComponent(`${CREATED}-value`)}/versions`,
@@ -379,7 +401,7 @@ describe.skipIf(liveUrl === undefined)(
           await broker.connect();
           made.add(`${topic}-value`);
           const check = BrokerSchemaRegistry.create(name)
-            .configure({ url: liveUrl, format, shouldValidate: true })
+            .configure({ ...SERVER, format, shouldValidate: true })
             .event(topic, Place)
             .attach();
           await check.prepare([], broker.$leyyo);
@@ -437,6 +459,132 @@ describe.skipIf(liveUrl === undefined)(
         }
       }, 90_000);
 
+      describe.skipIf(container === undefined)(
+        "Confluent's own serializers (BROKER_SCHEMA_REGISTRY_CONTAINER)",
+        () => {
+          /** Runs a console tool of the registry's image, which uses Confluent's Java serializers. */
+          const tool = (kind: 'producer' | 'consumer', topic: string, format: string) => {
+            const isReading = kind === 'consumer';
+            const property = isReading ? '--formatter-property' : '--reader-property';
+            const settings = [
+              'schema.registry.url=http://localhost:8081',
+              'basic.auth.credentials.source=USER_INFO',
+              `schema.registry.basic.auth.user.info=${live['user'] ?? ''}:${live['password'] ?? ''}`,
+            ];
+            return (more: readonly string[], input: string): Promise<string> =>
+              new Promise((resolve, reject) => {
+                const child = execFile(
+                  'docker',
+                  [
+                    ...['exec', '-i', '-e', 'SCHEMA_REGISTRY_LOG4J_LOGGERS=ERROR', container ?? ''],
+                    `kafka-${format}-console-${kind}`,
+                    ...['--bootstrap-server', 'ly-kafka-test:9092', '--topic', topic],
+                    ...(isReading
+                      ? ['--from-beginning', '--max-messages', '1', '--timeout-ms', '20000']
+                      : []),
+                    ...[...settings, ...more].flatMap((setting) => [property, setting]),
+                  ],
+                  { timeout: 40_000 },
+                  (e, stdout, stderr) => {
+                    if (e === null) {
+                      resolve(`${stdout}\n${stderr}`);
+                    } else {
+                      reject(new Error(`${e.message}\n${stdout}\n${stderr}`));
+                    }
+                  },
+                );
+                child.stdin?.end(input);
+              });
+          };
+
+          test("[broker-t588] a message written by Confluent's own serializer (JSON Schema, Avro, Protobuf) with the schema leyyo registered is read, checked and handled; one written by leyyo is read by Confluent's own deserializer", async () => {
+            // The JSON of each format's own tool: Avro names the member of a union.
+            const INPUTS = {
+              json: '{"city":"Ankara","zip_code":"06"}\n',
+              avro: '{"city":"Ankara","zip_code":{"string":"06"}}\n',
+              protobuf: '{"city":"Ankara","zip_code":"06"}\n',
+            };
+            const SEEN = {
+              json: { city: 'İzmir', zip_code: '35' },
+              avro: { city: 'İzmir', zip_code: { string: '35' } },
+              protobuf: { city: 'İzmir', zip_code: '35' },
+            };
+            const prefix = `own${String(process.pid)}x${String(Date.now())}`;
+            FetchProvider.create().client({ timeoutMs: 10_000 }).attach();
+            hasProvider = true;
+            const read = await Promise.all(
+              (['json', 'avro', 'protobuf'] as const).map(async (format) => {
+                const topic = `${prefix}.${format}-sent`;
+                const name = `${prefix}-${format}`;
+                const broker = BrokerKafka.create(name)
+                  .configure({
+                    brokers: (kafkaBrokers ?? '').split(';'),
+                    partitions: 1,
+                    shouldFrameSchemaId: true,
+                  })
+                  .attach();
+                await broker.connect();
+                made.add(`${topic}-value`);
+                const check = BrokerSchemaRegistry.create(name)
+                  .configure({ ...SERVER, format, shouldValidate: true })
+                  .event(topic, Place)
+                  .attach();
+                await check.prepare([], broker.$leyyo);
+                const got: unknown[] = [];
+                const sub = await broker.subscribe({
+                  topics: topic,
+                  purpose: name,
+                  fromBeginning: true,
+                  retries: 0,
+                  handler: (message) => {
+                    got.push(message.data);
+                    return Promise.resolve();
+                  },
+                });
+                const admin = broker.native.admin();
+                await admin.connect();
+                try {
+                  await broker.publish(topic, { data: { city: 'İzmir', zip_code: '35' } });
+                  const kind = format === 'json' ? 'json-schema' : format;
+                  // First the one leyyo wrote, then one of Confluent's, by the id in the registry.
+                  const seen = await tool('consumer', topic, kind)([], '');
+                  await tool(
+                    'producer',
+                    topic,
+                    kind,
+                  )([`value.schema.id=${String(check.idOf(topic))}`], INPUTS[format]);
+                  await vi.waitFor(
+                    () => {
+                      assert.equal(got.length, 2);
+                    },
+                    { timeout: 20_000, interval: 100 },
+                  );
+                  const line = seen.split('\n').find((l) => l.includes('zmir'));
+                  return [format, JSON.parse(line ?? 'null') as unknown, ...got];
+                } finally {
+                  await sub.stop();
+                  await broker.close();
+                  const existing = new Set(await admin.listTopics());
+                  await admin.deleteTopics({
+                    topics: [topic, `${topic}.dlq`].filter((t) => existing.has(t)),
+                  });
+                  await admin.disconnect();
+                }
+              }),
+            );
+            assert.deepEqual(
+              read,
+              (['json', 'avro', 'protobuf'] as const).map((format) => [
+                format,
+                SEEN[format],
+                { city: 'İzmir', zip_code: '35' },
+                { city: 'Ankara', zip_code: '06' },
+              ]),
+            );
+          }, 90_000);
+        },
+      );
+
       test('[broker-t556] with shouldFrameSchemaId of the Kafka driver a message is written in the Confluent wire format (the magic byte, the id of the registry, the JSON) without the schema-id header, and a value a Confluent serializer would write is read, checked against its schema and handled; one that does not fit goes to the dead letters', async () => {
         const prefix = `frame${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-created`;
@@ -452,7 +600,7 @@ describe.skipIf(liveUrl === undefined)(
         await broker.connect();
         made.add(`${topic}-value`);
         const check = BrokerSchemaRegistry.create(prefix)
-          .configure({ url: liveUrl, shouldValidate: true })
+          .configure({ ...SERVER, shouldValidate: true })
           .event(topic, OrderCreated)
           .attach();
         await check.prepare();

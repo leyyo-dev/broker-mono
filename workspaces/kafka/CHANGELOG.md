@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.50 (2026-12-24)
+
+kafka: a framed Avro or Protobuf payload that looks like JSON is read by the schema of its id; run against Confluent's own registry and serializers (broker-11)
+
 ## 2.0.49 (2026-12-24)
 
 floors raised

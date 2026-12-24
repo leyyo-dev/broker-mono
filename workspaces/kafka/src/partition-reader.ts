@@ -69,6 +69,8 @@ export class PartitionReader {
     private readonly _textOf: (value: unknown) => string | undefined,
     /** Reads values in the Confluent wire format (`shouldFrameSchemaId`). */
     private readonly _isFramed = false,
+    /** Whether the broker has a payload check that reads bytes, asked at every framed message. */
+    private readonly _canDecode: () => boolean = () => false,
   ) {}
 
   /** Queues a message the library read; called from the library's `eachMessage`. */
@@ -177,7 +179,7 @@ export class PartitionReader {
       }
     }
     const read = this._isFramed
-      ? schemaIdFrame.read({ value: message.value, headers })
+      ? schemaIdFrame.read({ value: message.value, headers }, this._canDecode())
       : { value: message.value === null ? 'null' : wireValueTool.read(message.value), headers };
     try {
       await this._options.onMessage(line.topic, {

@@ -156,4 +156,39 @@ describe.skipIf(IS_DIST)('the Confluent wire format of a Kafka value (broker-11)
     });
     assert.ok(typed.value instanceof Uint8Array);
   });
+
+  test("[broker-t589] a framed payload that only looks like JSON is left to the broker's payload check, which knows the schema of the id: the length or the number an Avro record begins with is white space, a quote or a digit of a text", () => {
+    const framed = (payload: string): Buffer =>
+      Buffer.concat([Buffer.from([0, 0, 0, 0, 7]), Buffer.from(payload)]);
+    const kindOf = (payload: string, canDecode: boolean, type?: string): string =>
+      typeof schemaIdFrame.read(
+        { value: framed(payload), headers: type === undefined ? {} : { 'content-type': type } },
+        canDecode,
+      ).value === 'string'
+        ? 'text'
+        : 'bytes';
+    // Avro: a text of 5, 6 and 17 letters first, the integers 25 and -62, a text of 23 letters.
+    const binaries = [
+      '\nIzmir',
+      '\fAnkara',
+      '"Afyonkarahisar1234',
+      '2',
+      '{\u0002a',
+      '.12345678901234567890123',
+    ];
+    assert.deepEqual(
+      binaries.map((payload) => kindOf(payload, true)),
+      binaries.map(() => 'bytes'),
+    );
+    // Without a check nobody could read bytes: what may be a JSON text is one, a form feed never is.
+    assert.deepEqual(
+      binaries.map((payload) => kindOf(payload, false)),
+      ['text', 'bytes', 'text', 'text', 'text', 'bytes'],
+    );
+    // An object, a list, and whatever a media type says is JSON need no check.
+    assert.deepEqual(
+      [kindOf('{"a":1}', true), kindOf('[1]', true), kindOf('2', true, 'application/json')],
+      ['text', 'text', 'text'],
+    );
+  });
 });

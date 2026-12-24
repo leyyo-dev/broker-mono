@@ -192,8 +192,8 @@ export class SchemaRegistryClient implements SchemaRegistryApi {
     wire: WireSchema,
   ): Promise<CompatibilityAnswer> {
     const about = { op: 'compatibility', topic, subject };
-    // Asked first: for a subject it does not know, Confluent's registry answers the comparison
-    // with 404 and Apicurio's with `is_compatible: true`; only the versions tell both apart.
+    // Asked first: for a subject they do not know, Confluent's registry and Apicurio's answer the
+    // comparison with `is_compatible: true`; only the versions tell a new subject.
     const versions = await this._call(about, (http) =>
       http.get<RegistryAnswer>(`/subjects/${encodeURIComponent(subject)}/versions`, {
         shouldReturnErrorStatus: true,

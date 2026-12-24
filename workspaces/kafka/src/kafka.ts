@@ -6,6 +6,7 @@ import {
   type TransportTls,
 } from '@leyyo/core';
 import {
+  brokerPayloadChecks,
   BrokerAuthenticationError,
   BrokerBase,
   type BrokerErrorClass,
@@ -538,6 +539,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         this._concurrencyOf(),
         (v) => BrokerKafka.headerTextOf(v),
         this.resolved().shouldFrameSchemaId === true,
+        () => brokerPayloadChecks.find(this.name)?.binary !== undefined,
       );
       return { consumer, reader };
     } catch (e) {

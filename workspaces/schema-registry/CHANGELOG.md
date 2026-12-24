@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-24)
+
+kafka: a framed Avro or Protobuf payload that looks like JSON is read by the schema of its id; run against Confluent's own registry and serializers (broker-11)
+
 ## 0.1.7 (2026-12-24)
 
 schema registry: the task broker.schema-files writes the event schemas to files (broker-11)

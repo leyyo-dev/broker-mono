@@ -15,8 +15,15 @@ const STRUCTURED_TYPE = 'application/cloudevents+json';
 
 /** The media types of the binary formats `@leyyo/broker-schema-registry` writes. */
 const BINARY_TYPES = ['application/avro', 'application/protobuf'] as const;
-/** What a JSON text begins with. */
-const JSON_START = /^[\s{["\-0-9tfn]/;
+/** A media type of JSON: `application/json`, `application/schema+json`. */
+const JSON_TYPE = /^application\/(?:[^;]+\+)?json\b/;
+/** What a JSON text begins with: white space of JSON (RFC 8259), a container, a scalar. */
+const JSON_START = /^[\t\n\r {["\-0-9tfn]/;
+/** The first and the last byte of a JSON object and of a list. */
+const CONTAINERS: ReadonlyMap<number, number> = new Map([
+  [0x7b, 0x7d],
+  [0x5b, 0x5d],
+]);
 
 /** A message as the driver hands it to the library or takes it from it. */
 interface FramedMessage<V> {
@@ -46,8 +53,15 @@ export interface SchemaIdFrame {
    * id as the `schema-id` header (over a header of that name) and the rest as its text; any other
    * value is its text as it is. What follows the id of an Avro or a Protobuf message is no JSON:
    * such a value stays the bytes it is, with its frame, for the payload check to read.
+   *
+   * A short binary payload can look like a JSON scalar: an Avro record of one integer 25 is the
+   * byte of the text `2`. Only the schema of the id tells, so with `canDecode` (the broker has a
+   * payload check that reads bytes) everything but an object or a list is left to that check.
    */
-  read(message: FramedMessage<Buffer | null>): FramedMessage<string | Uint8Array>;
+  read(
+    message: FramedMessage<Buffer | null>,
+    canDecode?: boolean,
+  ): FramedMessage<string | Uint8Array>;
 }
 
 class SchemaIdFrameImpl implements SchemaIdFrame {
@@ -87,7 +101,10 @@ class SchemaIdFrameImpl implements SchemaIdFrame {
     return { value: Buffer.concat([frame, Buffer.from(message.value, 'utf8')]), headers };
   }
 
-  read(message: FramedMessage<Buffer | null>): FramedMessage<string | Uint8Array> {
+  read(
+    message: FramedMessage<Buffer | null>,
+    canDecode = false,
+  ): FramedMessage<string | Uint8Array> {
     const { value, headers } = message;
     if (value === null) {
       return { value: 'null', headers };
@@ -97,7 +114,7 @@ class SchemaIdFrameImpl implements SchemaIdFrame {
       return { value: wireValueTool.read(value), headers };
     }
     const payload = value.subarray(FRAME_BYTES);
-    if (!this._isJson(payload, headers)) {
+    if (!this._isJson(payload, headers, canDecode)) {
       return { value, headers };
     }
     return {
@@ -108,15 +125,26 @@ class SchemaIdFrameImpl implements SchemaIdFrame {
 
   /**
    * Whether what follows the id is taken as JSON: the media type of a binary format says no; for a
-   * message without one (a serializer of Confluent's writes none) its first byte and its encoding
+   * message without one (a serializer of Confluent's writes none) its ends and its encoding
    * decide, so a payload that cannot be a JSON text is never turned into a broken text.
    */
-  private _isJson(payload: Buffer, headers: Readonly<Record<string, string>>): boolean {
+  private _isJson(
+    payload: Buffer,
+    headers: Readonly<Record<string, string>>,
+    canDecode: boolean,
+  ): boolean {
     const type = headers['content-type']?.toLowerCase();
     if (type !== undefined && BINARY_TYPES.some((t) => type.startsWith(t))) {
       return false;
     }
-    return JSON_START.test(String.fromCharCode(payload[0] ?? 0)) && isUtf8(payload);
+    const first = payload[0] ?? 0;
+    const last = CONTAINERS.get(first);
+    // Of a type that says JSON the text is taken as it is; a broken one fails as JSON.
+    const isTyped = type !== undefined && JSON_TYPE.test(type);
+    if (canDecode && !isTyped && (last === undefined || payload.at(-1) !== last)) {
+      return false;
+    }
+    return JSON_START.test(String.fromCharCode(first)) && isUtf8(payload);
   }
 }
 
