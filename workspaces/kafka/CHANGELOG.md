@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.47 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists (broker-11)
+
 ## 2.0.46 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

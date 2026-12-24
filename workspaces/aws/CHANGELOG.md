@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.48 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists (broker-11)
+
 ## 2.0.47 (2026-12-23)
 
 tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.97 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists (broker-11)
+
 ## 2.0.96 (2026-12-23)
 
 the schema registry checks a @Publish payload once; a publish with the registry down names it (broker-11)

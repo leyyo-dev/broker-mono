@@ -165,18 +165,27 @@ the few messages already fetched were done. The driver reads with a reader of it
 
 ## Environment variables
 
-| Key                               | Type                 | Default    | Secret | Aliases |
-| --------------------------------- | -------------------- | ---------- | ------ | ------- |
-| `BROKER_KAFKA_BROKERS`            | List<text>           | (required) |        |         |
-| `BROKER_KAFKA_CLIENT_ID`          | text \| undefined    | (optional) |        |         |
-| `BROKER_KAFKA_SSL`                | boolean \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
-| `BROKER_KAFKA_PARTITIONS`         | integer \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_RETRIES`            | integer \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_EAGER`              | boolean \| undefined | (optional) |        |         |
-| `BROKER_KAFKA_LISTENERS`          | boolean \| undefined | (optional) |        |         |
+| Key                                   | Type                 | Default    | Secret | Aliases |
+| ------------------------------------- | -------------------- | ---------- | ------ | ------- |
+| `BROKER_KAFKA_BROKERS`                | List<text>           | (required) |        |         |
+| `BROKER_KAFKA_CLIENT_ID`              | text \| undefined    | (optional) |        |         |
+| `BROKER_KAFKA_SSL`                    | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_PARTITIONS`             | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_CONCURRENCY`            | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_RETRIES`                | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_RETRY_DELAY_MS`         | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_RETRY_MAX_DELAY_MS`     | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_HANDLER_TIMEOUT_MS`     | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_HANDLER_GRACE_MS`       | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_EVENT_LEDGER`           | text \| undefined    | (optional) |        |         |
+| `BROKER_KAFKA_EVENT_WINDOW_MS`        | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_CALL_TIMEOUT_MS`        | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_MAX_TOPICS`             | integer \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_IS_BAGGAGE_TRUSTED`     | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_EAGER`                  | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_LISTENERS`              | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_SHOULD_FRAME_SCHEMA_ID` | boolean \| undefined | (optional) |        |         |
+| `BROKER_KAFKA_INSECURE_REASON`        | text \| undefined    | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -188,10 +197,12 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                 | Message                                              |
-| ------------------------------------ | ---------------------------------------------------- |
-| `leyyo.broker.kafka.missing-brokers` | Give at least one broker                             |
-| `leyyo.broker.not-open`              | The Kafka client exists once the broker is connected |
+| Code                                    | Message                                                                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `leyyo.broker.kafka.framed-cloud-event` | A CloudEvent in structured mode cannot be written in the Confluent wire format                                            |
+| `leyyo.broker.kafka.handling-too-long`  | The tries of one message of \<group> may take \<maxHandlingMs> ms, longer than Kafka lets a rebalance wait for a consumer |
+| `leyyo.broker.kafka.missing-brokers`    | Give at least one broker                                                                                                  |
+| `leyyo.broker.kafka.schema-id-unframed` | The schema id of a message does not fit the Confluent wire format                                                         |
 
 ## Literals
 

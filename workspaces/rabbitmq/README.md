@@ -121,13 +121,21 @@ plain text) went as they were.
 | Key                                  | Type                 | Default    | Secret | Aliases |
 | ------------------------------------ | -------------------- | ---------- | ------ | ------- |
 | `BROKER_RABBITMQ_URL`                | text                 | (required) | secret |         |
-| `BROKER_RABBITMQ_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
 | `BROKER_RABBITMQ_CONCURRENCY`        | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_DELIVERY_LIMIT`     | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRIES`            | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRY_DELAY_MS`     | integer \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_RETRY_MAX_DELAY_MS` | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_HANDLER_TIMEOUT_MS` | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_HANDLER_GRACE_MS`   | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_EVENT_LEDGER`       | text \| undefined    | (optional) |        |         |
+| `BROKER_RABBITMQ_EVENT_WINDOW_MS`    | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_CALL_TIMEOUT_MS`    | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_MAX_TOPICS`         | integer \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_IS_BAGGAGE_TRUSTED` | boolean \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_EAGER`              | boolean \| undefined | (optional) |        |         |
 | `BROKER_RABBITMQ_LISTENERS`          | boolean \| undefined | (optional) |        |         |
+| `BROKER_RABBITMQ_INSECURE_REASON`    | text \| undefined    | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -139,9 +147,9 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                    | Message                                                     |
-| ----------------------- | ----------------------------------------------------------- |
-| `leyyo.broker.not-open` | The RabbitMQ connection exists once the broker is connected |
+| Code                                           | Message                                    |
+| ---------------------------------------------- | ------------------------------------------ |
+| `leyyo.broker.rabbitmq.invalid-delivery-limit` | deliveryLimit is an integer from 1 to 1000 |
 
 ## Literals
 

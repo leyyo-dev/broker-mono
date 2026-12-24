@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.44 (2026-12-24)
+
+READMEs: the lists of environment keys, errors, codes and literals written by leyyo-build lists (broker-11)
+
 ## 2.0.43 (2026-12-23)
 
 broker: the host uses the core's attach watch and awaits a leftover source; tests take RabbitMQ's management address from a key and guard a group delete (record-39, broker-543)

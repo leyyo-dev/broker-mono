@@ -171,8 +171,6 @@ context, options)` delivers without starting the application.
 
 | Key                                        | Type                 | Default    | Secret | Aliases |
 | ------------------------------------------ | -------------------- | ---------- | ------ | ------- |
-| `BROKER_AZURE_CONNECTION_STRING`           | text \| undefined    | (optional) | secret |         |
-| `BROKER_AZURE_NAMESPACE`                   | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_TENANT_ID`                   | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_CLIENT_ID`                   | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_CLIENT_SECRET`               | text \| undefined    | (optional) | secret |         |
@@ -181,15 +179,24 @@ context, options)` delivers without starting the application.
 | `BROKER_AZURE_FEDERATED_TOKEN_FILE`        | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_MANAGED_IDENTITY_CLIENT_ID`  | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_AUTHORITY_HOST`              | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_CONNECTION_STRING`           | text \| undefined    | (optional) | secret |         |
+| `BROKER_AZURE_NAMESPACE`                   | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_ADMIN_CONNECTION_STRING`     | text \| undefined    | (optional) | secret |         |
-| `BROKER_AZURE_INSECURE_REASON`             | text \| undefined    | (optional) |        |         |
 | `BROKER_AZURE_CONCURRENCY`                 | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_SESSIONS`                    | boolean \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRIES`                     | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |         |
 | `BROKER_AZURE_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_HANDLER_TIMEOUT_MS`          | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_HANDLER_GRACE_MS`            | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_EVENT_LEDGER`                | text \| undefined    | (optional) |        |         |
+| `BROKER_AZURE_EVENT_WINDOW_MS`             | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_CALL_TIMEOUT_MS`             | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_MAX_TOPICS`                  | integer \| undefined | (optional) |        |         |
+| `BROKER_AZURE_IS_BAGGAGE_TRUSTED`          | boolean \| undefined | (optional) |        |         |
 | `BROKER_AZURE_EAGER`                       | boolean \| undefined | (optional) |        |         |
 | `BROKER_AZURE_LISTENERS`                   | boolean \| undefined | (optional) |        |         |
+| `BROKER_AZURE_INSECURE_REASON`             | text \| undefined    | (optional) |        |         |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -205,7 +212,6 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `leyyo.broker.azure.missing-connection`  | Give the Service Bus connection string, or its namespace                                       |
 | `leyyo.broker.azure.repeated-credential` | A Service Bus broker takes one credential: credential, a connection string or Entra ID options |
-| `leyyo.broker.not-open`                  | The Service Bus clients exist once the broker is connected                                     |
 
 ## Literals
 

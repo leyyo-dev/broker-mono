@@ -166,14 +166,21 @@ cloudEvent('orders-created', functionsPubsub.handler());
 | `BROKER_GCP_CREDENTIALS_JSON`            | text \| undefined    | (optional) | secret |                        |
 | `BROKER_GCP_IMPERSONATE_SERVICE_ACCOUNT` | text \| undefined    | (optional) |        |                        |
 | `BROKER_GCP_EMULATOR_HOST`               | text \| undefined    | (optional) |        | `PUBSUB_EMULATOR_HOST` |
-| `BROKER_GCP_INSECURE_REASON`             | text \| undefined    | (optional) |        |                        |
 | `BROKER_GCP_CONCURRENCY`                 | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_ORDERING`                    | boolean \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRIES`                     | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRY_DELAY_MS`              | integer \| undefined | (optional) |        |                        |
 | `BROKER_GCP_RETRY_MAX_DELAY_MS`          | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_HANDLER_TIMEOUT_MS`          | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_HANDLER_GRACE_MS`            | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_EVENT_LEDGER`                | text \| undefined    | (optional) |        |                        |
+| `BROKER_GCP_EVENT_WINDOW_MS`             | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_CALL_TIMEOUT_MS`             | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_MAX_TOPICS`                  | integer \| undefined | (optional) |        |                        |
+| `BROKER_GCP_IS_BAGGAGE_TRUSTED`          | boolean \| undefined | (optional) |        |                        |
 | `BROKER_GCP_EAGER`                       | boolean \| undefined | (optional) |        |                        |
 | `BROKER_GCP_LISTENERS`                   | boolean \| undefined | (optional) |        |                        |
+| `BROKER_GCP_INSECURE_REASON`             | text \| undefined    | (optional) |        |                        |
 
 Read only when an instance is configured with the config of the driver (on demand); an instance named other than `main` reads the same keys with its name after the prefix.
 
@@ -185,10 +192,9 @@ The package defines no error classes.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                               | Message                                                |
-| ---------------------------------- | ------------------------------------------------------ |
-| `leyyo.broker.not-open`            | The Pub/Sub client exists once the broker is connected |
-| `leyyo.broker.gcp.not-pubsub-push` | The event is no Pub/Sub push                           |
+| Code                               | Message                      |
+| ---------------------------------- | ---------------------------- |
+| `leyyo.broker.gcp.not-pubsub-push` | The event is no Pub/Sub push |
 
 ## Literals
 
