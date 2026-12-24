@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A received message carries no `Schema-Id` header where one is required, or one that is not a
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'A message of {{topic}} on broker {{connection}} has no valid Schema-Id',
+  internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaIdInvalidError extends UnprocessableContentError {}

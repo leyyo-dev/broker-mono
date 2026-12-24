@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A payload about to be published holds something the Avro or Protobuf schema of its event has no
@@ -9,5 +10,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The payload of {{topic}} does not fit its schema at {{path}}: {{reason}}',
+  internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaPayloadUnfitError extends UnprocessableContentError {}

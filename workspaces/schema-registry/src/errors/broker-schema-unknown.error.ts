@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The registry does not know the schema (422): the id a received message carries (`schemaId`), or
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The schema registry of broker {{connection}} does not know the schema of {{topic}}',
+  internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaUnknownError extends UnprocessableContentError {}

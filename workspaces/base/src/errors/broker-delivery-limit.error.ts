@@ -1,5 +1,6 @@
 import { ErrorDef, LoopDetectedError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A message the broker delivered again and again without it being handled (a handler that never
@@ -10,5 +11,6 @@ import { FQN } from '../namespace.ts';
 @ErrorDef(FQN, {
   message:
     'A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerDeliveryLimitError extends LoopDetectedError {}

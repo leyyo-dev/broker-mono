@@ -1,5 +1,6 @@
 import { BadGatewayError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The answer to a hook request of `brokerHookTransport` is not a `HookReply` of `@leyyo/core`: the
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The answer on hook channel {{channel}} is not a hook reply',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class HookReplyInvalidError extends BadGatewayError {}

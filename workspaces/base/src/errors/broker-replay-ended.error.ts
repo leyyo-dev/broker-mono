@@ -1,5 +1,6 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A dead letter that reached a replay after its limit: it is left among the dead letters (the
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerReplayEndedError extends ConflictError {}

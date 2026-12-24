@@ -1,5 +1,6 @@
 import { ErrorDef, ServiceUnavailableError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The schema registry could not be reached, did not answer in time or failed the call (503);
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The schema registry of broker {{connection}} is unavailable ({{op}})',
+  internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaRegistryUnavailableError extends ServiceUnavailableError {}

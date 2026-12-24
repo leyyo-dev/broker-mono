@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A received message has a binary value (Avro, Protobuf) and the broker has nothing that reads it:
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'A message of {{topic}} on broker {{connection}} has a binary value nothing reads',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerValueBinaryError extends UnprocessableContentError {}

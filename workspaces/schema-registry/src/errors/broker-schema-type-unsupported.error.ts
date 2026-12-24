@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The schema a received message names cannot be used for its payload (422): a JSON payload whose
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'The schema {{schemaId}} of {{topic}} ({{schemaType}}) cannot be used for its payload',
+  internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaTypeUnsupportedError extends UnprocessableContentError {}

@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_AWS_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A message of an SQS queue is not the SNS envelope the broker publishes (a raw delivery, a body
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'A message of group {{group}} is not an SNS envelope ({{reason}})',
+  internalParams: BROKER_AWS_INTERNAL_PARAMS,
 })
 export class BrokerEnvelopeInvalidError extends UnprocessableContentError {}

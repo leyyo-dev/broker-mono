@@ -1,5 +1,6 @@
 import { ErrorDef, TooManyRequestsError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * The broker throttled a call or a quota of it was reached: too many requests, a full queue of the
@@ -8,5 +9,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'Broker {{connection}} refused the call: a limit was reached ({{op}})',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerQuotaError extends TooManyRequestsError {}

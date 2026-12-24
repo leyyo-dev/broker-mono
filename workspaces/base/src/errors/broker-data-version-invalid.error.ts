@@ -1,5 +1,6 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
 import { FQN } from '../namespace.ts';
+import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /**
  * A consumed message carries a `data-version` that is not a whole number of 1 or more; trying it
@@ -7,5 +8,6 @@ import { FQN } from '../namespace.ts';
  */
 @ErrorDef(FQN, {
   message: 'A message of {{topic}} on broker {{connection}} has an invalid data-version',
+  internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerDataVersionInvalidError extends UnprocessableContentError {}
