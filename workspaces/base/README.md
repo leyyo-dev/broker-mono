@@ -590,6 +590,17 @@ brokerPayloadChecks.attach('main', check);
   `@leyyo/core` (503) is a failed try, tried again like a failing handler; any other rejection
   sends the message to the dead letters without a further try, as a `ValidationError` of the
   handler does. A dead letter is not checked (broker-t521).
+- `binary` (optional) is for a check that writes some events in a binary format such as Avro:
+  `has(topic, dataVersion)` names them, `encode` gives the bytes and the `content-type` of a message
+  after `outgoing` took it, and `decode` reads a received binary value in the place of `incoming`,
+  also of a dead letter (broker-t572, broker-t573).
+- A driver carries bytes or it does not (`canCarryBytes`): the memory broker, Kafka, RabbitMQ, NATS
+  JetStream, Pub/Sub and Service Bus do; SNS and SQS carry text, so there such an event is
+  `leyyo.broker.unsupported-bytes`, at start (`prepare` gets a `carrier` with `checkBytes`) and at
+  the publish. With CloudEvents in structured mode it is `leyyo.broker.structured-bytes`.
+- A received value is bytes when it begins with a control character no JSON text begins with
+  (`wireValueTool.read`), else text. Bytes nothing reads are `BrokerValueBinaryError` (422), to the
+  dead letters byte by byte (broker-t578).
 - Leyyo's own topics (`leyyo.*`, the hook transport) are outside the check. In an isolated worker
   a publish goes to the main thread, where the check runs.
 - `brokers.$testReset()` forgets the checks.
@@ -848,7 +859,7 @@ export default {
 - **`Subscription.deliver(topic, messages, { retryMode? })`** does the same on a consumer of
   `subscribe({ mode: 'push' })`. `Subscription.topics` names the topics a consumer reads.
 - **The messages** are `WireMessage`s built by the host from the platform's: `value` the JSON body
-  as text, `headers` a record of strings (a `correlation-id` header gives the message's context its
+  as text (bytes for a binary format; `wireValueTool.read(body)` tells them apart), `headers` a record of strings (a `correlation-id` header gives the message's context its
   correlation id, otherwise a new one is made), `key` and `messageId` text, `deliveryCount` an
   integer from 1. Every field is checked, not trusted. `WireMessage` is a stable public contract.
 - **Each message is handled as a pulled one**: its context, `@Input` (data that is not JSON or does
@@ -1278,6 +1289,7 @@ The error classes the package defines.
 | `BrokerReplayEndedError`        | 409    | `ConflictError`             | The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays               |
 | `BrokerTimeoutError`            | 504    | `GatewayTimeoutError`       | Broker {{connection}} did not finish the call in time ({{op}})                                  |
 | `BrokerUnavailableError`        | 503    | `ServiceUnavailableError`   | Broker {{connection}} is unavailable ({{op}})                                                   |
+| `BrokerValueBinaryError`        | 422    | `UnprocessableContentError` | A message of {{topic}} on broker {{connection}} has a binary value nothing reads                |
 | `HookReplyInvalidError`         | 502    | `BadGatewayError`           | The answer on hook channel {{channel}} is not a hook reply                                      |
 | `HookRequestTimeoutError`       | 504    | `GatewayTimeoutError`       | No answer on hook channel {{channel}} within {{timeoutMs}} ms                                   |
 
@@ -1322,7 +1334,9 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.replay.invalid-argument` | broker.replay needs the topic whose dead letters go back / broker.replay does not take \<arg>                                                                                                                            |
 | `leyyo.broker.request-inbound`         | \<driver> (\<name>) opens a client per request, so subscribe cannot pull on it / The listener \<entry.name> consumes on \<entry.broker>, which opens a client per request                                                |
 | `leyyo.broker.reserved-header`         | The broker writes this header                                                                                                                                                                                            |
+| `leyyo.broker.structured-bytes`        | A CloudEvent in structured mode does not hold a binary payload                                                                                                                                                           |
 | `leyyo.broker.unknown-topic`           | The consumer \<group> does not read \<topic>                                                                                                                                                                             |
+| `leyyo.broker.unsupported-bytes`       | \<driver> (\<name>) carries text only, not the binary payload of \<topic>                                                                                                                                                |
 | `leyyo.broker.unsupported-scope`       | \<driver> (\<name>) does not run with the connection scope \<scope>                                                                                                                                                      |
 | `leyyo.broker.worker-call`             | A broker in an isolated worker does not \<call>                                                                                                                                                                          |
 

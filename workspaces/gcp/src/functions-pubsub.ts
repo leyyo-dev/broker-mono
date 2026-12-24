@@ -4,6 +4,7 @@ import {
   BrokerUnavailableError,
   listeners,
   type RetryMode,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 
@@ -139,7 +140,7 @@ class FunctionsPubsub {
     const attempt = body.deliveryAttempt;
     return {
       ...(key === undefined ? {} : { key }),
-      value: Buffer.from(body.message.data ?? '', 'base64').toString('utf8'),
+      value: wireValueTool.read(Buffer.from(body.message.data ?? '', 'base64')),
       headers,
       ...(body.message.messageId === undefined ? {} : { messageId: body.message.messageId }),
       ...(typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt > 0

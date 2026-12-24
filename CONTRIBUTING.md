@@ -135,9 +135,17 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   (`GET /schemas/ids/{id}/subjects`), `schemaRegistryMetrics` holds the
   `broker_schema_registry_*` metrics (labels: `connection`, `op`, `cache`, `kind` only), and
   `attach()` registers the health check `broker-schema-registry-<name>`, not critical.
+- Binary payloads (design 31): `WireMessage.value` is a text or bytes. A driver that carries bytes
+  sets `canCarryBytes`, sends `wireValueTool.write(value)` and gives `wireValueTool.read(body)`; one
+  that does not sends `this.textOf(topic, message)`, never a base64 text. `brokerSuite` checks both
+  (broker-t572). The formats live in `workspaces/schema-registry`: `PayloadShaper` reads the shape
+  of a payload from its inlined JSON Schema, `AvroFormat` and `ProtobufFormat` write its schema and
+  its bytes, `PayloadFitter` refuses what an encoder would drop or round, `SchemaFrame` is the
+  wire format of a registry (`confluentFrame`, `glueFrame`) and `SchemaRegistryApi` the registry
+  itself (`SchemaRegistryClient`, `GlueRegistryClient` under `src/glue/`, the entry `/glue`).
 - The Confluent wire format is the Kafka driver's own (`src/schema-id-frame.ts`,
   `shouldFrameSchemaId`): `send` and `PartitionReader` move the id between the `schema-id`
-  header and the first five bytes of the value. `WireMessage.value` stays a text and the base
+  header and the first five bytes of a JSON value, and leave a binary one as it is; the base
   and the other drivers know nothing of it; the driver names the header itself, since it does
   not depend on `@leyyo/broker-schema-registry` (which depends on the driver only in its tests).
 - Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its

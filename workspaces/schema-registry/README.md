@@ -34,6 +34,9 @@
 🟩 broker
 🟩 schema-registry
 🟩 json-schema
+🟩 avro
+🟩 protobuf
+🟩 aws-glue
 🟩 experimental
 
 🟦 typescript
@@ -46,25 +49,26 @@ Stability: experimental — 0.x, no stability promise yet.
 # @leyyo/broker-schema-registry
 
 A schema registry for the events of `@leyyo/broker`: the JSON Schema of the DTO of every event is
-registered through the **Confluent Schema Registry REST API**, every message carries the id of its
-schema in the `Schema-Id` header, a payload that does not fit its DTO is refused before it is
-sent, a consumer may check each payload against the schema its id names (and refuses an id of
-another event), and a pipeline asks the registry before a deploy whether a changed DTO breaks its
-consumers. On Kafka the id may travel in the Confluent wire format instead, so Confluent's JSON
-Schema serializers and deserializers read and write the same messages.
+registered through the **Confluent Schema Registry REST API** or in **AWS Glue**, every message
+carries the id of its schema in the `Schema-Id` header, a payload that does not fit its DTO is
+refused before it is sent, a consumer may check each payload against the schema its id names (and
+refuses an id of another event), and a pipeline asks the registry before a deploy whether a
+changed DTO breaks its consumers. The same DTOs may be written as **Avro** or **Protobuf**
+instead of JSON (`format`), in the wire format of the registry, so the serializers and
+deserializers of other languages read and write the same messages.
 
 | Registry                                    | Address                                        |
 | ------------------------------------------- | ---------------------------------------------- |
 | Confluent Schema Registry, Confluent Cloud  | `https://registry.example.com`                 |
 | Apicurio Registry 2 / 3 (its `ccompat` API) | `https://registry.example.com/apis/ccompat/v7` |
 | Redpanda, Karapace (the same API)           | their schema registry address                  |
-| AWS Glue Schema Registry                    | not supported: it has an API of its own        |
-
-JSON Schema only. Avro and Protobuf are not written or read (see "What it does not do").
+| AWS Glue Schema Registry                    | `GlueSchemaRegistry`, see "AWS Glue"           |
 
 ```bash
 npm install @leyyo/broker @leyyo/broker-schema-registry @leyyo/doc @leyyo/http @leyyo/rule-zod
 npm install @leyyo/http-fetch   # or another provider of @leyyo/http
+npm install avsc          # only with format avro
+npm install protobufjs    # only with format protobuf
 ```
 
 ## Setup
@@ -186,16 +190,16 @@ it later); the id the service itself registered for the event is not asked about
 (broker-t549, broker-t555). A consumer with its own `subjectOf` must name the subjects as the
 producers do.
 
-| The message                                   | What happens                                                                                                          |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| fits its schema                               | the handler runs                                                                                                      |
-| does not fit                                  | `ValidationError` of `@leyyo/core` (422, one item per broken rule with its path); to `<topic>.dlq`, no further try    |
-| names an id the registry does not know        | `BrokerSchemaUnknownError` (422); to the dead letters, no further try; the id is not asked again for 5 minutes        |
-| names a schema of another subject             | `BrokerSchemaForeignError` (422); to the dead letters, no further try                                                 |
-| names a schema that is Avro or Protobuf       | `BrokerSchemaTypeUnsupportedError` (422); to the dead letters, no further try                                         |
-| has a `schema-id` that is no positive integer | `BrokerSchemaIdInvalidError` (422); to the dead letters, no further try                                               |
-| has no `schema-id`                            | the handler runs (a publisher outside the registry); with `isRequired`, `BrokerSchemaIdInvalidError`                  |
-| its schema cannot be read, the registry down  | `BrokerSchemaRegistryUnavailableError` (503): a failed try, tried again like a failing handler, then the dead letters |
+| The message                                     | What happens                                                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| fits its schema                                 | the handler runs                                                                                                      |
+| does not fit                                    | `ValidationError` of `@leyyo/core` (422, one item per broken rule with its path); to `<topic>.dlq`, no further try    |
+| names an id the registry does not know          | `BrokerSchemaUnknownError` (422); to the dead letters, no further try; the id is not asked again for 5 minutes        |
+| names a schema of another subject               | `BrokerSchemaForeignError` (422); to the dead letters, no further try                                                 |
+| is JSON and names an Avro or Protobuf schema    | `BrokerSchemaTypeUnsupportedError` (422); to the dead letters, no further try                                         |
+| has a `schema-id` that is no id of the registry | `BrokerSchemaIdInvalidError` (422); to the dead letters, no further try                                               |
+| has no `schema-id`                              | the handler runs (a publisher outside the registry); with `isRequired`, `BrokerSchemaIdInvalidError`                  |
+| its schema cannot be read, the registry down    | `BrokerSchemaRegistryUnavailableError` (503): a failed try, tried again like a failing handler, then the dead letters |
 
 A refused message goes the broker's normal way to the dead letters, with the name of its error in
 `dlq-error`; the consumer keeps running. Dead letters themselves are not checked, so they can be
@@ -224,6 +228,131 @@ way (broker-t529).
 `full`, `full-transitive` or `none`. Without it the registry's own setting stays: Confluent's
 registry starts with `BACKWARD`, Apicurio's with none (broker-t524, broker-t530).
 
+## Avro and Protobuf
+
+```ts
+BrokerSchemaRegistry.create().configure({ url, format: 'avro' }).attach(); // every event
+// or BROKER_SCHEMA_REGISTRY_FORMAT=avro
+BrokerSchemaRegistry.create()
+  .configure({ url, formatOf: (topic) => (topic.startsWith('billing.') ? 'protobuf' : undefined) })
+  .attach(); // some of them, the others as `format` says
+```
+
+The Avro or the Protobuf schema is made from the same JSON Schema of the DTO, registered with its
+type, and the payload is written in its bytes. Producers and listeners stay as they are: a handler
+gets the data in the form a JSON message would have given it (broker-t573, broker-t574). JSON
+stays the default, and nothing about it changes.
+
+**On the wire** the value is the wire format of Confluent: the magic byte `0`, the id as four
+big-endian bytes, for Protobuf the index of the message (always the first of its schema, the
+byte `0`), the payload. The id is there only; no `Schema-Id` header is written. `content-type` is
+`application/avro` or `application/protobuf`.
+
+| In the DTO                   | Avro                              | Protobuf (proto3)                           |
+| ---------------------------- | --------------------------------- | ------------------------------------------- |
+| a text, an enum, a literal   | `string`                          | `string`                                    |
+| an integer                   | `long`                            | `int64`                                     |
+| any other number             | `double`                          | `double`                                    |
+| a boolean                    | `boolean`                         | `bool`                                      |
+| a DTO class                  | `record`                          | `message`                                   |
+| a list, a record of values   | `array`, `map`                    | `repeated`, `map<string, …>`                |
+| `T \| undefined`             | `["null", T]` with default `null` | `optional T`; a list or a record is refused |
+| `T \| null`                  | `["null", T]`                     | refused: Protobuf has no `null`             |
+| a list of lists              | an `array` of `array`             | refused                                     |
+| `unknown`, `object`, a tuple | refused                           | refused                                     |
+| a union of several types     | refused                           | refused                                     |
+| `T \| null \| undefined`     | refused: both would be `null`     | refused                                     |
+
+- **A field without a faithful form ends the start** with the developer error
+  `leyyo.broker.schema.unmapped-field`, which names the field (`lines[].extra`), before the
+  registry is asked for anything (broker-t575). Without `BrokerHost` the first publish says it.
+- **What the schema does not say**: lengths, patterns, formats and the values of an enum. They
+  are still checked: a payload is checked against the JSON Schema of the DTO before it is
+  written, and a handler's `@Input` checks what it gets. A date is a text (ISO 8601).
+- **A payload the schema has no place for** is `BrokerSchemaPayloadUnfitError` (422) with the path
+  of the value and nothing is sent: a field the DTO does not declare, a number that is no exact
+  integer, half a surrogate pair. An encoder alone would drop the first and change the others
+  (broker-t576). The largest integer is 2^53 - 2 in Avro (`avsc`) and 2^53 - 1 in Protobuf.
+- **Protobuf fields that are required** come back with the empty value of their type when a
+  producer left them out, as proto3 says.
+- **Names.** The record is named after the topic (`orders.order-created` -> `OrderCreated` in
+  `orders`), a nested one after its place (`OrderCreated_lines`), never after a class.
+- **Protobuf field numbers** are made from the name of the field, so adding, removing or moving a
+  field of the DTO never moves the number of another one. A renamed field is another field.
+  `fieldNumberOf: (topic, path) => number | undefined` gives numbers of your own, for a schema that
+  exists already or a renamed field that keeps its number; two fields with one number are
+  `leyyo.broker.schema.field-number` at start.
+- **Reading** takes the schema the id names from the registry, whoever wrote the message: Avro,
+  Protobuf (a nested message, enums by name, the types of Google's `google/protobuf/*`), and JSON a
+  serializer framed. `bytes` come as base64, a logical type of Avro as the value under it, a
+  64-bit integer past 2^53 - 1 is refused. What cannot be read is
+  `BrokerSchemaPayloadUnreadableError` (422), to the dead letters untried (broker-t577). The schema
+  is the writer's; there is no projection onto the reader's schema, the handler's `@Input` decides.
+  With `shouldValidate` the id must be one of the subject. A schema that refers to others
+  (references) is `BrokerSchemaTypeUnsupportedError`.
+- **Dead letters** keep their bytes, and a replay sends them as they came (broker-t572).
+
+| Broker                                           | Carries bytes                                                                           |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Kafka, RabbitMQ, NATS JetStream, Pub/Sub, memory | yes                                                                                     |
+| Service Bus                                      | yes; the trigger of Azure Functions needs `dataType: 'binary'`                          |
+| SNS and SQS                                      | no: their messages are text. `leyyo.broker.unsupported-bytes` at start and at a publish |
+
+CloudEvents in structured mode hold JSON data only: `leyyo.broker.structured-bytes`. The binary
+mode works.
+
+`avsc` and `protobufjs` are optional peers, loaded by the first event that needs one
+(`leyyo.broker.schema.no-library` when it is missing). Both make functions from text (`new
+Function`), so a process started with `--disallow-code-generation-from-strings` cannot use them.
+
+## AWS Glue
+
+```bash
+npm install @aws-sdk/client-glue @leyyo/cloud-aws
+```
+
+```ts
+import {
+  GLUE_SCHEMA_REGISTRY_CONFIG,
+  GlueSchemaRegistry,
+} from '@leyyo/broker-schema-registry/glue';
+
+GlueSchemaRegistry.create().configure(GLUE_SCHEMA_REGISTRY_CONFIG).attach();
+```
+
+It does what `BrokerSchemaRegistry` does, with the schemas, the ids and the wire format of Glue
+(broker-t581, broker-t582, broker-t583):
+
+- A subject is a schema of Glue named after the topic, as the serializers of AWS name it, and
+  `<topic>.v<n>` for a later data version. A schema that does not exist is created with
+  `compatibility`, else `BACKWARD`; the registry itself must exist.
+- The id is the UUID of the schema version. JSON messages carry it in the `Schema-Id` header and stay
+  plain JSON; Avro and Protobuf values begin with the header of Glue: the byte `3`, the compression
+  byte, the UUID, for Protobuf the place of the message by name. Values are written uncompressed
+  and read with or without zlib. A JSON message the serializers of AWS framed is read; ours are
+  not framed, so a deserializer of AWS does not read them.
+- Glue reads JSON Schema up to draft-07, so a JSON Schema is registered in that dialect.
+- **Glue cannot compare a schema without registering it.** `compatibility()` and the task without
+  `--register` are `leyyo.broker.schema.no-comparison`; with `--register` an incompatible schema
+  fails the task, and Glue keeps the failed version.
+
+| Option                                     | Environment                                                    | Default              |
+| ------------------------------------------ | -------------------------------------------------------------- | -------------------- |
+| `registry`                                 | `BROKER_GLUE_SCHEMA_REGISTRY_REGISTRY`                         | `default-registry`   |
+| `endpoint`                                 | `BROKER_GLUE_SCHEMA_REGISTRY_ENDPOINT`, `AWS_ENDPOINT_URL`     | the region's         |
+| `timeoutMs`                                | `BROKER_GLUE_SCHEMA_REGISTRY_TIMEOUT_MS`                       | `10000`              |
+| `insecure.reason`                          | `BROKER_GLUE_SCHEMA_REGISTRY_INSECURE_REASON`                  |                      |
+| `region` and the credentials               | `BROKER_GLUE_SCHEMA_REGISTRY_REGION`, ... (`@leyyo/cloud-aws`) | the chain of the SDK |
+| `shouldRegister` to `maxSchemas`, `format` | `BROKER_GLUE_SCHEMA_REGISTRY_SHOULD_REGISTER`, ...             | as below             |
+
+A service that registers needs `glue:RegisterSchemaVersion`, `glue:CreateSchema`,
+`glue:GetSchemaVersion` and `glue:GetRegistry`, with `compatibility` also `glue:GetSchema` and
+`glue:UpdateSchema`; with `shouldRegister: false` `glue:GetSchemaByDefinition`,
+`glue:GetSchemaVersion` and `glue:GetRegistry`.
+
+Not run against AWS: the tests use the real SDK against a fake of the service, and the wire format
+follows the source of the serializers of AWS.
+
 ## Before a deploy
 
 ```bash
@@ -235,12 +364,18 @@ leyyo run broker.schema-check --register         # and registers the compatible 
 The task asks the registry whether the schema of every event of the build keeps the compatibility
 of its subject, against its latest schema; it prints one line per event and fails with
 `BrokerSchemaIncompatibleError` when one does not. It registers and changes nothing without
-`--register` (broker-t528, broker-t531). The same from code:
+`--register` (broker-t528, broker-t531).
+
+From a build or a script, once the modules of the application are loaded (broker-t579):
 
 ```ts
-const results = await schemaRegistryChecks.find('main')?.compatibility(producers.events());
-// [{ topic, dataVersion, subject, isCompatible, isNew, messages }]
+const result = await schemaRegistryBuild.run({ broker: 'main', mode: 'check' });
+// { broker, mode, isCompatible, events: [{ topic, dataVersion, subject, format, schema, compatibility }] }
 ```
+
+`mode` is `schemas` (the default: the schemas as text, no call of the registry), `check`, or
+`register` (which registers nothing when one is incompatible, and adds the `id` of each event). It
+prints nothing, and an incompatible schema is an answer, not an error.
 
 **Services without a write grant.** With `shouldRegister: false` a service only looks the id of
 its schema up (`POST /subjects/{subject}`), so its credentials need no write grant; the pipeline
@@ -261,10 +396,13 @@ registers with `--register`. A schema the registry lacks then ends the start wit
 | `shouldValidate`         | `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE`          | `false`  | checks received messages against the schema of their id, which must be of their subject |
 | `shouldValidateOutgoing` | `BROKER_SCHEMA_REGISTRY_SHOULD_VALIDATE_OUTGOING` | `true`   | checks the payload of a declared event against its schema before it is sent             |
 | `isRequired`             | `BROKER_SCHEMA_REGISTRY_IS_REQUIRED`              | `false`  | refuses a publish without a declared event and a received message without `schema-id`   |
+| `format`                 | `BROKER_SCHEMA_REGISTRY_FORMAT`                   | `json`   | how payloads are written: `json`, `avro` or `protobuf`                                  |
 | `compatibility`          | `BROKER_SCHEMA_REGISTRY_COMPATIBILITY`            |          | the mode set on every subject at start                                                  |
 | `maxSchemas`             | `BROKER_SCHEMA_REGISTRY_MAX_SCHEMAS`              | `1000`   | the most schemas a consumer keeps by id                                                 |
 | `insecure.reason`        | `BROKER_SCHEMA_REGISTRY_INSECURE_REASON`          |          | why a plain `http://` address off loopback is fine (the transport policy of the core)   |
 | `subjectOf`              | code only                                         |          | the subject of a topic and data version                                                 |
+| `formatOf`               | code only                                         |          | the format of one topic and data version; `undefined` leaves it to `format`             |
+| `fieldNumberOf`          | code only                                         |          | the Protobuf number of a field by its path; `undefined` leaves it to its name           |
 
 The section is read only when a setup uses its token (`onDemand`); the address and the
 credentials are sealed, the password and the token are secrets of the config engine (masked in
@@ -293,32 +431,34 @@ BrokerSchemaRegistry.create().configure({ client: 'registry' }).attach();
 
 ## Errors
 
-| Error                                     | Status | When                                                                      |
-| ----------------------------------------- | ------ | ------------------------------------------------------------------------- |
-| `BrokerSchemaRegistryUnavailableError`    | 503    | the registry cannot be reached, timed out or answered an error status     |
-| `BrokerSchemaRegistryAuthenticationError` | 500    | the registry refused the credentials or a grant (401, 403)                |
-| `BrokerSchemaIncompatibleError`           | 409    | a schema breaks the compatibility of its subject                          |
-| `BrokerSchemaUnknownError`                | 422    | an id, or with `shouldRegister: false` a schema, the registry lacks       |
-| `BrokerSchemaForeignError`                | 422    | the id of a message names a schema of another subject                     |
-| `BrokerSchemaIdInvalidError`              | 422    | a message without a valid `schema-id`                                     |
-| `BrokerSchemaTypeUnsupportedError`        | 422    | the schema of an id is Avro or Protobuf, or a JSON Schema zod cannot read |
-| `ValidationError` of `@leyyo/core`        | 422    | a payload does not fit the schema of its id, or of its event on publish   |
+| Error                                     | Status | When                                                                                         |
+| ----------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `BrokerSchemaRegistryUnavailableError`    | 503    | the registry cannot be reached, timed out or answered an error status                        |
+| `BrokerSchemaRegistryAuthenticationError` | 500    | the registry refused the credentials or a grant (401, 403)                                   |
+| `BrokerSchemaIncompatibleError`           | 409    | a schema breaks the compatibility of its subject                                             |
+| `BrokerSchemaUnknownError`                | 422    | an id, or with `shouldRegister: false` a schema, the registry lacks                          |
+| `BrokerSchemaForeignError`                | 422    | the id of a message names a schema of another subject                                        |
+| `BrokerSchemaIdInvalidError`              | 422    | a message without a valid `schema-id`                                                        |
+| `BrokerSchemaTypeUnsupportedError`        | 422    | the schema of an id cannot be used for the payload: another type, or one that cannot be read |
+| `BrokerSchemaPayloadUnfitError`           | 422    | a payload has something its Avro or Protobuf schema has no place for (publish)               |
+| `BrokerSchemaPayloadUnreadableError`      | 422    | bytes that cannot be read with the schema of their id (consume); `reason` says why           |
+| `ValidationError` of `@leyyo/core`        | 422    | a payload does not fit the schema of its id, or of its event on publish                      |
 
 Params: `connection` (the broker), `topic`, `subject` or `schemaId`, `op` (`register`, `lookup`,
 `read`, `subjects`, `compatibility`, `config`, `ping`), and for the unavailable error `reason` (`error-status`,
 `unexpected-answer`) with `status`. Developer errors: `leyyo.broker.schema.configured`,
 `.not-configured`, `.attached`, `.no-address`, `.two-credentials`,
 `.no-password`, `.no-type`, `.two-types`, `.undeclared-event`, `.refused-schema` (the registry's
-422: it cannot read the schema or does not know the type `JSON`),
+422: it cannot read the schema or does not know its type), `.unmapped-field`, `.field-number`,
+`.no-library`, `.id-unframed`, `.no-comparison`, `leyyo.broker.schema.build.no-registry`,
 `leyyo.broker.schema.check.invalid-argument`, `leyyo.broker.schema.check.no-registry`.
 
 ## Edge cases
 
-- **Messages of other producers.** A consumer with `shouldValidate` reads the id from the
-  `schema-id` header. A message of a Confluent serializer carries its id in the first five bytes of
-  the value (the magic byte and the id), not in a header: without the wire format option below
-  the broker cannot read such a value as JSON, and it goes to the dead letters as any value that
-  is no JSON.
+- **Messages of other producers.** A consumer reads the id of a JSON message from the `schema-id`
+  header. A value in the wire format of the registry (the magic byte and the id) is read by its
+  schema, on every driver that carries bytes, also without `shouldValidate`; without a schema
+  registry attached such a value is `BrokerValueBinaryError`, to the dead letters.
 - **Other consumers.** A consumer that is not Leyyo reads plain JSON and may ignore the header, or
   read the schema of its id from the registry itself. A Confluent deserializer expects the five
   bytes: see the wire format option below.
@@ -389,9 +529,9 @@ BrokerSchemaRegistry.create().configure(BROKER_SCHEMA_REGISTRY_CONFIG).attach();
   An id that is no integer of 1 to 2147483647 is `leyyo.broker.kafka.schema-id-unframed`.
 - The subject of data version 1 is `<topic>-value`, the `TopicNameStrategy` of Confluent's
   serializers, so both sides find the same schema.
-- It is the Kafka driver's only: the other drivers have no such convention, and their values
-  stay plain JSON. The value stays a text inside the broker (`WireMessage.value`); only the
-  driver sees bytes, since the payload behind the five bytes is the JSON text itself.
+- It is for JSON and the Kafka driver only: the other drivers have no such convention, and their
+  JSON values stay plain. Avro and Protobuf values always have the wire format, on every driver,
+  whatever this option says (broker-t584, broker-t585).
 
 Verified on Apache Kafka 4.1 and Apicurio Registry 3.4.1 with the bytes the format documents
 (broker-t556); no serializer of Confluent's own was run against it.
@@ -434,13 +574,11 @@ The calls also show in the metrics of `@leyyo/http` (`http_client_requests_total
 
 ## What it does not do
 
-- **Avro and Protobuf** (2026-12-23): the DTOs are classes of `@leyyo/core`, and their JSON
-  Schema comes from `@leyyo/doc` without a second source of truth. Avro and Protobuf need a
-  mapping from the DTO that loses what they cannot say (validators such as lengths, patterns and
-  formats, unions told apart by a field), and a binary payload that no driver carries today
-  (`WireMessage.value` is a text; the wire format above needs none, its payload is JSON).
-- **The Confluent wire format on other drivers** than Kafka.
-- **AWS Glue Schema Registry**: another API.
+- **The Confluent wire format for JSON on other drivers** than Kafka.
+- **The reader's schema**: a payload is read with the schema it was written with, never resolved
+  onto the consumer's (Avro's schema resolution); a missing field is up to the handler's `@Input`.
+- **Avro logical types and enums, Protobuf enums and timestamps in the schemas it makes**: such
+  fields are texts there.
 - **Schema references** between subjects: a nested DTO is written into the schema of its event,
   not registered under a subject of its own (a reference is a name too, and a rename would change
   it). Apicurio Registry 3.4.1 takes references through its `ccompat` API (run by hand,
@@ -455,15 +593,21 @@ The calls also show in the metrics of `@leyyo/http` (`http_client_requests_total
 - `schemaRegistryChecks`: `find(broker = 'main')`, the check of a broker.
 - `brokerSchemaCheckTask`: the task `broker.schema-check`.
 - `BROKER_SCHEMA_REGISTRY_CONFIG`, `BrokerSchemaRegistryConfig`, `SCHEMA_ID_HEADER`,
-  `SchemaCompatibilityItems`, and the seven error classes.
+  `SchemaCompatibilityItems`, `SchemaFormatItems`, `SchemaBuildModeItems`, and the nine error
+  classes.
+- `schemaRegistryBuild`: the schemas for a build, see "Before a deploy".
+- `@leyyo/broker-schema-registry/glue`: `GlueSchemaRegistry`, `GLUE_SCHEMA_REGISTRY_CONFIG`,
+  `GlueSchemaRegistryConfig`, `GlueSchemaRegistryOptions`.
 - `schemaRegistryMetrics`: the metrics above.
 
 Types: `BrokerSchemaRegistryOptions`, `SchemaRegistryCheck` (`name`, `prepare(events)`,
-`register(events)`, `compatibility(events)`, `health()`, `idOf(topic, dataVersion)`,
+`register(events)`, `compatibility(events)`, `schemas(events)`, `canCompare`, `health()`, `idOf(topic, dataVersion)`,
 `subjectOf(topic, dataVersion)`, and `outgoing` / `incoming` of `BrokerPayloadCheck`),
 `SchemaRegistryChecks`, `SchemaRegistryEvent`, `SchemaRegistryHealth`, `SchemaRegistryMetrics`,
 `SchemaRegistryFailure`, `SchemaCompatibilityResult`, `SchemaCompatibility`,
-`BrokerSchemaCheckTask`.
+`BrokerSchemaCheckTask`, `SchemaRegistryCheckOptions`, `SchemaRegistryCheckConfig`, `SchemaFormat`,
+`SchemaId`, `EventSchema`, `SchemaRegistryBuild`, `SchemaBuildOptions`, `SchemaBuildResult`,
+`SchemaBuildEvent`, `SchemaBuildMode`.
 
 Without `BrokerHost` (no lifecycle), call `await check.prepare(producers.events())` yourself to
 register at start; otherwise each event is registered by its first publish.
@@ -472,11 +616,11 @@ register at start; otherwise each event is registered by its first publish.
 
 The unit tests run on a fake of the REST API behind `MemoryHttpClientProvider` of `@leyyo/http`
 (broker-t523 to broker-t529, broker-t549 to broker-t553). The tests of a real registry
-(broker-t530, broker-t531, broker-t555) run when `BROKER_SCHEMA_REGISTRY_URL` is set: the
+(broker-t530, broker-t531, broker-t555, broker-t580 for Avro and Protobuf) run when `BROKER_SCHEMA_REGISTRY_URL` is set: the
 container `ly-schema-registry` of leyyo/docker-compose (Apicurio Registry 3.4.1,
 `http://127.0.0.1:38089/apis/ccompat/v7`; `test-containers/README.md` gives its values), last run
-on 2026-12-23. The wire format test (broker-t556) needs `BROKER_KAFKA_BROKERS` too (`ly-kafka`,
-Apache Kafka 4.1), and uses the Kafka driver of this repository. Each run uses subjects, topics
+on 2026-12-24. The wire format tests (broker-t556, broker-t585) need `BROKER_KAFKA_BROKERS` too (`ly-kafka`,
+Apache Kafka 4.1), and use the Kafka driver of this repository. Each run uses subjects, topics
 and groups of its own and deletes them.
 Confluent's own registry was not run: the fake follows its documented answers (404 for the
 comparison with an unknown subject, where Apicurio answers `is_compatible: true`).

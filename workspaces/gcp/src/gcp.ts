@@ -14,6 +14,7 @@ import {
   type BrokerTopicCache,
   type WireConsumer,
   type WireConsumerOptions,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 import type {
@@ -319,6 +320,9 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     await this._ready().getTopics({ pageSize: 1, autoPaginate: false });
   }
 
+  /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const target = this._topicOf(topic);
     const isOrdered = this._isOrdered();
@@ -326,7 +330,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
       const orderingKey = m.key ?? topic;
       try {
         await target.publishMessage({
-          data: Buffer.from(m.value, 'utf8'),
+          data: wireValueTool.write(m.value),
           attributes: {
             ...m.headers,
             ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }),
@@ -571,7 +575,7 @@ export class BrokerGcp extends BrokerBase<GooglePubSubClient, BrokerGcpOptions> 
     try {
       await options.onMessage(topic, {
         ...(key === undefined ? {} : { key }),
-        value: message.data.toString('utf8'),
+        value: wireValueTool.read(message.data),
         headers,
         messageId: message.id,
         // Counted by the server only for a subscription with a dead-letter policy; 0 otherwise.

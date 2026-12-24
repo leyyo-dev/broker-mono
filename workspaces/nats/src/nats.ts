@@ -21,6 +21,7 @@ import {
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 import type { NatsConnection, NodeConnectionOptions } from '@nats-io/transport-node';
@@ -440,6 +441,9 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
         : undefined;
   }
 
+  /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { js } = this._ready();
     const { headers: natsHeaders } = await natsLibrary.transport();
@@ -790,7 +794,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       await options.onMessage(topic, {
         leaseLost: lease.signal,
         ...(key === undefined ? {} : { key }),
-        value: message.string(),
+        value: wireValueTool.read(message.data),
         headers,
         messageId: messageId ?? `${message.info.stream}:${String(message.seq)}`,
         // Counted by the server, the first delivery included.

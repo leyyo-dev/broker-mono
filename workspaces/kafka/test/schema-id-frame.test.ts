@@ -30,8 +30,8 @@ afterEach(() => {
 async function readOf(
   isFramed: boolean,
   values: readonly (Buffer | null)[],
-): Promise<{ value: string; headers: Readonly<Record<string, string>> }[]> {
-  const got: { value: string; headers: Readonly<Record<string, string>> }[] = [];
+): Promise<{ value: string | Uint8Array; headers: Readonly<Record<string, string>> }[]> {
+  const got: { value: string | Uint8Array; headers: Readonly<Record<string, string>> }[] = [];
   const reader = new PartitionReader(
     {
       pause: () => undefined,
@@ -44,7 +44,10 @@ async function readOf(
       topics: ['orders.order-created'],
       fromBeginning: false,
       isBroadcast: false,
-      onMessage: (_topic: string, wire: { value: string; headers: Record<string, string> }) => {
+      onMessage: (
+        _topic: string,
+        wire: { value: string | Uint8Array; headers: Record<string, string> },
+      ) => {
         got.push({ value: wire.value, headers: wire.headers });
         return Promise.resolve();
       },
@@ -110,12 +113,12 @@ describe.skipIf(IS_DIST)('the Confluent wire format of a Kafka value (broker-11)
     assert.deepEqual(got, [
       { value: '{"orderId":"ö"}', headers: { 'data-version': '1', 'schema-id': '100042' } },
       { value: '{"a":1}', headers: { 'data-version': '1', 'schema-id': '3' } },
-      { value: '\u0000\u0001', headers: { 'data-version': '1', 'schema-id': '3' } },
+      { value: Buffer.from([0, 1]), headers: { 'data-version': '1', 'schema-id': '3' } },
       { value: 'null', headers: { 'data-version': '1', 'schema-id': '3' } },
     ]);
-    // Off (the default): the value is not looked into, a framed one is no JSON for the base.
+    // Off (the default): the frame is left to a payload check, so the value stays its bytes.
     const off = await readOf(false, [framed, Buffer.from('{"a":1}')]);
-    assert.equal(off[0]?.value.startsWith('\u0000'), true);
+    assert.deepEqual(off[0]?.value, framed);
     assert.equal(off[0].headers['schema-id'], '3');
     assert.equal(off[1]?.value, '{"a":1}');
     // The option of the config.
@@ -136,5 +139,21 @@ describe.skipIf(IS_DIST)('the Confluent wire format of a Kafka value (broker-11)
         .$leyyo.options().shouldFrameSchemaId,
       undefined,
     );
+  });
+
+  test('[broker-t584] a value in a binary format goes and comes with its own frame, also with shouldFrameSchemaId: by its content-type, and without one by what follows the id, so bytes are never turned into a broken text', async () => {
+    const avro = Buffer.from([0, 0, 0, 0, 7, 2, 0x7b]);
+    const message = { value: avro, headers: { 'content-type': 'application/avro' } };
+    assert.equal(schemaIdFrame.write(message), message);
+    // Begins like a JSON text after the id, but is no UTF-8.
+    const odd = Buffer.from([0, 0, 0, 0, 7, 0x7b, 0xff]);
+    const [first, second] = await readOf(true, [avro, odd]);
+    assert.deepEqual(first?.value, avro);
+    assert.deepEqual(second?.value, odd);
+    const typed = schemaIdFrame.read({
+      value: Buffer.from([0, 0, 0, 0, 7, 0x30]),
+      headers: { 'content-type': 'application/avro' },
+    });
+    assert.ok(typed.value instanceof Uint8Array);
   });
 });

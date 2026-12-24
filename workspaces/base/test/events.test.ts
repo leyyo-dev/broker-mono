@@ -247,7 +247,7 @@ describe('producer', () => {
       .get(OrderProducer)
       .created({ orderId: 'o-2', amount: 2 }, { key: 'o-2', headers: { tenant: 't-1' } });
     const [sent] = broker.native.get('orders.order-created') ?? [];
-    testMatch.same(JSON.parse(sent?.value ?? ''), { orderId: 'o-2', amount: 2 });
+    testMatch.same(JSON.parse(String(sent?.value ?? '')), { orderId: 'o-2', amount: 2 });
     assert.equal(sent?.key, 'o-2');
     assert.equal(sent.headers['data-version'], '2');
     assert.equal(sent.headers['tenant'], 't-1');

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.99 (2026-12-24)
+
+schema registry: Avro and Protobuf payloads, AWS Glue, schemaRegistryBuild; brokers carry bytes (broker-t572 to broker-t585)
+
 ## 2.0.98 (2026-12-24)
 
 a declared writer is kept apart from the bounded writer cache, so a hook attached later always learns it; the late hook runs in the driver suite

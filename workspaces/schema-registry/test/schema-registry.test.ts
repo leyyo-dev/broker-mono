@@ -172,7 +172,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     assert.deepEqual(headersOf(broker, 'orders.order-noted', SCHEMA_ID_HEADER), [undefined]);
     assert.deepEqual(headersOf(broker, 'orders.order-moved', SCHEMA_ID_HEADER), [undefined]);
     // The payload stays plain JSON.
-    assert.deepEqual(JSON.parse(broker.native.get(CREATED)?.[0]?.value ?? ''), {
+    assert.deepEqual(JSON.parse(String(broker.native.get(CREATED)?.[0]?.value ?? '')), {
       orderId: 'a',
       amount: 1,
     });

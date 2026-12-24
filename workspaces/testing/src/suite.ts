@@ -13,6 +13,7 @@ import {
 import {
   brokerHookReplier,
   brokerHookTransport,
+  brokerPayloadChecks,
   BrokerUnavailableError,
   type BrokerBase,
   type BrokerMessage,
@@ -428,6 +429,80 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
       );
       await sub.stop();
       await deadSub.stop();
+    });
+  });
+
+  describe(`binary payloads`, () => {
+    test(`[broker-t572] a payload of bytes comes back byte for byte, from the dead letters too, where the driver carries bytes; any other driver refuses it by name and sends nothing`, async () => {
+      const name = topic('parcel-sent');
+      used.push(name);
+      // A magic byte, then bytes no text holds.
+      const sent = Uint8Array.from([0, 0, 0, 0, 7, 0xff, 0xfe, 0x80, 0x0d, 0x0a, 0x00, 0xc3]);
+      const decoded: { topic: string; value: number[]; type: string | undefined }[] = [];
+      brokerPayloadChecks.attach(broker.name, {
+        outgoing: () => Promise.resolve({}),
+        incoming: () => Promise.resolve(),
+        binary: {
+          has: (t) => t === name,
+          encode: () => Promise.resolve({ value: sent, contentType: 'application/avro' }),
+          decode: (t, payload) => {
+            decoded.push({
+              topic: t,
+              value: [...payload.value],
+              type: payload.headers['content-type'],
+            });
+            return Promise.resolve({ decoded: true });
+          },
+        },
+      });
+      try {
+        if (!broker.canCarryBytes) {
+          const refused = await broker.publish(name, { data: 1 }).then(
+            () => undefined,
+            (e: unknown) => e,
+          );
+          assert.ok(refused instanceof DeveloperError);
+          assert.equal(refused.message.includes(name), true);
+          assert.equal(
+            testTool.codeOf(() => {
+              broker.$leyyo.checkBytes(name);
+            }),
+            'leyyo.broker.unsupported-bytes',
+          );
+          return;
+        }
+        let isBroken = true;
+        const got: unknown[] = [];
+        const sub = await broker.subscribe({
+          topics: name,
+          purpose: purpose('parcels'),
+          fromBeginning: true,
+          retries: 0,
+          handler: (m) => {
+            if (isBroken) {
+              isBroken = false;
+              return Promise.reject(new DeveloperError('leyyo.broker.test-failure', 'fails'));
+            }
+            got.push(m.data);
+            return Promise.resolve();
+          },
+        });
+        await broker.publish(name, { key: 'k', data: { ignored: true } });
+        await testTool.until(() => decoded.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
+        let moved = 0;
+        const until = Date.now() + waitMs;
+        while (moved < 1 && Date.now() < until) {
+          moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 3000) })).moved;
+        }
+        assert.equal(moved, 1);
+        await testTool.until(() => got.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
+        testMatch.same(got, [{ decoded: true }]);
+        const expected = { topic: name, value: [...sent], type: 'application/avro' };
+        testMatch.same(decoded, [expected, expected]);
+        await sub.stop();
+      } finally {
+        brokerPayloadChecks.$testReset();
+      }
     });
   });
 

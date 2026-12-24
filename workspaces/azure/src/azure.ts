@@ -15,6 +15,7 @@ import {
   type BrokerTopicCache,
   type WireConsumer,
   type WireConsumerOptions,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 import type {
@@ -410,11 +411,14 @@ export class BrokerAzure extends BrokerBase<
         : undefined;
   }
 
+  /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const sender = this._senderOf(topic);
     for (const m of messages) {
       await sender.sendMessages({
-        body: Buffer.from(m.value, 'utf8'),
+        body: wireValueTool.write(m.value),
         messageId: randomUUID(),
         contentType: m.headers['content-type'] ?? 'application/json',
         applicationProperties: {
@@ -732,7 +736,7 @@ export class BrokerAzure extends BrokerBase<
     try {
       await options.onMessage(topic, {
         ...(key === undefined ? {} : { key }),
-        value: Buffer.isBuffer(body) ? body.toString('utf8') : String(body),
+        value: Buffer.isBuffer(body) ? wireValueTool.read(body) : String(body),
         headers,
         ...(message.messageId === undefined ? {} : { messageId: String(message.messageId) }),
         // Service Bus counts the deliveries before this one (locks that ran out, abandons).

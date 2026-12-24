@@ -86,7 +86,8 @@ BrokerKafka.create('events')
   `@leyyo/broker-schema-registry` becomes the magic byte `0` and four big-endian bytes of the id
   in front of the JSON text, and a received value that begins with that byte gives the header
   back; a message without the header and a plain JSON value pass as they are, and a dead letter
-  is framed again (broker-t554, broker-t556). Every producer and consumer of the topic must read
+  is framed again (broker-t554, broker-t556). Avro and Protobuf values have the format with or
+  without the option (broker-t584, broker-t585). Every producer and consumer of the topic must read
   the format. An id that is no integer of 1 to 2147483647 is
   `leyyo.broker.kafka.schema-id-unframed`, a CloudEvent in structured mode
   `leyyo.broker.kafka.framed-cloud-event`. Verified with the documented bytes on Apache Kafka

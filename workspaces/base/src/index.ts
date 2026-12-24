@@ -39,6 +39,7 @@ export { BrokerQuotaError } from './errors/broker-quota.error.ts';
 export { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 export { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 export { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+export { BrokerValueBinaryError } from './errors/broker-value-binary.error.ts';
 export { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 export { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
 export {
@@ -53,6 +54,9 @@ export {
 export {
   brokerPayloadChecks,
   type BrokerCheckedPayload,
+  type BrokerEncodedPayload,
+  type BrokerPayloadBinary,
+  type BrokerPayloadCarrier,
   type BrokerPayloadCheck,
   type BrokerPayloadChecks,
   type BrokerPublishedEvent,
@@ -67,6 +71,7 @@ export { ConsumeResultItems, type ConsumeResult } from './consume-result.ts';
 export { ConsumerStatusItems, type ConsumerStatus } from './consumer-status.ts';
 export { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 export { CloudEventsModeItems, type CloudEventsMode } from './cloud-events-mode.ts';
+export { wireValueTool, type WireValueTool } from './wire-value.ts';
 export { RetryModeItems, type RetryMode } from './retry-mode.ts';
 export { brokers, type BrokerPool } from './pool.ts';
 export { BrokerSetup, type BrokerFactory, type BrokerSetupLeyyo } from './setup.ts';

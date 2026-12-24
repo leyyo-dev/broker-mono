@@ -384,7 +384,7 @@ export class BrokerAws extends BrokerBase<AwsSnsClient, BrokerAwsOptions> {
       await sns.send(
         new PublishCommand({
           TopicArn: arn,
-          Message: m.value,
+          Message: this.textOf(topic, m),
           ...(this._isFifo()
             ? { MessageGroupId: m.key ?? topic, MessageDeduplicationId: randomUUID() }
             : {}),

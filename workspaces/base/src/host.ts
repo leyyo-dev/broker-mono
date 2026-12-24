@@ -196,7 +196,17 @@ export class BrokerHost {
     }
     this._checked.add(name);
     const events = producers.events(container).filter((e) => e.broker === name);
-    await brokerPayloadChecks.find(name)?.prepare?.(events);
+    const broker = brokers.find(name);
+    await brokerPayloadChecks.find(name)?.prepare?.(
+      events,
+      broker === undefined
+        ? undefined
+        : {
+            checkBytes: (topic) => {
+              broker.$leyyo.checkBytes(topic);
+            },
+          },
+    );
   }
 
   /**

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-testing",
-  "version": "2.0.15",
+  "version": "2.0.16",
   "description": "The shared tests of the broker packages of the Leyyo platform, on Vitest (brokerSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",

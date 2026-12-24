@@ -5,6 +5,7 @@ import { strict as assert } from 'node:assert';
 import { catalog, config, connections, Input, logger, Output, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
+  brokerPayloadChecks,
   BROKER_KEY_HEADER,
   BrokerHost,
   brokers,
@@ -51,7 +52,7 @@ async function start(): Promise<void> {
 const options = { topic: 'orders.functions-created' };
 
 describe('the Service Bus trigger of Azure Functions', () => {
-  test('[broker-t415] one message: bytes, JSON text and a body the host parsed all reach the listener; one given back throws', async () => {
+  test('[broker-t415] one message: bytes, JSON text and a body the host parsed all reach the listener; one given back throws; a binary format stays bytes', async () => {
     await start();
     got.length = 0;
     const context = {
@@ -71,6 +72,24 @@ describe('the Service Bus trigger of Azure Functions', () => {
     // The error of the try, so the host logs why it abandons the message.
     assert.equal((error as Error).message, 'down');
     testMatch.same(got, ['a', 'b', 'c', 'fail-d']);
+    // A binary format reaches the payload check byte for byte; its wire format is up to that.
+    const seen: number[][] = [];
+    brokerPayloadChecks.attach('main', {
+      outgoing: () => Promise.resolve({}),
+      incoming: () => Promise.resolve(),
+      binary: {
+        has: () => false,
+        encode: () => Promise.reject(new Error('not published here')),
+        decode: (_topic, payload) => {
+          seen.push([...payload.value]);
+          return Promise.resolve('binary');
+        },
+      },
+    });
+    const bytes = [0, 0, 0, 0, 7, 0xff, 0x80];
+    await functionsServiceBus.handle(Uint8Array.from(bytes), context, options);
+    testMatch.same(seen, [bytes]);
+    assert.equal(got.at(-1), 'binary');
   });
 
   test('[broker-t416] a batch goes in its order and stops at the first message given back', async () => {

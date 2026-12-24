@@ -4,7 +4,14 @@ import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { catalog, config, connections, Input, logger, Output, testResets } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { BrokerHost, brokers, Listener, listeners, OnEvent } from '@leyyo/broker';
+import {
+  brokerPayloadChecks,
+  BrokerHost,
+  brokers,
+  Listener,
+  listeners,
+  OnEvent,
+} from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { functionsPubsub, type PubsubPushBody } from '@leyyo/broker-gcp';
 
@@ -52,7 +59,7 @@ const event = (data: string) => ({
 });
 
 describe('Pub/Sub push on Cloud Run functions', () => {
-  test('[broker-t417] a CloudEvent names its topic, a push body takes it from the options; one given back throws, anything else is refused', async () => {
+  test('[broker-t417] a CloudEvent names its topic, a push body takes it from the options; one given back throws, anything else is refused; a binary format stays bytes', async () => {
     config.load({ sources: [testTool.source()] });
     listeners.useMode('push');
     BrokerMemory.create().configure({ eager: false }).attach();
@@ -64,6 +71,31 @@ describe('Pub/Sub push on Cloud Run functions', () => {
     const error = await testTool.rejectionOf(functionsPubsub.handle(event('fail-c')));
     assert.equal((error as Error).message, 'down');
     testMatch.same(got, ['a', 'b', 'fail-c']);
+    // A binary format reaches the payload check byte for byte; its wire format is up to that.
+    const seen: number[][] = [];
+    brokerPayloadChecks.attach('main', {
+      outgoing: () => Promise.resolve({}),
+      incoming: () => Promise.resolve(),
+      binary: {
+        has: () => false,
+        encode: () => Promise.reject(new Error('not published here')),
+        decode: (_topic, payload) => {
+          seen.push([...payload.value]);
+          return Promise.resolve('binary');
+        },
+      },
+    });
+    const bytes = [0, 0, 0, 0, 7, 0xff, 0x80];
+    const push = body('x');
+    await functionsPubsub.handle(
+      {
+        ...push,
+        message: { ...push.message, data: Buffer.from(bytes).toString('base64') },
+      },
+      { topic: 'orders.functions-created' },
+    );
+    testMatch.same(seen, [bytes]);
+    assert.equal(got.at(-1), 'binary');
     assert.equal(
       await testTool.rejectionCodeOf(functionsPubsub.handle(body('d'))),
       'leyyo.broker.gcp.not-pubsub-push',

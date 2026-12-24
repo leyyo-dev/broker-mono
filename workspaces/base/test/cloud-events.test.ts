@@ -58,7 +58,7 @@ describe('CloudEvents', () => {
     const [wire] = broker.native.get('orders.order-shipped') ?? [];
     assert.ok(wire !== undefined);
     assert.equal(wire.headers['content-type'], 'application/cloudevents+json');
-    const event = JSON.parse(wire.value) as Record<string, unknown>;
+    const event = JSON.parse(String(wire.value)) as Record<string, unknown>;
     testMatch.same(
       [event['specversion'], event['type'], event['dataversion'], event['data']],
       ['1.0', 'orders.order-shipped', '3', { id: 'o-2' }],

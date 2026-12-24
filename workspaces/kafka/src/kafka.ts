@@ -17,6 +17,7 @@ import {
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
@@ -272,6 +273,9 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     }
   }
 
+  /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const isFramed = this.resolved().shouldFrameSchemaId === true;
     await this._ready().producer.send({
@@ -281,7 +285,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         const sent = isFramed ? schemaIdFrame.write(m) : m;
         return {
           ...(m.key === undefined ? {} : { key: m.key }),
-          value: sent.value,
+          value: typeof sent.value === 'string' ? sent.value : wireValueTool.write(sent.value),
           headers: { ...sent.headers },
         };
       }),

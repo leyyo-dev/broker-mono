@@ -39,6 +39,14 @@ class BrokerSchemaCheckTaskImpl implements BrokerSchemaCheckTask {
       );
     }
     const events = producers.events().filter((e) => e.broker === broker);
+    if (shouldRegister && !check.canCompare) {
+      // AWS Glue compares a schema only when it is registered.
+      await check.register(events);
+      process.stdout.write(
+        `broker.schema-check: ${String(check.schemas(events).length)} schemas registered (the registry compares them when it takes them)\n`,
+      );
+      return;
+    }
     const results = await check.compatibility(events);
     for (const result of results) {
       const state = result.isNew ? 'new' : result.isCompatible ? 'compatible' : 'INCOMPATIBLE';

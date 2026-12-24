@@ -787,3 +787,60 @@ Each driver's README has its options, its mapping and its errors. The choices:
       was found (the leyyo CLI, `leyyo-build`, the `commands/` folders), and a generated block
       is not edited by hand. `leyyo.since.json` of both packages is written by
       `leyyo-build manifest` in `npm run build` and was current.
+
+31. **Binary payloads, Avro and Protobuf, AWS Glue, a piece for the build** (broker-11, fourth
+    round, 2026-12-24; every decision here is by proposal, taken by the agent that built it).
+    - **`WireMessage.value` is a text or bytes.** Before, five drivers turned bytes into text both
+      ways. Kafka, RabbitMQ, NATS, Pub/Sub and Service Bus have libraries that take bytes and now
+      carry them; SNS `Message` and the SQS body are text, so AWS refuses
+      (`leyyo.broker.unsupported-bytes`), at start and at the publish. Base64 there was weighed and
+      left out: no other reader of the format expects it, so it would be a private encoding made
+      silently. The memory broker keeps the message as it is. The records package carries no
+      values, and an outbox (leyyo/outbox-mono) stores JSON and publishes through the broker,
+      which encodes then. An isolated worker relays before the check, so the main thread encodes.
+    - **Telling bytes from text** is by the first byte, not by a header: a control character other
+      than tab, LF and CR. No JSON text begins so (RFC 8259), and both wire formats do (0 and 3). A
+      header would miss the messages of other producers. A payload check must therefore put such a
+      byte first.
+    - **The seam** is `BrokerPayloadCheck.binary` (`has`, `encode`, `decode`), optional, so a check
+      that knows JSON only is unchanged. A JSON publish pays one property read and one map lookup.
+      Measured (memory broker, `broker.publish`, 4000 publishes a round, the best of 10 rounds,
+      three runs each, alternating, built packages; Apple M3 Max, Node.js 26.12.1, a loaded
+      machine, 2026-12-24): without a registry 1.24 to 1.29 µs before and 1.20 to 1.25 µs after,
+      with one 4.82 to 4.92 µs before and 4.80 to 5.05 µs after: no difference beyond the noise.
+    - **One source: the JSON Schema of the DTO**, inlined as before, read into a shape (text,
+      integer, number, boolean, list, map, record), from which both schemas are written. A second
+      reader of the DTO's metadata would drift from the first. What the shape cannot hold is
+      refused with the path of the field (`leyyo.broker.schema.unmapped-field`), at start.
+      `T | null | undefined` is refused in both: the two would be one value.
+    - **avsc and protobufjs**, optional peers of this package, loaded on first use (npm registry,
+      2026-12-23). avsc 5.7.9: MIT, no dependencies, 264 kB, 3.6 million downloads a week; avro-js
+      has 181 thousand. protobufjs 8.8.1: BSD-3-Clause, 142 million a week, one dependency
+      (`long`); `@bufbuild/protobuf` (48 million, used by leyyo/grpc-mono) does not parse `.proto`
+      text, which is what registries keep. `@confluentinc/schemaregistry` was left out: it brings
+      `ajv`, `axios` and the SDKs of four clouds. The cost of both: they make code from text.
+    - **`PayloadFitter`** stands before the encoders. protobufjs and avsc drop an undeclared field
+      without a word, and avsc refuses 2^53 - 1 with a native error; here each is an error of the
+      package with the path.
+    - **Protobuf field numbers come from the name** (FNV-1a, 1 to 2^25 - 1), not from the order of
+      the fields. By order, a field added in the middle of a DTO renumbers the ones after it, and a
+      consumer with generated classes then reads one field as another. The cost is a tag of up to
+      four bytes instead of one; `fieldNumberOf` gives small numbers where it matters.
+    - **A payload is read with the writer's schema only.** Avro's resolution onto the reader's
+      schema would need the consumer's DTO as an Avro schema; `@Input` does that work already.
+    - **AWS Glue** is another entry (`/glue`), so its config, which needs `@leyyo/cloud-aws`, loads
+      only where it is used. The check talks to `SchemaRegistryApi`, one implementation per
+      registry. Glue has no comparison without a registration, so `compatibility` is refused by
+      name (`leyyo.broker.schema.no-comparison`) rather than answered with a guess. The wire format
+      follows the source of the serializers of AWS (`SerializationDataEncoder`,
+      `MessageIndexFinder`, `ProtobufWireFormatEncoder`), read on 2026-12-24.
+    - **The build**: `schemaRegistryBuild.run({ broker, mode })` answers values and prints nothing;
+      `leyyo-build` (leyyo/cli-mono) does not call it yet.
+    - **Verified** on Apicurio Registry 3.4.1 (register, look up, read, compare and refuse, Avro and
+      Protobuf, broker-t580), Apache Kafka (broker-t585 and the shared broker-t572), NATS, RabbitMQ
+      and the Pub/Sub emulator (broker-t572). Service Bus and SNS/SQS without a server (the
+      `ly-localstack` container ends at its start: its image asks for a license now), Glue with
+      the real SDK against a fake.
+    - **Left for later:** a run against AWS Glue and against Confluent's own registry (it is not in
+      the container catalog) and its own serializers, a registry with real authentication, the call
+      of `schemaRegistryBuild` from `leyyo-build`.

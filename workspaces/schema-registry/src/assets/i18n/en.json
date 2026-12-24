@@ -8,6 +8,16 @@
     "full-transitive": "Backward and forward with every earlier schema",
     "none": "Not checked"
   },
+  "leyyo.broker.schema.SchemaFormat": {
+    "json": "JSON with a JSON Schema",
+    "avro": "Avro",
+    "protobuf": "Protobuf"
+  },
+  "leyyo.broker.schema.SchemaBuildMode": {
+    "schemas": "Gives the schemas without asking the registry",
+    "check": "Asks the registry whether the schemas are compatible",
+    "register": "Registers the schemas"
+  },
   "leyyo.broker.schema.error": {
     "BrokerSchemaRegistryUnavailableError": "The schema registry of broker {{connection}} is unavailable ({{op}})",
     "BrokerSchemaRegistryAuthenticationError": "The schema registry of broker {{connection}} refused the credentials or a grant ({{op}})",
@@ -15,6 +25,8 @@
     "BrokerSchemaUnknownError": "The schema registry of broker {{connection}} does not know the schema of {{topic}}",
     "BrokerSchemaForeignError": "The schema {{schemaId}} of a message of {{topic}} on broker {{connection}} does not belong to the subject {{subject}}",
     "BrokerSchemaIdInvalidError": "A message of {{topic}} on broker {{connection}} has no valid Schema-Id",
-    "BrokerSchemaTypeUnsupportedError": "The schema {{schemaId}} of {{topic}} is {{schemaType}}, not a JSON Schema"
+    "BrokerSchemaTypeUnsupportedError": "The schema {{schemaId}} of {{topic}} ({{schemaType}}) cannot be used for its payload",
+    "BrokerSchemaPayloadUnfitError": "The payload of {{topic}} does not fit its schema at {{path}}: {{reason}}",
+    "BrokerSchemaPayloadUnreadableError": "The payload of a message of {{topic}} cannot be read with the schema {{schemaId}}"
   }
 }

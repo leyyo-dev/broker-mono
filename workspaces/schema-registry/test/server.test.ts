@@ -17,6 +17,7 @@ import {
   type BrokerSchemaRegistryOptions,
   type SchemaRegistryCheck,
 } from '@leyyo/broker-schema-registry';
+import { ParcelSent, ParcelSentChanged, ParcelSentMore, Place } from './fixtures/binary.ts';
 import { OrderPlaced, OrderPlacedChanged, OrderPlacedRenamed } from './fixtures/nested.ts';
 import { OrderCreated, OrderCreatedChanged } from './fixtures/registry-memory.ts';
 import { vitestKit } from '@leyyo/test/vitest';
@@ -119,8 +120,8 @@ describe.skipIf(liveUrl === undefined)(
         [[CREATED, OrderCreated]],
       );
       await check.prepare();
-      const id = check.idOf(CREATED);
-      assert.ok(id !== undefined && id >= 1);
+      const id = Number(check.idOf(CREATED));
+      assert.ok(id >= 1);
       const stored = await registry('GET', `/schemas/ids/${String(id)}`);
       assert.equal(stored.status, 200);
       const body = stored.body as { schema: string; schemaType: string };
@@ -301,7 +302,141 @@ describe.skipIf(liveUrl === undefined)(
       }
     });
 
+    test('[broker-t580] Avro and Protobuf schemas made of the DTOs are taken by the registry as they are, found again by a second service, read back by their ids into the payloads, and compared: a changed type is incompatible, an added optional field is not', async () => {
+      for (const format of ['avro', 'protobuf'] as const) {
+        const topic = `${RUN}.${format}-sent`;
+        const subject = encodeURIComponent(`${topic}-value`);
+        const writer = await open(`${format}-writer`, { format, compatibility: 'backward' }, [
+          [topic, ParcelSent],
+        ]);
+        await writer.check.prepare([], writer.broker.$leyyo);
+        const id = Number(writer.check.idOf(topic));
+        assert.ok(id >= 1);
+        const stored = (await registry('GET', `/schemas/ids/${String(id)}`)).body as {
+          schemaType?: string;
+        };
+        assert.equal(stored.schemaType ?? 'AVRO', format.toUpperCase());
+        const looked = await open(`${format}-looked`, { format, shouldRegister: false }, [
+          [topic, ParcelSent],
+        ]);
+        await looked.check.prepare();
+        assert.equal(looked.check.idOf(topic), id);
+        // The reader has another check, so it reads the schema from the registry.
+        const got: unknown[] = [];
+        await writer.broker.subscribe({
+          topics: topic,
+          purpose: 'reads',
+          handler: (message) => {
+            got.push(message.data);
+            return Promise.resolve();
+          },
+        });
+        const parcel = {
+          parcelId: 'p',
+          grams: 12,
+          price: 1.25,
+          isFragile: true,
+          sentAt: '2026-12-24',
+          from: { city: 'İzmir', zip_code: '35' },
+          stops: [{ city: 'a' }],
+          counts: { box: 2 },
+        };
+        await writer.broker.publish(topic, { data: parcel });
+        await writer.broker.drain();
+        assert.deepEqual(got, [parcel]);
+        const more = await open(`${format}-more`, { format }, [[topic, ParcelSentMore]]);
+        assert.equal((await more.check.compatibility())[0]?.isCompatible, true);
+        const changed = await open(`${format}-changed`, { format }, [[topic, ParcelSentChanged]]);
+        assert.equal((await changed.check.compatibility())[0]?.isCompatible, false);
+        assert.ok(
+          (await rejectionOf(changed.check.prepare())) instanceof BrokerSchemaIncompatibleError,
+        );
+        assert.deepEqual((await registry('GET', `/subjects/${subject}/versions`)).body, [1]);
+        for (const opened of [writer, looked, more, changed]) {
+          await opened.broker.close();
+        }
+      }
+    });
+
     describe.skipIf(kafkaBrokers === undefined)('with Kafka (BROKER_KAFKA_BROKERS)', () => {
+      test('[broker-t585] an Avro and a Protobuf message over Kafka have the wire format of Confluent, with and without shouldFrameSchemaId, and are read back', async () => {
+        const prefix = `bin${String(process.pid)}x${String(Date.now())}`;
+        FetchProvider.create().client({ timeoutMs: 10_000 }).attach();
+        hasProvider = true;
+        for (const [format, shouldFrameSchemaId] of [
+          ['avro', false],
+          ['protobuf', true],
+        ] as const) {
+          const topic = `${prefix}.${format}-sent`;
+          const name = `${prefix}-${format}`;
+          const broker = BrokerKafka.create(name)
+            .configure({
+              brokers: (kafkaBrokers ?? '').split(';'),
+              partitions: 1,
+              shouldFrameSchemaId,
+            })
+            .attach();
+          await broker.connect();
+          made.add(`${topic}-value`);
+          const check = BrokerSchemaRegistry.create(name)
+            .configure({ url: liveUrl, format, shouldValidate: true })
+            .event(topic, Place)
+            .attach();
+          await check.prepare([], broker.$leyyo);
+          const admin = broker.native.admin();
+          await admin.connect();
+          const raw = broker.native.consumer({
+            kafkaJS: { groupId: `${name}.raw`, fromBeginning: true },
+          });
+          const values: Buffer[] = [];
+          const got: unknown[] = [];
+          const sub = await broker.subscribe({
+            topics: topic,
+            purpose: name,
+            fromBeginning: true,
+            retries: 0,
+            handler: (message) => {
+              got.push(message.data);
+              return Promise.resolve();
+            },
+          });
+          try {
+            await broker.publish(topic, { data: { city: 'İzmir' } });
+            await raw.connect();
+            await raw.subscribe({ topics: [topic] });
+            await raw.run({
+              eachMessage: ({ message }) => {
+                values.push(message.value ?? Buffer.alloc(0));
+                return Promise.resolve();
+              },
+            });
+            await vi.waitFor(
+              () => {
+                assert.equal(values.length, 1);
+                assert.deepEqual(got, [{ city: 'İzmir' }]);
+              },
+              { timeout: 30_000, interval: 200 },
+            );
+            const [value] = values;
+            assert.deepEqual([value?.[0], value?.readUInt32BE(1)], [0, check.idOf(topic)]);
+          } finally {
+            await sub.stop();
+            await Promise.allSettled([raw.disconnect()]);
+            await broker.close();
+            const existing = new Set(await admin.listTopics());
+            await admin.deleteTopics({
+              topics: [topic, `${topic}.dlq`].filter((t) => existing.has(t)),
+            });
+            const known = new Set((await admin.listGroups()).groups.map((g) => g.groupId));
+            const ours = [sub.group, `${name}.raw`].filter((g) => known.has(g));
+            if (ours.length > 0) {
+              await admin.deleteGroups(ours);
+            }
+            await admin.disconnect();
+          }
+        }
+      }, 90_000);
+
       test('[broker-t556] with shouldFrameSchemaId of the Kafka driver a message is written in the Confluent wire format (the magic byte, the id of the registry, the JSON) without the schema-id header, and a value a Confluent serializer would write is read, checked against its schema and handled; one that does not fit goes to the dead letters', async () => {
         const prefix = `frame${String(process.pid)}x${String(Date.now())}`;
         const topic = `${prefix}.order-created`;
@@ -321,7 +456,7 @@ describe.skipIf(liveUrl === undefined)(
           .event(topic, OrderCreated)
           .attach();
         await check.prepare();
-        const id = check.idOf(topic) ?? 0;
+        const id = Number(check.idOf(topic));
         assert.ok(id >= 1);
         const frame = Buffer.alloc(5);
         frame.writeUInt32BE(id, 1);

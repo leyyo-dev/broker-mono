@@ -552,7 +552,10 @@ const messageAt = (offset: string, value = '1') => ({
 
 /** The options of a consumer with `onMessage`. */
 const optionsWith = (
-  onMessage: (topic: string, wire: { deliveryCount?: number; value: string }) => Promise<void>,
+  onMessage: (
+    topic: string,
+    wire: { deliveryCount?: number; value: string | Uint8Array },
+  ) => Promise<void>,
 ) => ({
   group: 'orders.billing',
   topics: ['orders.order-created'],
@@ -768,7 +771,7 @@ describe('idempotent producer and concurrent partitions', () => {
         consumer,
         optionsWith(async (_topic, wire) => {
           await held;
-          handled.push(wire.value);
+          handled.push(String(wire.value));
         }),
         1,
         textOf,
@@ -836,7 +839,7 @@ describe('idempotent producer and concurrent partitions', () => {
         consumer,
         optionsWith(async (_topic, wire) => {
           await held;
-          handled.push(wire.value);
+          handled.push(String(wire.value));
         }),
         1,
         textOf,

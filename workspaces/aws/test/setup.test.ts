@@ -38,10 +38,17 @@ afterEach(() => {
 });
 
 describe('setup without AWS', () => {
-  test('[broker-t31] the clients do not exist before connecting', () => {
+  test('[broker-t31] the clients do not exist before connecting; SNS and SQS carry text, so a binary payload is refused', () => {
     const broker = BrokerAws.create('early').configure({}).attach();
     assert.equal(broker.isConnected, false);
     assert.throws(() => broker.native, testMatch.error({ code: 'leyyo.broker.not-open' }));
+    assert.equal(broker.canCarryBytes, false);
+    assert.throws(
+      () => {
+        broker.$leyyo.checkBytes('orders.order-created');
+      },
+      testMatch.error({ code: 'leyyo.broker.unsupported-bytes' }),
+    );
   });
 
   test('[broker-t32] each setup method is called once', () => {

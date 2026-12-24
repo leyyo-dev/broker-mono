@@ -1,4 +1,6 @@
+import { isUtf8 } from 'node:buffer';
 import { DeveloperError } from '@leyyo/core';
+import { wireValueTool } from '@leyyo/broker';
 
 /** The header that carries the id of the schema of a message (`@leyyo/broker-schema-registry`). */
 const SCHEMA_ID_HEADER = 'schema-id';
@@ -10,6 +12,11 @@ const FRAME_BYTES = 5;
 const MAX_ID = 0x7fffffff;
 /** The content type of a CloudEvent in structured mode: the value is the envelope, not the payload. */
 const STRUCTURED_TYPE = 'application/cloudevents+json';
+
+/** The media types of the binary formats `@leyyo/broker-schema-registry` writes. */
+const BINARY_TYPES = ['application/avro', 'application/protobuf'] as const;
+/** What a JSON text begins with. */
+const JSON_START = /^[\s{["\-0-9tfn]/;
 
 /** A message as the driver hands it to the library or takes it from it. */
 interface FramedMessage<V> {
@@ -27,24 +34,26 @@ interface FramedMessage<V> {
 export interface SchemaIdFrame {
   /**
    * The value and the headers to send: with a `schema-id` header, the id goes in front of the
-   * value and the header is left out; a message without one goes as it is.
+   * value and the header is left out; a message without one goes as it is, and so does a value in
+   * a binary format, which the registry package framed itself.
    * @throws {DeveloperError} `leyyo.broker.kafka.schema-id-unframed` for an id that is not an
    * integer of 1 to 2147483647, `leyyo.broker.kafka.framed-cloud-event` for a CloudEvent in
    * structured mode.
    */
-  write(message: FramedMessage<string>): FramedMessage<string | Buffer>;
+  write(message: FramedMessage<string | Uint8Array>): FramedMessage<string | Uint8Array>;
   /**
    * The text and the headers of a received value: one that begins with the magic byte gives its
    * id as the `schema-id` header (over a header of that name) and the rest as its text; any other
-   * value is its text as it is.
+   * value is its text as it is. What follows the id of an Avro or a Protobuf message is no JSON:
+   * such a value stays the bytes it is, with its frame, for the payload check to read.
    */
-  read(message: FramedMessage<Buffer | null>): FramedMessage<string>;
+  read(message: FramedMessage<Buffer | null>): FramedMessage<string | Uint8Array>;
 }
 
 class SchemaIdFrameImpl implements SchemaIdFrame {
-  write(message: FramedMessage<string>): FramedMessage<string | Buffer> {
+  write(message: FramedMessage<string | Uint8Array>): FramedMessage<string | Uint8Array> {
     const carried = message.headers[SCHEMA_ID_HEADER];
-    if (carried === undefined) {
+    if (carried === undefined || typeof message.value !== 'string') {
       return message;
     }
     const id = Number(carried);
@@ -78,19 +87,36 @@ class SchemaIdFrameImpl implements SchemaIdFrame {
     return { value: Buffer.concat([frame, Buffer.from(message.value, 'utf8')]), headers };
   }
 
-  read(message: FramedMessage<Buffer | null>): FramedMessage<string> {
+  read(message: FramedMessage<Buffer | null>): FramedMessage<string | Uint8Array> {
     const { value, headers } = message;
     if (value === null) {
       return { value: 'null', headers };
     }
     // A JSON text never begins with the byte 0.
     if (value.length < FRAME_BYTES || value.readUInt8(0) !== MAGIC_BYTE) {
-      return { value: value.toString(), headers };
+      return { value: wireValueTool.read(value), headers };
+    }
+    const payload = value.subarray(FRAME_BYTES);
+    if (!this._isJson(payload, headers)) {
+      return { value, headers };
     }
     return {
-      value: value.subarray(FRAME_BYTES).toString(),
+      value: payload.toString(),
       headers: { ...headers, [SCHEMA_ID_HEADER]: String(value.readUInt32BE(1)) },
     };
+  }
+
+  /**
+   * Whether what follows the id is taken as JSON: the media type of a binary format says no; for a
+   * message without one (a serializer of Confluent's writes none) its first byte and its encoding
+   * decide, so a payload that cannot be a JSON text is never turned into a broken text.
+   */
+  private _isJson(payload: Buffer, headers: Readonly<Record<string, string>>): boolean {
+    const type = headers['content-type']?.toLowerCase();
+    if (type !== undefined && BINARY_TYPES.some((t) => type.startsWith(t))) {
+      return false;
+    }
+    return JSON_START.test(String.fromCharCode(payload[0] ?? 0)) && isUtf8(payload);
   }
 }
 

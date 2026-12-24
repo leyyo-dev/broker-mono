@@ -100,6 +100,9 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
     return Promise.resolve();
   }
 
+  /** The memory keeps a message as it is: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const list = this._topics.get(topic);
     if (list === undefined) {

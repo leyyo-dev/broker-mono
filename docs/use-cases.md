@@ -1033,10 +1033,32 @@ format in front of the payload: that format changes the bytes for every consumer
 JSON, and Confluent's deserializers are the only readers it adds, so it is an option of the Kafka
 driver for the topics shared with them. The registry
 speaks the Confluent REST API because Confluent, Apicurio, Redpanda and Karapace all serve it.
-JSON Schema, because the DTOs already have one; Avro and Protobuf would need a second mapping
-that loses the DTO's rules.
+JSON Schema is the default, because the DTOs already have one; Avro and Protobuf are made from it.
 
 **broker-u532** broker-t520, broker-t521, broker-t522, broker-t523, broker-t524, broker-t525, broker-t526, broker-t527, broker-t528, broker-t529, broker-t530, broker-t531, broker-t549, broker-t550, broker-t551, broker-t552, broker-t553, broker-t554, broker-t555, broker-t556, broker-t563, broker-t564, broker-t565, broker-t566, broker-t567
+
+## An event shared with a team that reads Avro or Protobuf
+
+**The need.** The orders service publishes JSON. The data platform reads its topics with
+Confluent's Avro deserializer, and a Go service has Protobuf classes. Both ask for a schema in the
+registry and for the wire format their libraries know.
+
+**Without it.** A `.avsc` or a `.proto` file is kept by hand next to the DTO, and an encoder is
+called before each publish. The two drift apart; a field the file lacks is dropped by the encoder
+without an error, and a `null` where the format has none is found by the first message that holds
+it, in production.
+
+**With leyyo.** `format: 'avro'` (or `formatOf` for some topics) on the setup of the registry. The
+schema is made from the DTO, a field that cannot be said in it ends the start with its name, a
+value that would be lost fails the publish, and listeners get the same data as before. On AWS,
+`GlueSchemaRegistry` does the same with Glue.
+
+**Why it is shaped this way.** JSON stays the default: it is readable, and every driver carries it.
+SNS and SQS carry text only, so a binary event is refused there instead of being wrapped in a
+base64 text no other reader expects. Field numbers of Protobuf come from the names of the fields,
+so a DTO may be reordered freely.
+
+**broker-u586** broker-t572, broker-t573, broker-t574, broker-t575, broker-t576, broker-t577, broker-t578, broker-t579, broker-t580, broker-t581, broker-t582, broker-t583, broker-t584, broker-t585
 
 ## At parity with NestJS
 

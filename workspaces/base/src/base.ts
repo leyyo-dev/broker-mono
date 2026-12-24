@@ -45,6 +45,7 @@ import { BrokerDataVersionInvalidError } from './errors/broker-data-version-inva
 import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 import { BrokerTimeoutError } from './errors/broker-timeout.error.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
+import { BrokerValueBinaryError } from './errors/broker-value-binary.error.ts';
 import { BrokerConfig } from './config/broker.config.ts';
 import type { BrokerConnectionScope } from './broker-connection-scope.ts';
 import { brokerHooks, type BrokerHook } from './hooks.ts';
@@ -60,7 +61,7 @@ import {
 } from './event-ledger.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
 import { checkedInputs } from './checked-inputs.ts';
-import { brokerPayloadChecks } from './payload-check.ts';
+import { brokerPayloadChecks, type BrokerPayloadBinary } from './payload-check.ts';
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
@@ -236,6 +237,12 @@ export interface BrokerBaseLeyyo<O> {
    * would reopen it or fail.
    */
   isClosed(): boolean;
+  /**
+   * Refuses the binary values of a topic the broker cannot carry; `BrokerHost` hands it to the
+   * payload check at start.
+   * @throws {DeveloperError} `leyyo.broker.unsupported-bytes`, `leyyo.broker.structured-bytes`.
+   */
+  checkBytes(topic: string): void;
   /**
    * The endpoints the broker has now, as they were given to the hooks: those of its living
    * readers and the writers it declared (`declare`); none once it is closed. The pool gives them
@@ -491,7 +498,11 @@ export interface DeliveryOutcome {
  */
 export interface WireMessage {
   readonly key?: string;
-  readonly value: string;
+  /**
+   * The body: a text (JSON), or bytes for a value in a binary format (Avro, Protobuf), which only a
+   * driver with `canCarryBytes` sends. A driver tells the two apart with `wireValueTool.read`.
+   */
+  readonly value: string | Uint8Array;
   readonly headers: Readonly<Record<string, string>>;
   /** The id the system gives a received message, if any; `messaging.messageId`. */
   readonly messageId?: string;
@@ -858,6 +869,9 @@ export abstract class BrokerBase<
       pauseReaders: (command) => this._pauseReaders(command),
       resumeReaders: (command) => this._resumeReaders(command),
       isClosed: () => this._brokerIsClosed,
+      checkBytes: (topic) => {
+        this._checkBytes(topic);
+      },
       endpoints: () => this._brokerEndpoints(),
       onOpened: (listener) => {
         this._brokerOpenListeners.add(listener);
@@ -1649,6 +1663,13 @@ export abstract class BrokerBase<
   protected readonly canAssignPartitions: boolean = false;
 
   /**
+   * Whether the driver carries a value of bytes (`WireMessage.value`) as it is, both ways; a driver
+   * that does says so. On any other one a payload in a binary format is refused, at start and at
+   * the publish (`leyyo.broker.unsupported-bytes`).
+   */
+  readonly canCarryBytes: boolean = false;
+
+  /**
    * Checks, before a consumer starts, that the driver can wait `maxHandlingMs` for one message
    * (`WireConsumerOptions.maxHandlingMs`); a driver that cannot throws a `DeveloperError`.
    * Most servers keep a message as long as the driver extends it, so most drivers have none.
@@ -1867,9 +1888,14 @@ export abstract class BrokerBase<
       for (const [index, input] of inputs.entries()) {
         // Only an input a @Publish method built is known there (broker-11).
         const checkedType = checkedInputs.typeOf(input);
+        const dataVersion = input.dataVersion ?? 1;
+        const binary = check.binary?.has(topic, dataVersion) === true ? check.binary : undefined;
+        if (binary !== undefined) {
+          this._checkBytes(topic);
+        }
         const added = await check.outgoing(topic, {
           data: input.data,
-          dataVersion: input.dataVersion ?? 1,
+          dataVersion,
           headers: {},
           ...(checkedType === undefined ? {} : { checkedType }),
         });
@@ -1884,6 +1910,9 @@ export abstract class BrokerBase<
             headers: { ...message.headers, ...Object.fromEntries(extra) },
           };
         }
+        if (binary !== undefined) {
+          await this._encode(binary, topic, messages, index, dataVersion);
+        }
       }
     }
     await this._run('publish', async () => {
@@ -1894,6 +1923,79 @@ export abstract class BrokerBase<
     if (!isLeyyo) {
       this._writerOf(topic, messagingPolicyTool.policyOf(target))();
     }
+  }
+
+  /** Puts the binary form of a message, as the payload check writes it, in the place of its JSON. */
+  private async _encode(
+    binary: BrokerPayloadBinary,
+    topic: string,
+    messages: WireMessage[],
+    index: number,
+    dataVersion: number,
+  ): Promise<void> {
+    const message = messages[index];
+    if (message === undefined) {
+      return;
+    }
+    // Data that is no JSON at all (`undefined`) has no text; the format refuses it like a null.
+    const json = typeof message.value === 'string' ? message.value : 'null';
+    const encoded = await binary.encode(topic, { json, dataVersion });
+    messages[index] = {
+      ...message,
+      value: encoded.value,
+      headers: { ...message.headers, 'content-type': encoded.contentType },
+    };
+  }
+
+  /**
+   * Refuses a binary value the broker cannot carry: at start (a payload check asks it through its
+   * carrier) and before each publish.
+   * @throws {DeveloperError} `leyyo.broker.unsupported-bytes`, `leyyo.broker.structured-bytes`.
+   */
+  private _checkBytes(topic: string): void {
+    if (!this.canCarryBytes) {
+      throw this._bytesUnsupported(topic);
+    }
+    if (this._cloudEventsMode() === 'structured') {
+      throw new DeveloperError(
+        'leyyo.broker.structured-bytes',
+        'A CloudEvent in structured mode does not hold a binary payload',
+        {
+          connection: this.name,
+          driver: this.tech,
+          topic,
+          hint: 'In structured mode the value of the message is the JSON envelope of the CloudEvent with the data in it; the payload of this topic is written in a binary format (Avro, Protobuf).',
+          fix: 'Use the binary mode of CloudEvents (BROKER_CLOUD_EVENTS=binary), which leaves the value to the payload, or write this topic as JSON.',
+        },
+      );
+    }
+  }
+
+  /**
+   * The value of a message as the text a driver without `canCarryBytes` sends; never an encoding
+   * of bytes nobody asked for.
+   * @throws {DeveloperError} `leyyo.broker.unsupported-bytes` for a binary value.
+   */
+  protected textOf(topic: string, message: WireMessage): string {
+    if (typeof message.value !== 'string') {
+      throw this._bytesUnsupported(topic);
+    }
+    return message.value;
+  }
+
+  private _bytesUnsupported(topic: string): DeveloperError {
+    const driver = this.constructor.name;
+    return new DeveloperError(
+      'leyyo.broker.unsupported-bytes',
+      `${driver} (${this.name}) carries text only, not the binary payload of ${topic}`,
+      {
+        connection: this.name,
+        driver: this.tech,
+        topic,
+        hint: 'The body of a message of this broker is a text; Avro and Protobuf payloads are bytes, and writing them as text (base64) would be read by no other consumer of the format.',
+        fix: 'Write the topic as JSON (the format json of @leyyo/broker-schema-registry), or publish it on a broker that carries bytes: Kafka, RabbitMQ, NATS JetStream, Pub/Sub or Service Bus.',
+      },
+    );
   }
 
   /**
@@ -2577,7 +2679,7 @@ export abstract class BrokerBase<
         const m = given as Partial<WireMessage>;
         const headers: unknown = m.headers;
         return (
-          typeof m.value === 'string' &&
+          (typeof m.value === 'string' || (m.value as unknown) instanceof Uint8Array) &&
           typeof headers === 'object' &&
           headers !== null &&
           Object.values(headers).every((h) => typeof h === 'string') &&
@@ -2595,7 +2697,7 @@ export abstract class BrokerBase<
         driver: this.tech,
         group,
         option: 'messages',
-        hint: 'A host builds each pushed message from the platform: value the JSON body as text, headers a record of strings, key and messageId text, deliveryCount the delivery of this message from 1.',
+        hint: 'A host builds each pushed message from the platform: value the JSON body as text (bytes for a binary format), headers a record of strings, key and messageId text, deliveryCount the delivery of this message from 1.',
         fix: 'listeners.deliver({ topic, messages: batch.messages.map((m) => ({ value: JSON.stringify(m.body), headers: {}, messageId: m.id, deliveryCount: m.attempts })) }).',
       });
     }
@@ -2800,6 +2902,14 @@ export abstract class BrokerBase<
     headers: Readonly<Record<string, string>>;
   } {
     const prefix = this.cloudEventsPrefix;
+    if (typeof wire.value !== 'string') {
+      // A binary format: the payload check reads it, inside the try (`_decodeBytes`).
+      return {
+        data: undefined,
+        version: wire.headers['data-version'] ?? wire.headers[`${prefix}dataversion`],
+        headers: wire.headers,
+      };
+    }
     const type = wire.headers['content-type'] ?? '';
     if (type.toLowerCase().startsWith(STRUCTURED_TYPE)) {
       const event: unknown = JSON.parse(wire.value);
@@ -2824,6 +2934,28 @@ export abstract class BrokerBase<
       version: wire.headers['data-version'] ?? wire.headers[`${prefix}dataversion`],
       headers: wire.headers,
     };
+  }
+
+  /**
+   * The data of a binary value, read by the payload check of the broker; a dead letter is read
+   * too, though never checked.
+   * @throws {BrokerValueBinaryError} When nothing reads it.
+   */
+  private _decodeBytes(
+    topic: string,
+    value: Uint8Array,
+    dataVersion: number,
+    headers: Readonly<Record<string, string>>,
+  ): Promise<unknown> {
+    const decoded = brokerPayloadChecks
+      .find(this.name)
+      ?.binary?.decode(topic, { value, dataVersion, headers });
+    return (
+      decoded ??
+      Promise.reject(
+        new BrokerValueBinaryError({ connection: this.name, driver: this.tech, topic }),
+      )
+    );
   }
 
   /**
@@ -3154,20 +3286,28 @@ export abstract class BrokerBase<
           }
           return this._timed(
             async (signal) => {
-              if (check !== undefined) {
-                try {
+              let data = current.data;
+              try {
+                if (typeof wire.value !== 'string') {
+                  data = (await this._decodeBytes(
+                    topic,
+                    wire.value,
+                    current.dataVersion,
+                    current.headers,
+                  )) as D;
+                } else if (check !== undefined) {
                   await check.incoming(topic, {
-                    data: current.data,
+                    data,
                     dataVersion: current.dataVersion,
                     headers: current.headers,
                   });
-                } catch (e) {
-                  // What the check asks may be down for a while (503): only that is tried again.
-                  refusal.isFinal = !(e instanceof ServiceUnavailableError);
-                  throw e;
                 }
+              } catch (e) {
+                // What the check asks may be down for a while (503): only that is tried again.
+                refusal.isFinal = !(e instanceof ServiceUnavailableError);
+                throw e;
               }
-              return handler({ ...current, signal });
+              return handler({ ...current, data, signal });
             },
             retry,
             (running) => {

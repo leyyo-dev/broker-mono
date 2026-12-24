@@ -181,7 +181,7 @@ describe('brokerHookTransport', () => {
     const messages = broker.native.get('leyyo.sql.opened') ?? [];
     assert.equal(messages.length, 1);
     assert.equal(messages[0]?.key, 'sql:main');
-    testMatch.same(JSON.parse(messages[0].value), {
+    testMatch.same(JSON.parse(String(messages[0].value)), {
       area: 'sql',
       name: 'main',
       tech: 'postgres',
@@ -355,7 +355,10 @@ describe('brokerHookTransport', () => {
     const reply = broker.native
       .get('leyyo.scheduler.jobs.reply')
       ?.find((m) => m.headers[HOOK_REQUEST_ID_HEADER] === id);
-    testMatch.same(JSON.parse(reply?.value ?? ''), { isOk: true, data: { jobs: ['a-job'] } });
+    testMatch.same(JSON.parse(String(reply?.value ?? '')), {
+      isOk: true,
+      data: { jobs: ['a-job'] },
+    });
   });
 
   test('[broker-t154] a refusal of a registered class rejects with that class', async () => {
@@ -426,7 +429,7 @@ describe('brokerHookTransport', () => {
     const transport = brokerHookTransport(broker);
     const error = await transport.request('scheduler.jobs').catch((e: unknown) => e);
     assert.ok(error instanceof InternalServerError);
-    const reply = broker.native.get('leyyo.scheduler.jobs.reply')?.[0]?.value ?? '';
+    const reply = String(broker.native.get('leyyo.scheduler.jobs.reply')?.[0]?.value ?? '');
     assert.ok(!reply.includes('secret detail'));
   });
 

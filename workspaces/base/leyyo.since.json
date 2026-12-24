@@ -15,6 +15,7 @@
   "leyyo.broker.BrokerReplayEndedError": "2.0.0",
   "leyyo.broker.BrokerTimeoutError": "2.0.0",
   "leyyo.broker.BrokerUnavailableError": "2.0.0",
+  "leyyo.broker.BrokerValueBinaryError": "2.0.0",
   "leyyo.broker.CloudEventsMode": "2.0.0",
   "leyyo.broker.CloudEventsMode#binary": "2.0.0",
   "leyyo.broker.CloudEventsMode#off": "2.0.0",

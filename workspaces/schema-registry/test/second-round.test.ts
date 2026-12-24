@@ -391,7 +391,7 @@ describe('schema registry of a broker, second round (broker-11; a fake of the RE
     const other = await open({}, [[PAID, CatalogChangedRenamed]], 'other');
     await other.check.prepare();
     assert.equal(other.check.idOf(PAID), tree.check.idOf(PAID));
-    const held = registry.schemaOf(tree.check.idOf(PAID) ?? 0);
+    const held = registry.schemaOf(Number(tree.check.idOf(PAID)));
     assert.deepEqual(Object.keys(held['$defs'] as object), ['def1']);
     assert.equal(JSON.stringify(held).includes('Category'), false);
     assert.match(JSON.stringify(held), /"items":\{"\$ref":"#\/\$defs\/def1"\}/);

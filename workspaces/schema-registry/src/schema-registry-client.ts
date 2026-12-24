@@ -4,7 +4,15 @@ import type { BrokerSchemaRegistryOptions } from './config/broker-schema-registr
 import { BrokerSchemaIncompatibleError } from './errors/broker-schema-incompatible.error.ts';
 import { BrokerSchemaRegistryAuthenticationError } from './errors/broker-schema-registry-authentication.error.ts';
 import { BrokerSchemaRegistryUnavailableError } from './errors/broker-schema-registry-unavailable.error.ts';
+import { confluentFrame } from './confluent-frame.ts';
 import type { SchemaCompatibility } from './schema-compatibility.ts';
+import type {
+  CompatibilityAnswer,
+  SchemaRegistryApi,
+  StoredSchema,
+  WireSchema,
+} from './schema-registry-api.ts';
+import type { SchemaId } from './schema-id.ts';
 import { schemaRegistryMetrics } from './schema-registry-metrics.ts';
 
 /** How long one call of the registry may take without `timeoutMs`. */
@@ -18,21 +26,6 @@ interface RegistryAnswer {
   readonly is_compatible?: unknown;
   readonly messages?: unknown;
   readonly message?: unknown;
-}
-
-/** A schema the registry keeps under an id. */
-export interface StoredSchema {
-  readonly schema: string;
-  /** `JSON`, `AVRO` or `PROTOBUF`; the API leaves it out for Avro. */
-  readonly schemaType: string;
-}
-
-/** What the registry says of a schema against the latest one of its subject. */
-export interface CompatibilityAnswer {
-  readonly isCompatible: boolean;
-  /** The subject has no schema yet, so nothing can break. */
-  readonly isNew: boolean;
-  readonly messages: readonly string[];
 }
 
 /** What a call is about, for its error. */
@@ -49,7 +42,9 @@ interface CallSubject {
  * answer goes into their params.
  * @see Confluent Schema Registry API reference
  */
-export class SchemaRegistryClient {
+export class SchemaRegistryClient implements SchemaRegistryApi {
+  readonly frame = confluentFrame;
+  readonly canCompare = true;
   private _http: HttpClient | undefined;
 
   /** Takes the name of the broker and the options; the HTTP client is made at the first call. */
@@ -59,16 +54,16 @@ export class SchemaRegistryClient {
   ) {}
 
   /**
-   * Registers a JSON Schema under the subject and answers its id; the same schema again answers
-   * the same id.
+   * Registers a schema under the subject and answers its id; the same schema again answers the
+   * same id.
    * @throws {BrokerSchemaIncompatibleError} When the subject's compatibility refuses it (409).
    */
-  async register(topic: string, subject: string, schema: string): Promise<number> {
+  async register(topic: string, subject: string, wire: WireSchema): Promise<number> {
     const about = { op: 'register', topic, subject };
     const reply = await this._call(about, (http) =>
       http.post<RegistryAnswer>(
         `/subjects/${encodeURIComponent(subject)}/versions`,
-        { schemaType: 'JSON', schema },
+        { schemaType: wire.schemaType, schema: wire.schema },
         { query: { normalize: true }, shouldReturnErrorStatus: true },
       ),
     );
@@ -89,8 +84,9 @@ export class SchemaRegistryClient {
           connection: this._connection,
           topic,
           subject,
-          hint: 'The registry answered 422: it could not read the JSON Schema of the DTO, or it does not know the schema type JSON.',
-          fix: 'Check that the registry supports JSON Schema (Confluent Platform 5.5 or later, Apicurio Registry through /apis/ccompat/v7), and the DTO for a type the registry refuses.',
+          schemaType: wire.schemaType,
+          hint: `The registry answered 422: it could not read the schema of the DTO, or it does not know the schema type ${wire.schemaType}.`,
+          fix: `Check that the registry supports ${wire.schemaType} (Confluent Platform 5.5 or later, Apicurio Registry through /apis/ccompat/v7), and the DTO for a type the registry refuses.`,
         },
       );
     }
@@ -100,12 +96,12 @@ export class SchemaRegistryClient {
   }
 
   /** The id of a schema registered under the subject; `undefined` when the subject lacks it. */
-  async lookup(topic: string, subject: string, schema: string): Promise<number | undefined> {
+  async lookup(topic: string, subject: string, wire: WireSchema): Promise<number | undefined> {
     const about = { op: 'lookup', topic, subject };
     const reply = await this._call(about, (http) =>
       http.post<RegistryAnswer>(
         `/subjects/${encodeURIComponent(subject)}`,
-        { schemaType: 'JSON', schema },
+        { schemaType: wire.schemaType, schema: wire.schema },
         { query: { normalize: true }, shouldReturnErrorStatus: true },
       ),
     );
@@ -115,7 +111,7 @@ export class SchemaRegistryClient {
   }
 
   /** The schema of an id; `undefined` when the registry has none. */
-  async byId(topic: string, id: number): Promise<StoredSchema | undefined> {
+  async byId(topic: string, id: SchemaId): Promise<StoredSchema | undefined> {
     const about = { op: 'read', topic };
     const reply = await this._call(about, (http) =>
       http.get<RegistryAnswer>(`/schemas/ids/${String(id)}`, { shouldReturnErrorStatus: true }),
@@ -140,7 +136,7 @@ export class SchemaRegistryClient {
    * The subjects that hold the schema of an id (`GET /schemas/ids/{id}/subjects`); `undefined`
    * when the registry has no such id.
    */
-  async subjectsOf(topic: string, id: number): Promise<readonly string[] | undefined> {
+  async subjectsOf(topic: string, id: SchemaId): Promise<readonly string[] | undefined> {
     const about = { op: 'subjects', topic };
     const reply = await this._call(about, (http) =>
       http.get<RegistryAnswer>(`/schemas/ids/${String(id)}/subjects`, {
@@ -173,11 +169,27 @@ export class SchemaRegistryClient {
     this._ok(reply, about);
   }
 
+  /**
+   * The subject of an event: `<topic>-value` for the data version 1, as Confluent's
+   * `TopicNameStrategy`, and `<topic>.v<n>-value` for a later one.
+   */
+  subjectOf(topic: string, dataVersion: number): string {
+    return dataVersion === 1 ? `${topic}-value` : `${topic}.v${String(dataVersion)}-value`;
+  }
+
+  /**
+   *
+   */
+  parseId(text: string): number | undefined {
+    const id = Number(text);
+    return /^[1-9][0-9]*$/.test(text) && Number.isSafeInteger(id) ? id : undefined;
+  }
+
   /** Whether the schema keeps the compatibility of its subject, against its latest schema. */
   async compatibility(
     topic: string,
     subject: string,
-    schema: string,
+    wire: WireSchema,
   ): Promise<CompatibilityAnswer> {
     const about = { op: 'compatibility', topic, subject };
     // Asked first: for a subject it does not know, Confluent's registry answers the comparison
@@ -198,7 +210,7 @@ export class SchemaRegistryClient {
     const reply = await this._call(about, (http) =>
       http.post<RegistryAnswer>(
         `/compatibility/subjects/${encodeURIComponent(subject)}/versions/latest`,
-        { schemaType: 'JSON', schema },
+        { schemaType: wire.schemaType, schema: wire.schema },
         { query: { verbose: true }, shouldReturnErrorStatus: true },
       ),
     );

@@ -1,5 +1,5 @@
 import { logger } from '@leyyo/core';
-import type { WireConsumerOptions } from '@leyyo/broker';
+import { wireValueTool, type WireConsumerOptions } from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { kafkaCall } from './kafka-call.ctx.ts';
 import { schemaIdFrame } from './schema-id-frame.ts';
@@ -178,7 +178,7 @@ export class PartitionReader {
     }
     const read = this._isFramed
       ? schemaIdFrame.read({ value: message.value, headers })
-      : { value: message.value?.toString() ?? 'null', headers };
+      : { value: message.value === null ? 'null' : wireValueTool.read(message.value), headers };
     try {
       await this._options.onMessage(line.topic, {
         ...(message.key === null ? {} : { key: message.key.toString() }),

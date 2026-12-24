@@ -22,6 +22,7 @@ import {
   type BrokerSettings,
   type WireConsumer,
   type WireConsumerOptions,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 import type {
@@ -338,6 +339,9 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
             : undefined;
   }
 
+  /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
+  override readonly canCarryBytes: boolean = true;
+
   protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const { publisher } = this._ready();
     for (const m of messages) {
@@ -350,7 +354,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           contentType: m.headers['content-type'] ?? 'application/json',
           headers: { ...m.headers, ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }) },
         },
-        Buffer.from(m.value, 'utf8'),
+        wireValueTool.write(m.value),
       );
     }
   }
@@ -595,7 +599,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     const delivery = Number(message.headers?.[DELIVERY_COUNT_HEADER] ?? 0) + 1;
     const wire: WireMessage = {
       ...(key === undefined ? {} : { key }),
-      value: message.rawBody.toString('utf8'),
+      value: wireValueTool.read(message.rawBody),
       headers,
       ...(message.messageId === undefined ? {} : { messageId: message.messageId }),
       leaseLost: lost,

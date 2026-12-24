@@ -150,7 +150,7 @@ describe('progress signals', () => {
         headers: undefined,
         seq: 1,
         info: { stream: 'orders', streamSequence: 1 },
-        string: () => '{}',
+        data: Buffer.from('{}'),
         working: () => {
           signals++;
           throw new ClosedConnectionError();
@@ -192,7 +192,7 @@ describe('progress signals', () => {
         headers: undefined,
         seq: 1,
         info: { stream: 'orders', streamSequence: 1 },
-        string: () => '{}',
+        data: Buffer.from('{}'),
         working: () => {
           throw new ClosedConnectionError();
         },
@@ -404,7 +404,7 @@ describe('consumers', () => {
       headers: undefined,
       seq: index,
       info: { stream: 'orders_order-placed', streamSequence: index },
-      string: () => '{}',
+      data: Buffer.from('{}'),
       working: () => {
         signals[index] = (signals[index] ?? 0) + 1;
       },
@@ -502,7 +502,7 @@ describe('consumers', () => {
       headers: undefined,
       seq: index,
       info: { stream: 'orders_order-placed', streamSequence: index },
-      string: () => '{}',
+      data: Buffer.from('{}'),
       working: () => undefined,
       ack: () => {
         acks.push(index);

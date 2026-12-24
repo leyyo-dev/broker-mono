@@ -4,6 +4,7 @@ import {
   BrokerUnavailableError,
   listeners,
   type RetryMode,
+  wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
 
@@ -140,12 +141,13 @@ class FunctionsServiceBus {
   }
 
   /**
-   * The JSON text of a body as the host hands it: bytes as they are (`dataType: 'binary'`), text
+   * The value of a body as the host hands it: bytes as they are (`dataType: 'binary'`; a binary
+   * format such as Avro needs it, since the host would turn the bytes into a broken text), text
    * that is JSON as it is, and anything the host parsed as JSON written back.
    */
-  private _valueOf(body: unknown): string {
+  private _valueOf(body: unknown): string | Uint8Array {
     if (body instanceof Uint8Array) {
-      return Buffer.from(body).toString('utf8');
+      return wireValueTool.read(body);
     }
     if (typeof body === 'string') {
       try {

@@ -196,12 +196,12 @@ describe('receiving', () => {
     }
   });
 
-  test('[broker-t74] a receive that fails is logged and tried again; the worker goes on', async () => {
+  test('[broker-t74] a receive that fails is logged and tried again; the worker goes on; a body of a binary format stays bytes', async () => {
     const broker = BrokerAzure.create('failing')
       .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: false })
       .attach();
     let calls = 0;
-    const got: string[] = [];
+    const got: (string | Uint8Array)[] = [];
     const receiver = {
       receiveMessages: () => {
         calls++;
@@ -209,7 +209,10 @@ describe('receiving', () => {
           return Promise.reject(new Error('link detached'));
         }
         if (calls === 2) {
-          return Promise.resolve([{ body: Buffer.from('"one"'), applicationProperties: {} }]);
+          return Promise.resolve([
+            { body: Buffer.from('"one"'), applicationProperties: {} },
+            { body: Buffer.from([0, 0xff]), applicationProperties: {} },
+          ]);
         }
         return new Promise((resolve) =>
           setTimeout(() => {
@@ -239,13 +242,13 @@ describe('receiving', () => {
         topics: ['orders.order-created'],
         fromBeginning: false,
         isBroadcast: false,
-        onMessage: (_topic: string, message: { value: string }) => {
+        onMessage: (_topic: string, message: { value: string | Uint8Array }) => {
           got.push(message.value);
           return Promise.resolve();
         },
       });
       await vi.waitFor(() => {
-        testMatch.same(got, ['"one"']);
+        testMatch.same(got, ['"one"', Buffer.from([0, 0xff])]);
       }, 5000);
       await consumer.stop();
     } finally {

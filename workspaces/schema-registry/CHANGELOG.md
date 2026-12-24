@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-24)
+
+schema registry: Avro and Protobuf payloads, AWS Glue, schemaRegistryBuild; brokers carry bytes (broker-t572 to broker-t585)
+
 ## 0.1.4 (2026-12-23)
 
 the schema registry checks a @Publish payload once; a publish with the registry down names it (broker-11)
