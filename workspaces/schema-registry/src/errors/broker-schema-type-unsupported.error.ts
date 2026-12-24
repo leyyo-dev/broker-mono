@@ -8,7 +8,8 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * cannot read, such as an Avro or a Protobuf schema that refers to others.
  */
 @ErrorDef(FQN, {
-  message: 'The schema {{schemaId}} of {{topic}} ({{schemaType}}) cannot be used for its payload',
+  message:
+    'The schema {{schemaId}} ({{schemaType}}) of the {{topic}} topic cannot be used for its payload',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaTypeUnsupportedError extends UnprocessableContentError {}

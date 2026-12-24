@@ -8,7 +8,8 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * registry said of the difference.
  */
 @ErrorDef(FQN, {
-  message: 'The schema of {{topic}} is not compatible with the schemas of the subject {{subject}}',
+  message:
+    'The schema of the {{topic}} topic is not compatible with the schemas of the {{subject}} subject',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaIncompatibleError extends ConflictError {}

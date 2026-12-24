@@ -94,6 +94,8 @@ describe('en texts', () => {
       ]) {
         assert.ok(!message.includes(value), `${cls.name}: ${message}`);
       }
+      // A dropped name leaves a sentence that still reads: no double space, no "of on".
+      assert.doesNotMatch(message, / {2}|\b(of|on|the) (of|on|is|has|within)\b/, cls.name);
     }
   });
 });

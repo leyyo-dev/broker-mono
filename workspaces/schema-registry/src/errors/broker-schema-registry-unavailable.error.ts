@@ -8,7 +8,7 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * message whose schema cannot be read is tried again like one whose handler failed.
  */
 @ErrorDef(FQN, {
-  message: 'The schema registry of broker {{connection}} is unavailable ({{op}})',
+  message: 'The schema registry of the {{connection}} broker is unavailable ({{op}})',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaRegistryUnavailableError extends ServiceUnavailableError {}

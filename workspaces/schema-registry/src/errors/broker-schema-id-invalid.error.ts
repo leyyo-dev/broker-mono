@@ -7,7 +7,7 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * whole number of 1 or more (422); trying it again does not help, so it goes to the dead letters.
  */
 @ErrorDef(FQN, {
-  message: 'A message of {{topic}} on broker {{connection}} has no valid Schema-Id',
+  message: 'A message of the {{topic}} topic on the {{connection}} broker has no valid Schema-Id',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaIdInvalidError extends UnprocessableContentError {}

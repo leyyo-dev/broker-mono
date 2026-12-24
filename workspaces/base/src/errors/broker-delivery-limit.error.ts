@@ -10,7 +10,7 @@ import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
  */
 @ErrorDef(FQN, {
   message:
-    'A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled',
+    'A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled',
   internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerDeliveryLimitError extends LoopDetectedError {}

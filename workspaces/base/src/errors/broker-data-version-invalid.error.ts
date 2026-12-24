@@ -7,7 +7,8 @@ import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
  * again does not help, so it goes to the dead letters with this error's name (422).
  */
 @ErrorDef(FQN, {
-  message: 'A message of {{topic}} on broker {{connection}} has an invalid data-version',
+  message:
+    'A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version',
   internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerDataVersionInvalidError extends UnprocessableContentError {}

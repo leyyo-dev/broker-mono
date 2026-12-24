@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.101 (2026-12-24)
+
+broker: the error texts read well once the hidden topic, broker, channel, group and subject are dropped (broker-t591)
+
 ## 2.0.99 (2026-12-24)
 
 schema registry: Avro and Protobuf payloads, AWS Glue, schemaRegistryBuild; brokers carry bytes (broker-t572 to broker-t585)

@@ -8,7 +8,7 @@ import { BROKER_AWS_INTERNAL_PARAMS } from './internal-params.ts';
  * of its topic at once, with the FQN of this class in `dlq-error`.
  */
 @ErrorDef(FQN, {
-  message: 'A message of group {{group}} is not an SNS envelope ({{reason}})',
+  message: 'A message of the {{group}} group is not an SNS envelope ({{reason}})',
   internalParams: BROKER_AWS_INTERNAL_PARAMS,
 })
 export class BrokerEnvelopeInvalidError extends UnprocessableContentError {}

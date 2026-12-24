@@ -9,7 +9,7 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * value, never what it is.
  */
 @ErrorDef(FQN, {
-  message: 'The payload of {{topic}} does not fit its schema at {{path}}: {{reason}}',
+  message: 'The payload of the {{topic}} topic does not fit its schema at {{path}}: {{reason}}',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaPayloadUnfitError extends UnprocessableContentError {}

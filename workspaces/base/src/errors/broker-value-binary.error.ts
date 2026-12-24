@@ -8,7 +8,8 @@ import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
  * to the dead letters as it came.
  */
 @ErrorDef(FQN, {
-  message: 'A message of {{topic}} on broker {{connection}} has a binary value nothing reads',
+  message:
+    'A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads',
   internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerValueBinaryError extends UnprocessableContentError {}

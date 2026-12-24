@@ -9,7 +9,7 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  */
 @ErrorDef(FQN, {
   message:
-    'The schema {{schemaId}} of a message of {{topic}} on broker {{connection}} does not belong to the subject {{subject}}',
+    'The schema {{schemaId}} of a message of the {{topic}} topic on the {{connection}} broker does not belong to the {{subject}} subject',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaForeignError extends UnprocessableContentError {}

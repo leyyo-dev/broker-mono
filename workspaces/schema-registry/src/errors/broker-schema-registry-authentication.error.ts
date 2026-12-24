@@ -8,7 +8,7 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  */
 @ErrorDef(FQN, {
   message:
-    'The schema registry of broker {{connection}} refused the credentials or a grant ({{op}})',
+    'The schema registry of the {{connection}} broker refused the credentials or a grant ({{op}})',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaRegistryAuthenticationError extends BaseError {}

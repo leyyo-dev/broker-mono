@@ -30,11 +30,11 @@
     "BrokerTimeoutError": "Broker {{connection}} did not finish the call in time ({{op}})",
     "BrokerMessageTooLargeError": "Broker {{connection}} refused a message as too large ({{op}})",
     "BrokerAuthenticationError": "Broker {{connection}} refused the credentials or a grant ({{op}})",
-    "BrokerDataVersionInvalidError": "A message of {{topic}} on broker {{connection}} has an invalid data-version",
-    "BrokerDeliveryLimitError": "A message of {{topic}} on broker {{connection}} came {{deliveries}} times without being handled",
-    "BrokerValueBinaryError": "A message of {{topic}} on broker {{connection}} has a binary value nothing reads",
-    "HookRequestTimeoutError": "No answer on hook channel {{channel}} within {{timeoutMs}} ms",
-    "HookReplyInvalidError": "The answer on hook channel {{channel}} is not a hook reply",
-    "BrokerReplayEndedError": "The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays"
+    "BrokerDataVersionInvalidError": "A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version",
+    "BrokerDeliveryLimitError": "A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled",
+    "BrokerValueBinaryError": "A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads",
+    "HookRequestTimeoutError": "No answer on the {{channel}} hook channel within {{timeoutMs}} ms",
+    "HookReplyInvalidError": "The answer on the {{channel}} hook channel is not a hook reply",
+    "BrokerReplayEndedError": "The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays"
   }
 }

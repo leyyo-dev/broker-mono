@@ -732,8 +732,8 @@ Each driver's README has its options, its mapping and its errors. The choices:
       the events that need no registry together with the ones that do, and every pod at once,
       since they all ask the same registry. A declared event without a kept id fails its own
       publish with its own error instead, `BrokerSchemaRegistryUnavailableError` (503): its
-      message names the registry of the broker and the call ("The schema registry of broker main
-      is unavailable (register)"), its params the topic and the subject. Nothing was missing in
+      message names the registry of the broker and the call ("The schema registry of the main
+      broker is unavailable (register)"; a caller reads it without the name), its params the topic and the subject. Nothing was missing in
       the code; broker-t563 now holds the text and the params. To reverse: `critical` of the
       check in `BrokerSchemaRegistry.attach()`, as a function of `canPublish`.
     - **A payload a `@Publish` method checked is not checked again by the registry** (decided by

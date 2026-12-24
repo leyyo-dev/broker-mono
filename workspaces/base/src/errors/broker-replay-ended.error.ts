@@ -7,7 +7,8 @@ import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
  * driver takes the rejection as "not handled") for the next replay.
  */
 @ErrorDef(FQN, {
-  message: 'The replay of {{topic}} on broker {{connection}} has ended; the dead letter stays',
+  message:
+    'The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays',
   internalParams: BROKER_INTERNAL_PARAMS,
 })
 export class BrokerReplayEndedError extends ConflictError {}

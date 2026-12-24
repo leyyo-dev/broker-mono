@@ -267,9 +267,9 @@ Read only when an instance is configured with the config of the driver (on deman
 
 The error classes the package defines.
 
-| Error                        | Status | Extends                     | Message                                                          |
-| ---------------------------- | ------ | --------------------------- | ---------------------------------------------------------------- |
-| `BrokerEnvelopeInvalidError` | 422    | `UnprocessableContentError` | A message of group {{group}} is not an SNS envelope ({{reason}}) |
+| Error                        | Status | Extends                     | Message                                                              |
+| ---------------------------- | ------ | --------------------------- | -------------------------------------------------------------------- |
+| `BrokerEnvelopeInvalidError` | 422    | `UnprocessableContentError` | A message of the {{group}} group is not an SNS envelope ({{reason}}) |
 
 ## Developer error codes
 

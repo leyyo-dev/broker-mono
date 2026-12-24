@@ -419,7 +419,7 @@ describe('schema registry of a broker, second round (broker-11; a fake of the RE
     registry.failure = 503;
     const down = await rejectionOf(broker.publish(PAID, { data: { orderId: 'p', amount: 1 } }));
     assert.ok(down instanceof BrokerSchemaRegistryUnavailableError);
-    assert.equal(down.message, 'The schema registry of broker main is unavailable (register)');
+    assert.equal(down.message, 'The schema registry of the main broker is unavailable (register)');
     assert.equal(down.params['$status'], 503);
     assert.equal(down.params['connection'], 'main');
     assert.equal(down.params['topic'], PAID);

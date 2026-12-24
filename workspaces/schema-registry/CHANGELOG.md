@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 (2026-12-24)
+
+broker: the error texts read well once the hidden topic, broker, channel, group and subject are dropped (broker-t591)
+
 ## 0.1.8 (2026-12-24)
 
 kafka: a framed Avro or Protobuf payload that looks like JSON is read by the schema of its id; run against Confluent's own registry and serializers (broker-11)

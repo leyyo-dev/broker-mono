@@ -8,7 +8,8 @@ import { BROKER_SCHEMA_INTERNAL_PARAMS } from './internal-params.ts';
  * not help, so the message goes to the dead letters.
  */
 @ErrorDef(FQN, {
-  message: 'The payload of a message of {{topic}} cannot be read with the schema {{schemaId}}',
+  message:
+    'The payload of a message of the {{topic}} topic cannot be read with the schema {{schemaId}}',
   internalParams: BROKER_SCHEMA_INTERNAL_PARAMS,
 })
 export class BrokerSchemaPayloadUnreadableError extends UnprocessableContentError {}

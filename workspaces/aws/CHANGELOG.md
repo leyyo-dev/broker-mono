@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.52 (2026-12-24)
+
+broker: the error texts read well once the hidden topic, broker, channel, group and subject are dropped (broker-t591)
+
 ## 2.0.50 (2026-12-24)
 
 floors raised
