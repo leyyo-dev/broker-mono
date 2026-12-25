@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.105 (2026-12-25)
+
+docs: the variable is HUB_MESSAGING_COMMANDS
+
 ## 2.0.104 (2026-12-25)
 
 broker: a connection another area builds for itself is not built again by the pool when that build failed

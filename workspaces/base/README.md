@@ -1243,7 +1243,7 @@ section 7), through the same hooks and the hub's area `sources`:
 
 ### Pausing readers
 
-With `MESSAGING_COMMANDS=broker` the readers take the pause and resume of the hub
+With `HUB_MESSAGING_COMMANDS=broker` the readers take the pause and resume of the hub
 (`broker.pause-reader`, `broker.resume-reader`; leyyo/common-mono's `docs/hooks.md`, section 7.4).
 A command names readers by `service`, `pod`, `source`, `target` and `group`; a consumer of several
 topics pauses as a whole, by stopping it, and starts again on a resume. A pod takes the pauses that

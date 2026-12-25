@@ -274,7 +274,7 @@ BrokerKafka.named('audit').configure(BROKER_KAFKA_CONFIG).optional();
 **In NestJS.** There is no remote pause. Teams scale the deployment to zero (stopping everything
 else the pod does) or add a feature flag to every handler.
 
-**What Leyyo offers.** With `MESSAGING_COMMANDS=broker`, the readers take `broker.pause-reader` and
+**What Leyyo offers.** With `HUB_MESSAGING_COMMANDS=broker`, the readers take `broker.pause-reader` and
 `broker.resume-reader` from the hub of `@leyyo/core`. A command names readers by service, pod,
 source, topic and group. A pod that starts while a pause holds starts paused. A pause stops the
 consumer like a stop: the signals of its running handlers abort and their messages come again
