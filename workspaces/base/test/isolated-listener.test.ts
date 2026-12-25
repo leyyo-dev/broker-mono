@@ -136,4 +136,22 @@ describe('a listener of @Lazy() @Isolated()', { timeout: 60_000 }, () => {
       await host.close();
     }
   });
+
+  test('[broker-t636] a message whose handler ends its work after the stop is done, and the calls it makes are not cut', async () => {
+    register();
+    const lines = logger.$testCapture();
+    const { main, host } = await start(0);
+    try {
+      await main.publish(TOPIC, { data: 'finish' });
+      await testTool.until(() => lines.some((l) => l.message === 'message waits'), {
+        timeoutMs: 20_000,
+      });
+      await listeners.stop();
+      // The stop waited for the rest of the work.
+      testMatch.like(lines.find((l) => l.message === 'message finished')?.fields, { isCut: false });
+      assert.equal(lines.filter((l) => l.level === 'error').length, 0);
+    } finally {
+      await host.close();
+    }
+  });
 });

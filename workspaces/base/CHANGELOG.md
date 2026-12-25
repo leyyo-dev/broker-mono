@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.107 (2026-12-25)
+
+an isolated handler is told of a stop and may end its work; only its timeout ends it (core ^2.0.299)
+
 ## 2.0.106 (2026-12-25)
 
 brokerEvent.finishInTransaction: the event of a message is finished in the transaction of its handler

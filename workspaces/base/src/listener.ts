@@ -991,9 +991,14 @@ class ListenerPoolImpl implements ListenerPool {
       dataVersion: message.dataVersion,
       headers: message.headers,
     };
+    // Only the timeout and a lost claim end the call; a stop is told to the worker thread, whose
+    // method may finish early, as one that is loaded here (common-t2228).
+    const cut = callSignal.signal;
     await isolated.run(target, message.topic, [carried], {
       invoker: EVENT_INVOKER,
-      signal: message.signal,
+      ...(cut === undefined
+        ? { signal: message.signal }
+        : { signal: cut, stopSignal: message.signal }),
     });
   }
 
