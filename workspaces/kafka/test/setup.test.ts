@@ -4,6 +4,7 @@ import {
   asl,
   config,
   ConfigLoadError,
+  connections,
   DeveloperError,
   logger,
   registry,
@@ -513,6 +514,88 @@ describe('what cannot crash or leak', () => {
       admin.mockRestore();
     }
   });
+
+  test('[broker-t606] a cluster that does not answer after an error of the library marks the broker down until it answers, also with a refusal', async () => {
+    let logged: ((message: string) => void) | undefined;
+    let isReachable = true;
+    let isRefused = false;
+    const idle = { connect: () => Promise.resolve(), disconnect: () => Promise.resolve() };
+    const lost = Object.assign(new Error('Local: Timed out'), { name: 'KafkaJSError', code: -185 });
+    const refused = Object.assign(new Error('Broker: Cluster authorization failed'), {
+      name: 'KafkaJSError',
+      code: confluent.KafkaJS.ErrorCodes.ERR_CLUSTER_AUTHORIZATION_FAILED,
+    });
+    const producer = vi
+      .spyOn(confluent.KafkaJS.Kafka.prototype, 'producer')
+      .mockImplementation((given) => {
+        logged = (message) => {
+          given?.kafkaJS?.logger?.error(message);
+        };
+        return { ...idle, send: () => Promise.reject(lost) } as never;
+      });
+    const admin = vi.spyOn(confluent.KafkaJS.Kafka.prototype, 'admin').mockReturnValue({
+      ...idle,
+      listTopics: () =>
+        isRefused
+          ? Promise.reject(refused)
+          : isReachable
+            ? Promise.resolve([])
+            : Promise.reject(lost),
+      createTopics: () => Promise.resolve(true),
+    } as never);
+    connections.markOptional('broker', 'outage');
+    const broker = BrokerKafka.create('outage')
+      .configure({ brokers: ['localhost:1'] })
+      .attach();
+    (broker as unknown as { retryDelayOf(failures: number): number }).retryDelayOf = () => 5;
+    try {
+      await connections.open({
+        area: 'broker',
+        name: 'outage',
+        open: () => broker.connect(),
+        unavailable: () => new BrokerUnavailableError({ connection: 'outage', op: 'down' }),
+      });
+      const isUp = (): boolean | undefined => connections.find('broker', 'outage')?.isUp;
+      const map = (): unknown =>
+        (broker as unknown as { mapError(e: unknown, op: string): unknown }).mapError(lost, 'op');
+      // One broker lost, or an idle connection closed: the cluster still answers.
+      logged?.('Error: broker transport failure');
+      await testTool.settle(20);
+      assert.equal(isUp(), true);
+      assert.ok(map() instanceof BrokerTimeoutError);
+      isReachable = false;
+      logged?.('Error: all broker connections are down');
+      await vi.waitFor(() => {
+        assert.equal(isUp(), false);
+      });
+      assert.ok(map() instanceof BrokerUnavailableError);
+      await assert.rejects(
+        broker.publish('orders.order-placed', { data: 1 }),
+        BrokerUnavailableError,
+      );
+      isReachable = true;
+      await vi.waitFor(() => {
+        assert.equal(isUp(), true);
+      });
+      // It answers again, but refuses the question: it is reached, so it is not down.
+      isReachable = false;
+      logged?.('Error: all broker connections are down');
+      await vi.waitFor(() => {
+        assert.equal(isUp(), false);
+      });
+      isRefused = true;
+      await vi.waitFor(() => {
+        assert.equal(isUp(), true);
+      });
+      assert.ok(map() instanceof BrokerTimeoutError);
+    } finally {
+      await broker.close();
+      connections.stop('broker');
+      connections.$testReset();
+      producer.mockRestore();
+      admin.mockRestore();
+    }
+  });
 });
 
 /** A consumer of the library as the reader drives it: what it was asked, in order. */
@@ -607,6 +690,75 @@ describe('deliveries', () => {
   );
 });
 
+describe('partitions taken away', () => {
+  test('[broker-t631] a lost partition aborts the lease of the message in hand; a graceful revoke waits for it', async () => {
+    const broker = BrokerKafka.create('taken')
+      .configure({ brokers: ['127.0.0.1:1'] })
+      .attach();
+    type Rebalance = (
+      err: { code: number },
+      assignment: { topic: string; partition: number }[],
+      fns?: { assignmentLost: () => boolean },
+    ) => Promise<unknown>;
+    let rebalance: Rebalance = () => Promise.resolve();
+    let take: (given: object) => Promise<void> = () => Promise.resolve();
+    (broker as unknown as { _connected: unknown })._connected = {
+      kafka: {
+        consumer: (given: { rebalance_cb: Rebalance }) => {
+          rebalance = given.rebalance_cb;
+          return {
+            ...fakeConsumer().consumer,
+            connect: () => Promise.resolve(),
+            subscribe: () => Promise.resolve(),
+            run: (how: { eachMessage: typeof take }) => {
+              take = how.eachMessage;
+              return Promise.resolve();
+            },
+            disconnect: () => Promise.resolve(),
+            assignment: () => [],
+          };
+        },
+      },
+    };
+    const leases: (AbortSignal | undefined)[] = [];
+    let gate = Promise.withResolvers<undefined>();
+    await (broker as unknown as { consume(options: object): Promise<unknown> }).consume({
+      ...optionsWith((_topic, wire) => {
+        leases.push((wire as { leaseLost?: AbortSignal }).leaseLost);
+        return gate.promise.then(() => undefined);
+      }),
+    });
+    const revoke = { code: confluent.CODES.ERRORS.ERR__REVOKE_PARTITIONS };
+    const partitions = [{ topic: TOPIC, partition: 0 }];
+
+    await take({ topic: TOPIC, partition: 0, message: messageAt('7') });
+    await testTool.until(() => leases.length === 1);
+    let isRevoked = false;
+    const graceful = rebalance(revoke, partitions, { assignmentLost: () => false }).then(() => {
+      isRevoked = true;
+    });
+    await testTool.settle(5);
+    assert.equal(isRevoked, false);
+    assert.equal(leases[0]?.aborted, false);
+    gate.resolve(undefined);
+    await graceful;
+    assert.equal(leases[0].aborted, false);
+
+    gate = Promise.withResolvers<undefined>();
+    await take({ topic: TOPIC, partition: 0, message: messageAt('8') });
+    await testTool.until(() => leases.length === 2);
+    const lost = rebalance(revoke, partitions, { assignmentLost: () => true });
+    assert.equal(leases[1]?.aborted, true);
+    assert.ok(leases[1].reason instanceof BrokerUnavailableError);
+    assert.equal(leases[1].reason.params['op'], 'partition');
+    // The signal of the partition before belongs to its own assignment.
+    assert.equal(leases[0].aborted, false);
+    gate.resolve(undefined);
+    await lost;
+    brokers.$testReset();
+  });
+});
+
 describe('idempotent producer and concurrent partitions', () => {
   /** A connected client whose consumers keep the settings of their `run`. */
   const fakeRuns = (broker: BrokerKafka) => {
@@ -660,7 +812,7 @@ describe('idempotent producer and concurrent partitions', () => {
         .native({ retry: { retries: 8 } })
         .attach();
       await assert.rejects(broker.connect());
-      testMatch.same(given, [{ kafkaJS: { idempotent: true, acks: -1, maxInFlightRequests: 5 } }]);
+      testMatch.like(given, [{ kafkaJS: { idempotent: true, acks: -1, maxInFlightRequests: 5 } }]);
     } finally {
       producer.mockRestore();
       admin.mockRestore();

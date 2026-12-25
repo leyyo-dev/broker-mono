@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.51 (2026-12-25)
+
+broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time
+
 ## 2.0.50 (2026-12-24)
 
 kafka: a framed Avro or Protobuf payload that looks like JSON is read by the schema of its id; run against Confluent's own registry and serializers (broker-11)

@@ -70,7 +70,10 @@ const AUTH_CODES = new Set(['ACCESS_REFUSED', 'NOT_ALLOWED']);
 const TOO_LARGE_TEXT = /larger than configured max size|exceeds maximum/i;
 
 interface Connected {
+  /** Declares and consumes; `native`. */
   readonly client: RabbitMqClient;
+  /** Only publishes: an alarm of the server blocks it alone, never the consumers. */
+  readonly outlet: RabbitMqClient;
   readonly publisher: Publisher;
 }
 
@@ -90,6 +93,10 @@ interface Connected {
  * several topics, and a changed argument would fail every queue declared before), so the driver
  * guards it: a message not handled on its `deliveryLimit`-th delivery goes to `<topic>.dlq`, and a
  * dead letter goes back to its queue as a new message, instead of being given back once more.
+ *
+ * It holds two connections: one declares and consumes, the other only publishes. An alarm of the
+ * server (memory, disk) blocks every connection that publishes, so consuming goes on and empties
+ * the queues, which ends the alarm.
  * @see AMQP 0-9-1
  */
 export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOptions> {
@@ -98,6 +105,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
 
   private readonly _library: BrokerRabbitmqNative;
   private _connected: Connected | undefined;
+  /** The alarm of the server on the publishing connection. */
+  private readonly _alarm = new ServerAlarm();
 
   /** The setup of a RabbitMQ broker. */
   static create(name?: string): BrokerRabbitmqSetup {
@@ -163,7 +172,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
-   * The connection.
+   * The connection that declares and consumes. Never publish through it: an alarm of the server
+   * would then stop the consumers too.
    * @throws {DeveloperError} `leyyo.broker.not-open` before `connect`.
    */
   get native(): RabbitMqClient {
@@ -176,7 +186,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
-   * Opens the connection and waits until it is up, at most the `connectionTimeout` of
+   * Opens both connections and waits until they are up, at most the `connectionTimeout` of
    * `.native(...)` (10 s by default), with the address of the options (the `url` of
    * `.native(...)` cannot override it).
    * @throws {ConfigLoadError} when the config of the broker is missing or wrong;
@@ -192,16 +202,61 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     // Loaded on the first open: an application whose broker never opens never loads it.
     const { Connection } = await rabbitmqLibrary.load();
     signal?.throwIfAborted();
-    const client = new Connection({
-      connectionName: `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`,
+    const connectionName =
+      this._library.connectionName ?? `${systemInfo.serviceName ?? 'leyyo'}.${this.name}`;
+    const client = new Connection({ ...this._library, connectionName, url });
+    const outlet = new Connection({
       ...this._library,
+      connectionName: `${connectionName}.publish`,
       url,
     });
+    this._alarm.end();
+    this._watch(client, 'consume', outlet);
+    this._watch(outlet, 'publish', client);
+    try {
+      // Both are waited for, so no wait of the other is left behind when one fails.
+      const opened = await Promise.allSettled([
+        this._waitForReady(client, signal),
+        this._waitForReady(outlet, signal),
+      ]);
+      const failed = opened.find((o) => o.status === 'rejected');
+      if (failed !== undefined) {
+        throw failed.reason;
+      }
+      signal?.throwIfAborted();
+      this._connected = { client, outlet, publisher: outlet.createPublisher({ confirm: true }) };
+    } catch (e) {
+      client.unsafeDestroy();
+      outlet.unsafeDestroy();
+      throw BrokerUnavailableError.from(e, {
+        connection: this.name,
+        driver: this.tech,
+        op: 'connect',
+      });
+    }
+  }
+
+  /**
+   * Tells the state of one of the two connections: lost or blocked marks the broker down; it is up
+   * again once both are ready. An alarm on the publishing one holds the publishes (`_alarm`).
+   */
+  private _watch(connection: Connection, role: 'consume' | 'publish', other: Connection): void {
+    const report = (error: BrokerUnavailableError): void => {
+      connections.find('broker', this.name)?.report(error);
+    };
+    const reportUp = (): void => {
+      if (role === 'publish') {
+        this._alarm.end();
+      }
+      if (connection.ready && other.ready) {
+        connections.find('broker', this.name)?.report();
+      }
+    };
     // Without a listener, an 'error' event of the client (a lost connection, a restart of the
     // server) would end the process; the client reconnects on its own.
-    client.on('error', (e: unknown) => {
-      log.error('the RabbitMQ connection failed; it reconnects', e, { broker: this.name });
-      connections.find('broker', this.name)?.report(
+    connection.on('error', (e: unknown) => {
+      log.error('the RabbitMQ connection failed; it reconnects', e, { broker: this.name, role });
+      report(
         BrokerUnavailableError.from(e, {
           connection: this.name,
           driver: this.tech,
@@ -209,21 +264,32 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         }),
       );
     });
-    client.on('connection', () => {
-      connections.find('broker', this.name)?.report();
-    });
-    try {
-      await this._waitForReady(client, signal);
-      signal?.throwIfAborted();
-      this._connected = { client, publisher: client.createPublisher({ confirm: true }) };
-    } catch (e) {
-      client.unsafeDestroy();
-      throw BrokerUnavailableError.from(e, {
-        connection: this.name,
-        driver: this.tech,
-        op: 'connect',
+    // Also after a reconnect: a new socket is not blocked, and no 'unblocked' comes for the old one.
+    connection.on('connection', reportUp);
+    connection.on('connection.blocked', (reason: string) => {
+      log.warn('RabbitMQ blocked a connection (an alarm of the server) until the alarm ends', {
+        broker: this.name,
+        role,
+        reason,
       });
-    }
+      if (role === 'publish') {
+        this._alarm.start(this._alarmLimitMs());
+      }
+      report(this._blockedError('connection'));
+    });
+    connection.on('connection.unblocked', () => {
+      log.info('RabbitMQ unblocked a connection', { broker: this.name, role });
+      reportUp();
+    });
+  }
+
+  private _blockedError(op: string): BrokerUnavailableError {
+    return new BrokerUnavailableError({
+      connection: this.name,
+      driver: this.tech,
+      op,
+      reason: 'blocked',
+    });
   }
 
   private async _waitForReady(client: Connection, signal?: AbortSignal): Promise<void> {
@@ -277,6 +343,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     const stopped = Promise.withResolvers<undefined>();
     const onAbort = (): void => {
       connected.client.unsafeDestroy();
+      connected.outlet.unsafeDestroy();
       stopped.resolve(undefined);
     };
     if (deadline.aborted) {
@@ -288,30 +355,32 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
       await Promise.race([this._closeConnected(connected, deadline), stopped.promise]);
     } finally {
       deadline.removeEventListener('abort', onAbort);
+      this._alarm.end();
     }
   }
 
   private async _closeConnected(connected: Connected, deadline: AbortSignal): Promise<void> {
-    await closing.quietly(() => connected.publisher.close(), {
-      area: 'broker',
-      tech: 'rabbitmq',
-      what: 'publisher',
-    });
-    if (!deadline.aborted) {
-      await closing.quietly(() => connected.client.close(), {
-        area: 'broker',
-        tech: 'rabbitmq',
-        what: 'client',
-      });
-    }
+    const quietly = (what: string, close: () => Promise<void>): Promise<unknown> =>
+      closing.quietly(close, { area: 'broker', tech: 'rabbitmq', what });
+    const closeOutlet = async (): Promise<void> => {
+      await quietly('publisher', () => connected.publisher.close());
+      if (!deadline.aborted) {
+        await quietly('outlet', () => connected.outlet.close());
+      }
+    };
+    // Together: a blocked publishing connection never keeps the other one open.
+    await Promise.all([closeOutlet(), quietly('client', () => connected.client.close())]);
   }
 
   /**
    * The health check's question: a passive declare of `amq.fanout`, which every virtual host has;
-   * a round trip that changes nothing on the server.
+   * a round trip that changes nothing on the server, on both connections.
    */
   protected override async pingServer(): Promise<void> {
-    await this._ready().client.exchangeDeclare({ exchange: 'amq.fanout', passive: true });
+    const { client, outlet } = this._ready();
+    await Promise.all(
+      [client, outlet].map((c) => c.exchangeDeclare({ exchange: 'amq.fanout', passive: true })),
+    );
   }
 
   /**
@@ -342,10 +411,21 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   /** The library carries bytes: a value in a binary format goes as it is (broker-11). */
   override readonly canCarryBytes: boolean = true;
 
-  protected async send(topic: string, messages: readonly WireMessage[]): Promise<void> {
-    const { publisher } = this._ready();
+  protected send(topic: string, messages: readonly WireMessage[]): Promise<void> {
+    // A dead letter waits for the end of an alarm: failing at once would give its message back and
+    // take it again in a tight loop.
+    return this._sendAll(topic, messages, {
+      limitMs: topic.endsWith(BROKER_DLQ_SUFFIX) ? this._alarmLimitMs() : 0,
+    });
+  }
+
+  private async _sendAll(
+    topic: string,
+    messages: readonly WireMessage[],
+    wait: AlarmWait,
+  ): Promise<void> {
     for (const m of messages) {
-      await publisher.send(
+      await this._publish(
         {
           exchange: topic,
           routingKey: '',
@@ -355,8 +435,59 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
           headers: { ...m.headers, ...(m.key === undefined ? {} : { [BROKER_KEY_HEADER]: m.key }) },
         },
         wireValueTool.write(m.value),
+        wait,
       );
     }
+  }
+
+  /**
+   * Publishes one message and waits for its confirm. While an alarm of the server is on nothing is
+   * written (the client would keep it and send it after its call failed): the publish waits as
+   * `wait` says. One already written when the alarm began fails after `_alarmLimitMs`; the
+   * server may still take it later.
+   * @throws {BrokerUnavailableError} When the alarm did not end in time; nothing was sent.
+   * @throws {BrokerTimeoutError} When the alarm holds the confirm back.
+   */
+  private async _publish(
+    envelope: Parameters<Publisher['send']>[0],
+    body: Parameters<Publisher['send']>[1],
+    wait: AlarmWait,
+  ): Promise<void> {
+    this._ready();
+    if (!(await this._alarm.ended(wait))) {
+      throw this._blockedError('publish');
+    }
+    const { publisher } = this._ready();
+    const held = Promise.withResolvers<never>();
+    const giveUp = (): void => {
+      held.reject(
+        new BrokerTimeoutError({
+          connection: this.name,
+          driver: this.tech,
+          op: 'publish',
+          timeoutMs: this._alarmLimitMs(),
+        }),
+      );
+    };
+    const until = 'until' in wait ? wait.until : undefined;
+    if (until === undefined) {
+      this._alarm.inFlight.add(giveUp);
+    } else {
+      until.addEventListener('abort', giveUp, { once: true });
+    }
+    try {
+      await Promise.race([publisher.send(envelope, body), held.promise]);
+    } finally {
+      this._alarm.inFlight.delete(giveUp);
+      until?.removeEventListener('abort', giveUp);
+    }
+  }
+
+  /** How long a call may be held by an alarm: the connect timeout, within `callTimeoutMs`. */
+  private _alarmLimitMs(): number {
+    const callMs = this.resolved().callTimeoutMs ?? 0;
+    const connectMs = this._connectTimeoutMs();
+    return callMs > 0 ? Math.min(callMs, connectMs) : connectMs;
   }
 
   protected async createTopics(topics: readonly string[]): Promise<void> {
@@ -461,6 +592,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         lag: () => this._lagOf(client, queue),
         stop: async () => {
           stopping.abort();
+          leases.stop();
           await starting;
           await consumer.close();
         },
@@ -514,6 +646,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         resolve({
           lag: () => this._lagOf(client, queue),
           stop: async () => {
+            leases.stop();
             await consumer.close();
           },
         });
@@ -538,12 +671,15 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /**
-   * The health check: the client is connected now, so a connection lost while the client
-   * reconnects counts as down, and the server answers a passive declare (`pingServer`).
+   * The health check: both connections are up now, so one lost while the client reconnects, or
+   * blocked by an alarm of the server, counts as down, and the server answers a passive declare (`pingServer`).
    * @throws {BrokerUnavailableError} When it is not connected or the server does not answer.
    */
   override async ping(): Promise<void> {
-    if (this._connected?.client.ready !== true) {
+    if (this._alarm.isOn) {
+      throw this._blockedError('ping');
+    }
+    if (this._connected?.client.ready !== true || !this._connected.outlet.ready) {
       throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'ping' });
     }
     await super.ping();
@@ -560,10 +696,14 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     queue: string,
     message: AsyncMessage,
     options: WireConsumerOptions,
-    lease: Lease = { lost: new AbortController().signal, end: () => undefined },
+    lease: Lease = {
+      lost: new AbortController().signal,
+      stopped: new AbortController().signal,
+      end: () => undefined,
+    },
   ): Promise<ConsumerStatus> {
     try {
-      return await this._handleLeased(queue, message, options, lease.lost);
+      return await this._handleLeased(queue, message, options, lease);
     } finally {
       lease.end();
     }
@@ -574,7 +714,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     queue: string,
     message: AsyncMessage,
     options: WireConsumerOptions,
-    lost: AbortSignal,
+    { lost, stopped }: Lease,
   ): Promise<ConsumerStatus> {
     const headers: Record<string, string> = {};
     let key: string | undefined;
@@ -617,7 +757,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         // Not handled: the queue gives it again.
         throw e;
       }
-      await this._beforeDrop(queue, topic, message, wire, e, delivery, options.group);
+      const until = AbortSignal.any([lost, stopped]);
+      await this._beforeDrop(queue, topic, message, wire, e, delivery, options.group, until);
     }
     // Loaded already: the broker opened before it took the message.
     return (await rabbitmqLibrary.load()).ConsumerStatus.ACK;
@@ -626,7 +767,8 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   /**
    * Keeps a message the quorum queue would drop: one of a topic goes to its dead letters, a dead
    * letter back to the queue it came from, as a new message. When that fails too, the message is
-   * given back (and dropped by the queue), with an error log.
+   * given back (and dropped by the queue), with an error log. An alarm of the server is waited out
+   * `until` the consumer stops or loses the message: giving up earlier would lose it.
    */
   private async _beforeDrop(
     queue: string,
@@ -636,11 +778,12 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
     error: unknown,
     delivery: number,
     group: string,
+    until: AbortSignal,
   ): Promise<void> {
     const context = { broker: this.name, topic, group, delivery, messageId: message.messageId };
     try {
       if (topic.endsWith(BROKER_DLQ_SUFFIX)) {
-        await this._keep(queue, message);
+        await this._keep(queue, message, until);
         // The base logged the error itself (`onMessage`).
         log.warn('a dead letter reached the delivery limit; it is put back as a new message', {
           ...context,
@@ -648,18 +791,22 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         });
         return;
       }
-      await this.send(topic + BROKER_DLQ_SUFFIX, [
-        {
-          ...(wire.key === undefined ? {} : { key: wire.key }),
-          value: wire.value,
-          headers: {
-            ...this.storedHeadersOf(wire.headers),
-            'dlq-error': this.errorNameOf(error),
-            'dlq-attempts': String(delivery),
-            'dlq-topic': topic,
+      await this._sendAll(
+        topic + BROKER_DLQ_SUFFIX,
+        [
+          {
+            ...(wire.key === undefined ? {} : { key: wire.key }),
+            value: wire.value,
+            headers: {
+              ...this.storedHeadersOf(wire.headers),
+              'dlq-error': this.errorNameOf(error),
+              'dlq-attempts': String(delivery),
+              'dlq-topic': topic,
+            },
           },
-        },
-      ]);
+        ],
+        { until },
+      );
       log.error('a message reached the delivery limit; it goes to the dead letters', {
         ...context,
         failure: error instanceof Error ? error.name : typeof error,
@@ -675,11 +822,11 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
   }
 
   /** Puts a message back at the end of its queue as a new one, through the default exchange. */
-  private async _keep(queue: string, message: AsyncMessage): Promise<void> {
+  private async _keep(queue: string, message: AsyncMessage, until: AbortSignal): Promise<void> {
     const headers = Object.fromEntries(
       Object.entries(message.headers ?? {}).filter(([name]) => name !== DELIVERY_COUNT_HEADER),
     );
-    await this._ready().publisher.send(
+    await this._publish(
       {
         exchange: '',
         routingKey: queue,
@@ -689,6 +836,7 @@ export class BrokerRabbitmq extends BrokerBase<RabbitMqClient, BrokerRabbitmqOpt
         headers,
       },
       message.rawBody,
+      { until },
     );
   }
 
@@ -712,9 +860,76 @@ const DELIVERY_COUNT_HEADER = 'x-delivery-count';
 /** The delivery-limit of a quorum queue since RabbitMQ 4.0, when no policy sets another. */
 const DEFAULT_DELIVERY_LIMIT = 20;
 
+/** How long a publish waits for the end of an alarm: at most a time, or until a signal aborts. */
+type AlarmWait = { readonly limitMs: number } | { readonly until: AbortSignal };
+
+/**
+ * An alarm of the server (memory, disk) on the publishing connection, from `connection.blocked`
+ * to `connection.unblocked` or a new connection.
+ */
+class ServerAlarm {
+  /** Told once when an alarm lasts longer than its limit: the publishes waiting for a confirm. */
+  readonly inFlight = new Set<() => void>();
+  private _over: PromiseWithResolvers<undefined> | undefined;
+  private _timer: ReturnType<typeof setTimeout> | undefined;
+
+  get isOn(): boolean {
+    return this._over !== undefined;
+  }
+
+  start(limitMs: number): void {
+    if (this._over !== undefined) {
+      return;
+    }
+    this._over = Promise.withResolvers<undefined>();
+    this._timer = setTimeout(() => {
+      for (const giveUp of this.inFlight) {
+        giveUp();
+      }
+    }, limitMs);
+  }
+
+  end(): void {
+    clearTimeout(this._timer);
+    const over = this._over;
+    this._over = undefined;
+    over?.resolve(undefined);
+  }
+
+  /** Waits for the end of the alarm; `false` when it is still on after the wait. */
+  async ended(wait: AlarmWait): Promise<boolean> {
+    if (!this.isOn) {
+      return true;
+    }
+    if ('limitMs' in wait && wait.limitMs <= 0) {
+      return false;
+    }
+    const until = 'until' in wait ? wait.until : AbortSignal.timeout(wait.limitMs);
+    const aborted = Promise.withResolvers<undefined>();
+    const onAbort = (): void => {
+      aborted.resolve(undefined);
+    };
+    until.addEventListener('abort', onAbort, { once: true });
+    try {
+      // Again: an alarm may come back before this one goes on.
+      for (;;) {
+        const over = this._over;
+        if (over === undefined || until.aborted) {
+          return over === undefined;
+        }
+        await Promise.race([over.promise, aborted.promise]);
+      }
+    } finally {
+      until.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 /** The lease of one message: lost when its channel closes; `end` once it is settled. */
 interface Lease {
   readonly lost: AbortSignal;
+  /** Aborted when the consumer stops. */
+  readonly stopped: AbortSignal;
   readonly end: () => void;
 }
 
@@ -735,6 +950,7 @@ class ChannelLeases {
   private readonly _consumer: object;
   private readonly _broker: string;
   private readonly _group: string;
+  private readonly _stopping = new AbortController();
   private readonly _byChannel = new Map<object, Set<AbortController>>();
 
   constructor(consumer: object, broker: string, group: string) {
@@ -748,7 +964,7 @@ class ChannelLeases {
     const controller = new AbortController();
     const channel = (this._consumer as { readonly _ch?: unknown })._ch;
     if (!ChannelLeases._isWatchable(channel)) {
-      return { lost: controller.signal, end: () => undefined };
+      return { lost: controller.signal, stopped: this._stopping.signal, end: () => undefined };
     }
     let held = this._byChannel.get(channel);
     if (held === undefined) {
@@ -780,10 +996,16 @@ class ChannelLeases {
     leases.add(controller);
     return {
       lost: controller.signal,
+      stopped: this._stopping.signal,
       end: () => {
         leases.delete(controller);
       },
     };
+  }
+
+  /** The consumer stops: what waits for an alarm to end gives up. */
+  stop(): void {
+    this._stopping.abort();
   }
 
   private static _isWatchable(channel: unknown): channel is WatchedChannel & object {

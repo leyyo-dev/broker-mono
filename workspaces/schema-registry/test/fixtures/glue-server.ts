@@ -59,6 +59,9 @@ export class GlueServer {
     });
   }
 
+  /** The operations and the ids of schema versions the credentials have no grant for. */
+  readonly denied = new Set<string>();
+
   /** The operations asked for since the last call. */
   ops(): string[] {
     return this.asked.splice(0).map((a) => a.op);
@@ -67,6 +70,9 @@ export class GlueServer {
   private _answer(op: string, body: Body): [number, unknown] {
     if (this.failure !== undefined) {
       return this._error(this.failure);
+    }
+    if (this.denied.has(op) || this.denied.has(String(body['SchemaVersionId']))) {
+      return this._error('AccessDeniedException');
     }
     const name =
       (body['SchemaName'] as string | undefined) ??
@@ -106,8 +112,14 @@ export class GlueServer {
           : [200, { SchemaVersionId: version.id, Status: version.status }];
       }
       case 'GetSchemaVersion': {
+        const number = body['SchemaVersionNumber'] as { LatestVersion?: boolean } | undefined;
         for (const [key, held] of this.schemas) {
-          const version = held.versions.find((v) => v.id === body['SchemaVersionId']);
+          const version =
+            number?.LatestVersion === true
+              ? key === name
+                ? held.versions.at(-1)
+                : undefined
+              : held.versions.find((v) => v.id === body['SchemaVersionId']);
           if (version !== undefined) {
             if (version.status === 'PENDING' && this.pending-- <= 1) {
               version.status = this.frozen.has(key) ? 'FAILURE' : 'AVAILABLE';

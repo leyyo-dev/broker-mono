@@ -44,6 +44,7 @@ import { OrderCreated, OrderCreatedChanged, RegistryMemory } from './fixtures/re
 
 const URL = 'https://registry.test';
 const CREATED = 'orders.order-created';
+const MOVED_AWAY = 'orders.order-moved-away';
 const SUBJECT = 'orders.order-created-value';
 
 @Producer()
@@ -343,6 +344,195 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     assert.equal(absent.params['topic'], MOVED);
     await strict.broker.close();
     await broker.close();
+  });
+
+  test('[broker-t604] refused credentials of the registry never make a message a dead letter: it waits, is given back past its time and runs once the credentials are right', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
+    await check.prepare(producers.events());
+    const got: unknown[] = [];
+    await broker.subscribe({
+      topics: MOVED_AWAY,
+      purpose: 'billing',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handlerTimeoutMs: 20,
+      handlerGraceMs: 1,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    const id = String(registry.add(`${MOVED_AWAY}-value`, '{"type":"object"}', 'JSON'));
+    registry.authorization = 'Bearer right-token';
+    // The memory broker gives a message back with the next one: more deliveries than tries, and
+    // one given back for this spends none.
+    for (const n of [1, 2, 3, 4]) {
+      await broker.publish(MOVED_AWAY, { data: { n }, headers: { 'schema-id': id } });
+      await broker.drain();
+    }
+    assert.equal(broker.native.get(`${MOVED_AWAY}.dlq`)?.length ?? 0, 0);
+    assert.equal(got.length, 0);
+    registry.authorization = undefined;
+    await broker.publish(MOVED_AWAY, { data: { n: 5 }, headers: { 'schema-id': id } });
+    await broker.drain();
+    assert.deepEqual(got, [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]);
+    await broker.close();
+  });
+
+  test('[broker-t608] a refusal of one schema id, not of the topic, makes its message a dead letter and never holds the others back', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
+    await check.prepare(producers.events());
+    const got: unknown[] = [];
+    await broker.subscribe({
+      topics: MOVED_AWAY,
+      purpose: 'billing',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handlerTimeoutMs: 20,
+      handlerGraceMs: 1,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    const own = registry.add(`${MOVED_AWAY}-value`, '{"type":"object"}', 'JSON');
+    const other = registry.add('payroll-value', '{"type":"object","title":"x"}', 'JSON');
+    registry.forbidden.add(other);
+    const send = async (n: number, id: number): Promise<void> => {
+      await broker.publish(MOVED_AWAY, { data: { n }, headers: { 'schema-id': String(id) } });
+      await broker.drain();
+    };
+    const deadLetters = (): number => broker.native.get(`${MOVED_AWAY}.dlq`)?.length ?? 0;
+    // It has read a schema, so its credentials do read schemas.
+    await send(0, own);
+    await send(1, other);
+    assert.equal(deadLetters(), 1);
+    const asked = registry.asked.length;
+    await send(2, other);
+    assert.equal(deadLetters(), 2);
+    assert.equal(registry.asked.length, asked);
+    await send(3, own);
+    assert.deepEqual(got, [{ n: 0 }, { n: 3 }]);
+    // Without a grant for the subject of the topic itself it is the setup: the message waits.
+    const third = registry.add('hr-value', '{"type":"object","title":"y"}', 'JSON');
+    registry.forbidden.add(third).add(`${MOVED_AWAY}-value`);
+    await send(4, third);
+    assert.equal(deadLetters(), 2);
+    await broker.close();
+  });
+
+  test('[broker-t614] a refusal that passes, a 401 and credentials that read no schema never make a message a dead letter', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
+    await check.prepare(producers.events());
+    const got: unknown[] = [];
+    await broker.subscribe({
+      topics: MOVED_AWAY,
+      purpose: 'billing',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handlerTimeoutMs: 20,
+      handlerGraceMs: 1,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    const schemaOf = (title: string): number =>
+      registry.add(`${MOVED_AWAY}-value`, JSON.stringify({ type: 'object', title }), 'JSON');
+    const send = async (n: number, id: number): Promise<void> => {
+      await broker.publish(MOVED_AWAY, { data: { n }, headers: { 'schema-id': String(id) } });
+      await broker.drain();
+    };
+    // The subject may be asked, no schema may be read: the setup lacks a grant.
+    const first = schemaOf('a');
+    registry.forbidden.add(first);
+    await send(1, first);
+    assert.deepEqual(got, []);
+    registry.forbidden.clear();
+    // One 401 or 403 among good answers, also once a schema was read.
+    registry.failing.push(401);
+    await send(2, first);
+    registry.failing.push(403);
+    await send(3, schemaOf('b'));
+    registry.failing.push(401);
+    await send(4, schemaOf('c'));
+    assert.deepEqual(got, [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }]);
+    assert.equal(broker.native.get(`${MOVED_AWAY}.dlq`)?.length ?? 0, 0);
+    await broker.close();
+  });
+
+  test('[broker-t616] in a process that has read no schema yet a refused foreign id is a dead letter when a schema of the topic itself can be read or the registry says that its subject has none; when either is refused, the message waits', async () => {
+    const registry = registryOf();
+    /** A new process that consumes the topic, with the event declared or not. */
+    const start = async (name: string, isDeclared: boolean) => {
+      const { broker, check } = await open(
+        { shouldValidate: true, shouldValidateOutgoing: false },
+        name,
+      );
+      if (isDeclared) {
+        await check.prepare(producers.events());
+      }
+      const got: unknown[] = [];
+      await broker.subscribe({
+        topics: isDeclared ? CREATED : MOVED_AWAY,
+        purpose: 'billing',
+        retries: 1,
+        retryDelayMs: 1,
+        retryMaxDelayMs: 5,
+        handlerTimeoutMs: 20,
+        handlerGraceMs: 1,
+        handler: (message) => {
+          got.push(message.data);
+          return Promise.resolve();
+        },
+      });
+      const topic = isDeclared ? CREATED : MOVED_AWAY;
+      const send = async (id: number): Promise<number> => {
+        await broker.publish(topic, { data: { n: 1 }, headers: { 'schema-id': String(id) } });
+        await broker.drain();
+        return broker.native.get(`${topic}.dlq`)?.length ?? 0;
+      };
+      return { broker, got, send };
+    };
+    const foreign = registry.add('payroll-value', '{"type":"object","title":"x"}', 'JSON');
+    registry.forbidden.add(foreign);
+    // The registry answers that the subject of the topic has no schema: it lets the process ask
+    // about the topic, so the refusal is of this id, as in a process that has read a schema.
+    const none = await start('none', false);
+    assert.equal(await none.send(foreign), 1);
+    await none.broker.close();
+    // Its latest schema is refused by its id, though the subject may be asked.
+    const own = registry.add(`${MOVED_AWAY}-value`, '{"type":"object"}', 'JSON');
+    registry.forbidden.add(own);
+    const refused = await start('refused', false);
+    assert.equal(await refused.send(foreign), 0);
+    await refused.broker.close();
+    registry.forbidden.delete(own);
+    // The subject may not be asked.
+    registry.forbidden.add(`${MOVED_AWAY}-value`);
+    const closed = await start('closed', false);
+    assert.equal(await closed.send(foreign), 0);
+    await closed.broker.close();
+    registry.forbidden.delete(`${MOVED_AWAY}-value`);
+    // It reads the latest schema of the topic: the refusal is of this id only.
+    const fresh = await start('fresh', false);
+    assert.equal(await fresh.send(foreign), 1);
+    assert.deepEqual(fresh.got, []);
+    await fresh.send(own);
+    assert.deepEqual(fresh.got, [{ n: 1 }]);
+    await fresh.broker.close();
+    // The id the service registered itself for the event serves as well, without a look-up.
+    const declared = await start('declared', true);
+    registry.asked.length = 0;
+    assert.equal(await declared.send(foreign), 1);
+    assert.equal(registry.asked.filter((a) => a.path.endsWith('/versions/latest')).length, 0);
+    await declared.broker.close();
   });
 
   test('[broker-t527] Basic credentials and a bearer token go in Authorization; a refused credential is BrokerSchemaRegistryAuthenticationError; no secret is in an error or a log line; a named HTTP client replaces the address', async () => {

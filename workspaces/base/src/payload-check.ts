@@ -107,10 +107,17 @@ export interface BrokerPayloadCheck {
   /**
    * Called before every try of a received message, in the context of the try; never for a dead
    * letter. A rejection with a `ServiceUnavailableError` of `@leyyo/core` is a failed try, tried
-   * again like a failing handler; any other one sends the message to the dead letters without a
-   * further try, since the same payload fails the same check again.
+   * again like a failing handler; one `isSetupFailure` names holds the message back; any other one
+   * sends the message to the dead letters without a further try, since the same payload fails the
+   * same check again.
    */
   incoming(topic: string, payload: BrokerCheckedPayload): Promise<void>;
+  /**
+   * Whether a rejection of `incoming` or `binary.decode` says nothing about the message: the
+   * service cannot ask (refused credentials, a missing library). Such a message is never a dead
+   * letter; it waits for the setup to be put right.
+   */
+  isSetupFailure?(error: unknown): boolean;
   /**
    * The binary formats the check writes and reads (Avro, Protobuf); a check without it knows JSON
    * only, and a received binary value then goes to the dead letters with `BrokerValueBinaryError`.

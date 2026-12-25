@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.47 (2026-12-25)
+
+broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time
+
 ## 2.0.46 (2026-12-24)
 
 floors raised

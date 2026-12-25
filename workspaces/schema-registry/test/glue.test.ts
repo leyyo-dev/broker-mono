@@ -155,6 +155,83 @@ describe('AWS Glue Schema Registry (broker-11; the AWS SDK against a fake of the
     );
   });
 
+  test('[broker-t615] without the grant to read schema versions a message waits, though its schema name may be asked; one refused version among readable ones is a dead letter', async () => {
+    const { broker, check, got } = await open({ shouldValidate: true }, [[CREATED, OrderCreated]]);
+    await check.prepare();
+    const { id: own } = glue.schemas.get(CREATED)?.versions[0] ?? { id: '' };
+    const reader = await open({ shouldValidate: true }, [], 'reader');
+    const send = async (id: string): Promise<void> => {
+      await reader.broker.publish(CREATED, { data: ORDER, headers: { [SCHEMA_ID_HEADER]: id } });
+      await reader.broker.drain();
+    };
+    const deadLetters = (): number => reader.broker.native.get(`${CREATED}.dlq`)?.length ?? 0;
+    await reader.broker.subscribe({
+      topics: CREATED,
+      purpose: 'collect',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handlerTimeoutMs: 20,
+      handlerGraceMs: 1,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    glue.denied.add('GetSchemaVersion');
+    await send(own);
+    assert.deepEqual([got.length, deadLetters()], [0, 0]);
+    glue.denied.clear();
+    await send(own);
+    assert.deepEqual([got.length, deadLetters()], [2, 0]);
+    const foreign = '11111111-2222-4333-8444-555555555555';
+    glue.denied.add(foreign);
+    await send(foreign);
+    assert.deepEqual([got.length, deadLetters()], [2, 1]);
+    await broker.close();
+    await reader.broker.close();
+  });
+
+  test('[broker-t617] a refused version that comes first in a new process is a dead letter when the latest version of the schema of the topic can be read or there is no such schema, else the message waits', async () => {
+    const { broker, check, got } = await open({ shouldValidate: true }, [[CREATED, OrderCreated]]);
+    await check.prepare();
+    const { id: own } = glue.schemas.get(CREATED)?.versions[0] ?? { id: '' };
+    const foreign = '11111111-2222-4333-8444-555555555555';
+    const deadLettersOf = async (name: string): Promise<number> => {
+      const reader = await open({ shouldValidate: true }, [], name);
+      await reader.broker.subscribe({
+        topics: CREATED,
+        purpose: 'collect',
+        retries: 1,
+        retryDelayMs: 1,
+        retryMaxDelayMs: 5,
+        handlerTimeoutMs: 20,
+        handlerGraceMs: 1,
+        handler: (message) => {
+          got.push(message.data);
+          return Promise.resolve();
+        },
+      });
+      await reader.broker.publish(CREATED, {
+        data: ORDER,
+        headers: { [SCHEMA_ID_HEADER]: foreign },
+      });
+      await reader.broker.drain();
+      const { length } = reader.broker.native.get(`${CREATED}.dlq`) ?? [];
+      await reader.broker.close();
+      return length;
+    };
+    glue.denied.add(foreign).add(own);
+    assert.equal(await deadLettersOf('first'), 0);
+    glue.denied.delete(own);
+    assert.equal(await deadLettersOf('second'), 1);
+    // The schema of the topic does not exist (EntityNotFoundException): an answer as well.
+    glue.schemas.delete(CREATED);
+    assert.equal(await deadLettersOf('third'), 1);
+    assert.deepEqual(got, []);
+    await broker.close();
+  });
+
   test('[broker-t582] JSON messages keep their text with the UUID in the Schema-Id header and a draft-07 schema; a pending version is waited for, a failed one is BrokerSchemaIncompatibleError; the compatibility is changed only where it differs; shouldRegister false looks up', async () => {
     glue.pending = 2;
     const { broker, check, got } = await open(

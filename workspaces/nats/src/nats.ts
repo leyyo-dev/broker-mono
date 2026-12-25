@@ -146,6 +146,8 @@ const FULL_TEXT = /maximum (messages|bytes|messages per subject) exceeded/i;
 export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   private readonly _library: BrokerNatsNative;
   private _connected: Connected | undefined;
+  /** Whether the open connection lost its server and reconnects. */
+  private _isAway = false;
   /** The open under way, so two callers never build two connections. */
   private _opening: Promise<void> | undefined;
   /** Aborted by `disconnect`: ends the reconnecting and the restarts of the consumers. */
@@ -258,6 +260,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       const jsm = await jetstreamManager(client);
       signal.throwIfAborted();
       this._connected = { client, js: jetstream(client), jsm };
+      this._isAway = false;
     } catch (e) {
       await close();
       if (signal.aborted) {
@@ -274,6 +277,35 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     void client.closed().then((e) => {
       this._lost(client, e);
     });
+    void this._watch(client).catch((e: unknown) => {
+      log.error('the state of the connection is not followed any more', e, { broker: this.name });
+    });
+  }
+
+  /**
+   * Follows the connection while the client reconnects by itself (without end, by default): a lost
+   * one marks the broker down, so an optional broker fails at once and the log says so; it is up
+   * again once the client reconnected.
+   */
+  private async _watch(client: NatsClient): Promise<void> {
+    for await (const status of client.status()) {
+      if (this._connected?.client !== client) {
+        return;
+      }
+      if (status.type === 'disconnect') {
+        this._isAway = true;
+        connections.find('broker', this.name)?.report(
+          new BrokerUnavailableError({
+            connection: this.name,
+            driver: this.tech,
+            op: 'connection',
+          }),
+        );
+      } else if (status.type === 'reconnect') {
+        this._isAway = false;
+        connections.find('broker', this.name)?.report();
+      }
+    }
   }
 
   /**
@@ -412,7 +444,8 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
   }
 
   /**
-   * Timeouts of the client are `BrokerTimeoutError`; a message over the server's `max_payload` or
+   * Timeouts of the client are `BrokerTimeoutError`, or `BrokerUnavailableError` while it has no
+   * server; a message over the server's `max_payload` or
    * the stream's `max_msg_size` `BrokerMessageTooLargeError`; a full stream or a used-up limit of
    * JetStream `BrokerQuotaError`; refused credentials and a subject the user may not use
    * `BrokerAuthenticationError`. The rest is `BrokerUnavailableError`.
@@ -422,7 +455,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       return undefined;
     }
     if (e.name === 'TimeoutError') {
-      return BrokerTimeoutError;
+      return this._isAway ? BrokerUnavailableError : BrokerTimeoutError;
     }
     if (AUTH_NAMES.has(e.name)) {
       return BrokerAuthenticationError;

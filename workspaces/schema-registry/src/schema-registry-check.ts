@@ -46,6 +46,9 @@ const UNKNOWN_TTL_MS = 300_000;
 /** How long an id is believed to be outside a subject before the registry is asked again (`cas.1.5`). */
 const FOREIGN_TTL_MS = 300_000;
 
+/** A schema every registry reads, looked up to learn whether it lets the service ask a subject. */
+const WITNESS: WireSchema = { schemaType: 'AVRO', schema: '"string"' };
+
 const log = logger.named('leyyo.broker.schema.SchemaRegistryCheck');
 
 /** An event whose schema the registry keeps: a topic and a data version with the type of its payload. */
@@ -366,9 +369,20 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
     if (id === undefined) {
       throw this._idInvalid(topic, carried?.slice(0, 40));
     }
-    const schema = await this._validatorOf(topic, id, await this._schemaById(topic, id));
+    const schema = await this._validatorOf(
+      topic,
+      id,
+      await this._schemaFor(topic, payload.dataVersion, id),
+    );
     await this._checkSubject(topic, payload.dataVersion, id);
     await this._parse(schema, payload.data);
+  }
+
+  isSetupFailure(error: unknown): boolean {
+    // A developer error of the read is a library that is not installed or a wrong option.
+    return (
+      error instanceof BrokerSchemaRegistryAuthenticationError || error instanceof DeveloperError
+    );
   }
 
   async health(): Promise<SchemaRegistryHealth> {
@@ -477,7 +491,7 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       throw this._idInvalid(topic);
     }
     const { id } = framed;
-    const kept = await this._schemaById(topic, id);
+    const kept = await this._schemaFor(topic, payload.dataVersion, id);
     // The subject of a dead letter is that of its topic, checked when the message came first.
     const isChecked =
       this._settings().shouldValidate === true && !topic.endsWith(DEAD_LETTER_SUFFIX);
@@ -661,13 +675,106 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       this._forget(this._foreign);
       this._foreign.set(key, Date.now() + FOREIGN_TTL_MS);
     }
+    throw this._foreignOf(topic, subject, id);
+  }
+
+  private _foreignOf(
+    topic: string,
+    subject: string,
+    id: SchemaId,
+    cause?: unknown,
+  ): BrokerSchemaForeignError {
     schemaRegistryMetrics.failed(this.name, 'foreign');
-    throw new BrokerSchemaForeignError({
-      connection: this.name,
-      topic,
-      subject,
-      schemaId: id,
-    });
+    const params = { connection: this.name, topic, subject, schemaId: id };
+    return cause === undefined
+      ? new BrokerSchemaForeignError(params)
+      : BrokerSchemaForeignError.from(cause, params);
+  }
+
+  /** The schema a received message names. */
+  private async _schemaFor(topic: string, dataVersion: number, id: SchemaId): Promise<KeptSchema> {
+    const subject = this._ownSubjectOf(topic, dataVersion);
+    if (
+      !this._schemas.has(id) &&
+      (this._foreign.get(`${String(id)}\n${subject}`) ?? 0) > Date.now()
+    ) {
+      throw this._foreignOf(topic, subject, id);
+    }
+    try {
+      return await this._schemaById(topic, id);
+    } catch (e) {
+      return this._readRefused(e, topic, dataVersion, id);
+    }
+  }
+
+  /** The subject of a topic; that of a dead letter topic is the one of its topic. */
+  private _ownSubjectOf(topic: string, dataVersion: number): string {
+    return this.subjectOf(this._eventTopicOf(topic), dataVersion);
+  }
+
+  /** The topic of the events of a topic: a dead letter topic holds those of its topic. */
+  private _eventTopicOf(topic: string): string {
+    return topic.endsWith(DEAD_LETTER_SUFFIX) ? topic.slice(0, -DEAD_LETTER_SUFFIX.length) : topic;
+  }
+
+  /**
+   * Reads an id once more after a refusal, and tells what a second one means. A refusal in general
+   * is the setup's (`isSetupFailure`: the message waits): a 401, and a 403 while nothing shows that
+   * the credentials read schemas. The refusal is only of this id, a schema of another subject and
+   * the fault of the message, when the id is known to belong elsewhere, or when the registry gives
+   * another schema this process has read and answers about the subject of the topic now. A process
+   * that has read none yet asks for one of the topic itself, by its id: the one this service
+   * registered, else the latest version of the subject. A subject that has none holds no id at all.
+   */
+  private async _readRefused(
+    refusal: unknown,
+    topic: string,
+    dataVersion: number,
+    id: SchemaId,
+  ): Promise<KeptSchema> {
+    if (!this._isGrantMissing(refusal)) {
+      throw refusal;
+    }
+    try {
+      return await this._schemaById(topic, id);
+    } catch (e) {
+      if (!this._isGrantMissing(e)) {
+        throw e;
+      }
+    }
+    const subject = this._ownSubjectOf(topic, dataVersion);
+    const subjects = this._subjects.get(id);
+    const isElsewhere = subjects !== undefined && subjects.size > 0 && !subjects.has(subject);
+    if (!isElsewhere) {
+      // Each call throws when it is refused too: then the registry refuses more than this id.
+      const other = [...this._schemas.keys()].at(-1);
+      if (other === undefined) {
+        const own =
+          this._declared.get(this._keyOf(this._eventTopicOf(topic), dataVersion))?.id ??
+          (await this._registry().latestIdOf(topic, subject));
+        // A subject without a schema is an answer too: the id cannot be one of it.
+        if (
+          own !== undefined &&
+          (own === id || (await this._registry().byId(topic, own)) === undefined)
+        ) {
+          throw refusal;
+        }
+      } else {
+        await this._registry().byId(topic, other);
+        await this._registry().lookup(topic, subject, WITNESS);
+      }
+    }
+    this._forget(this._foreign);
+    this._foreign.set(`${String(id)}\n${subject}`, Date.now() + FOREIGN_TTL_MS);
+    throw this._foreignOf(topic, subject, id, refusal);
+  }
+
+  /** Whether the registry took the credentials and refused a grant (403; Glue: access denied). */
+  private _isGrantMissing(error: unknown): boolean {
+    return (
+      error instanceof BrokerSchemaRegistryAuthenticationError &&
+      (error.params['status'] === 403 || error.params['failure'] === 'AccessDeniedException')
+    );
   }
 
   /** Reads the subjects of an id into `_subjects`; an id the registry lost has none. */

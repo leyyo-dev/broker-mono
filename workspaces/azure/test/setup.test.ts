@@ -9,6 +9,7 @@ import {
   brokers,
   BrokerTimeoutError,
   BrokerUnavailableError,
+  type WireMessage,
 } from '@leyyo/broker';
 import { ServiceBusAdministrationClient } from '@azure/service-bus';
 import { azureCredentials } from '@leyyo/cloud-azure';
@@ -450,6 +451,233 @@ describe('stopping', () => {
     assert.equal(handled, 1);
     testMatch.same(completed, ['one']);
     testMatch.same(abandoned, ['two', 'three']);
+  });
+
+  /** A broker on a fake client whose receivers hand out their messages by ten, and what they were asked. */
+  const lockedBroker = (
+    name: string,
+    isSession: boolean,
+    batchOf: (receivers: number) => object[],
+    lock: Record<string, unknown> = {},
+  ) => {
+    const seen = { completed: [] as string[], abandoned: [] as string[], closed: 0, opened: 0 };
+    const renewals: number[] = [];
+    const open = (options: { maxAutoLockRenewalDurationInMs: number }): object => {
+      renewals.push(options.maxAutoLockRenewalDurationInMs);
+      const batch = batchOf(++seen.opened);
+      return Object.assign(lock, {
+        isClosed: false,
+        receiveMessages: () =>
+          batch.length > 0
+            ? Promise.resolve(batch.splice(0, 10))
+            : new Promise((resolve) => setTimeout(resolve, 20, [])),
+        completeMessage: (m: { messageId: string }) => {
+          seen.completed.push(m.messageId);
+          return Promise.resolve();
+        },
+        abandonMessage: (m: { messageId: string }) => {
+          seen.abandoned.push(m.messageId);
+          return Promise.resolve();
+        },
+        close: () => {
+          seen.closed++;
+          return Promise.resolve();
+        },
+      });
+    };
+    const broker = BrokerAzure.create(name)
+      .configure({ connectionString: 'Endpoint=sb://localhost/', sessions: isSession })
+      .attach();
+    const inner = broker as unknown as {
+      _client: unknown;
+      consume: (options: object) => Promise<{ stop: () => Promise<void> }>;
+    };
+    inner._client = {
+      messages: {
+        createReceiver: (_t: string, _s: string, options: never) => open(options),
+        acceptNextSession: (_t: string, _s: string, options: never) =>
+          Promise.resolve(open(options)),
+        close: () => Promise.resolve(),
+      },
+      admin: { subscriptionExists: () => Promise.resolve(true) },
+    };
+    const consume = (onMessage: (topic: string, wire: WireMessage) => Promise<void>) =>
+      inner.consume({
+        group: 'billing.invoices',
+        topics: ['orders.order-created'],
+        fromBeginning: false,
+        isBroadcast: false,
+        maxHandlingMs: 600_000,
+        onMessage,
+      });
+    return { inner, seen, renewals, consume };
+  };
+  const messageOf = (messageId: string, lockedForMs?: number): object => ({
+    messageId,
+    body: Buffer.from('{}'),
+    applicationProperties: {},
+    ...(lockedForMs === undefined ? {} : { lockedUntilUtc: new Date(Date.now() + lockedForMs) }),
+  });
+  /** A handler as the base runs it: it ends when the lease is lost. */
+  const untilLost = (wire: WireMessage): Promise<void> =>
+    new Promise((_resolve, reject) => {
+      const end = (): void => {
+        reject(wire.leaseLost?.reason as Error);
+      };
+      if (wire.leaseLost?.aborted === true) {
+        end();
+      } else {
+        wire.leaseLost?.addEventListener('abort', end, { once: true });
+      }
+    });
+
+  test('[broker-t618] a session whose lock is not renewed any more, or whose link closed, is lost: the signal of its message aborts, nothing is settled and the receiver is closed', async () => {
+    for (const isLinkLost of [false, true]) {
+      const lock: Record<string, unknown> = {
+        sessionLockedUntilUtc: new Date(Date.now() + (isLinkLost ? 60_000 : 3500)),
+      };
+      const { inner, seen, consume } = lockedBroker(
+        `lost-session-${String(isLinkLost)}`,
+        true,
+        (n) => (n === 1 ? [messageOf('one'), messageOf('two')] : []),
+        lock,
+      );
+      const reasons: unknown[] = [];
+      try {
+        const consumer = await consume((_topic, wire) => {
+          assert.ok(wire.leaseLost !== undefined);
+          lock['isClosed'] = isLinkLost;
+          return untilLost(wire).catch((e: unknown) => {
+            reasons.push(e);
+            throw e;
+          });
+        });
+        await vi.waitFor(
+          () => {
+            assert.ok(seen.closed >= 1);
+          },
+          { timeout: 6000 },
+        );
+        await consumer.stop();
+      } finally {
+        inner._client = undefined;
+      }
+      assert.equal(reasons.length, 1);
+      assert.ok(reasons[0] instanceof BrokerUnavailableError);
+      testMatch.same(seen.completed, []);
+      testMatch.same(seen.abandoned, []);
+    }
+  });
+
+  test('[broker-t619] without sessions the lock of each message counts: a lost one is not settled, the rest goes back; a renewed lock and a clock that is ahead of the server lose nothing', async () => {
+    const lost = messageOf('lost', 3500);
+    const renewed = messageOf('renewed', 3500) as { lockedUntilUtc: Date };
+    const { inner, seen, consume } = lockedBroker('lost-message', false, () => [
+      messageOf('behind', -30_000),
+      renewed,
+      lost,
+      messageOf('rest', 60_000),
+    ]);
+    const handled: unknown[] = [];
+    try {
+      const consumer = await consume(async (_topic, wire) => {
+        handled.push(wire.messageId);
+        if (wire.messageId === 'renewed') {
+          renewed.lockedUntilUtc = new Date(Date.now() + 60_000);
+          (lost as { lockedUntilUtc: Date }).lockedUntilUtc = new Date(Date.now() + 5000);
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          assert.equal(wire.leaseLost?.aborted, false);
+        } else if (wire.messageId === 'lost') {
+          await untilLost(wire);
+        }
+      });
+      await vi.waitFor(
+        () => {
+          assert.equal(seen.abandoned.length, 1);
+        },
+        { timeout: 8000 },
+      );
+      await consumer.stop();
+    } finally {
+      inner._client = undefined;
+    }
+    testMatch.same(handled, ['behind', 'renewed', 'lost']);
+    testMatch.same(seen.completed, ['behind', 'renewed']);
+    testMatch.same(seen.abandoned, ['rest']);
+  }, 15_000);
+
+  test('[broker-t621] a clock ahead of the server by nearly the whole lock never stops a handler whose lock is renewed', async () => {
+    // As the library renews: half of the time left before the end, at once below a second.
+    for (const [lockMs, aheadMs] of [
+      [5000, 3450],
+      [60_000, 58_450],
+      [5000, 1500],
+    ] as const) {
+      const message = messageOf('one', lockMs - aheadMs) as { lockedUntilUtc: Date };
+      const { inner, seen, consume } = lockedBroker(
+        `ahead-${String(lockMs)}-${String(aheadMs)}`,
+        false,
+        (n) => (n === 1 ? [message] : []),
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const renew = (): void => {
+        const leftMs = message.lockedUntilUtc.getTime() - Date.now();
+        timer = setTimeout(
+          () => {
+            message.lockedUntilUtc = new Date(Date.now() - aheadMs + lockMs);
+            renew();
+          },
+          leftMs < 1000 ? 0 : leftMs - Math.min(leftMs / 2, 10_000),
+        );
+      };
+      renew();
+      try {
+        const consumer = await consume(async (_topic, wire) => {
+          await new Promise((resolve) => setTimeout(resolve, 3500));
+          assert.equal(wire.leaseLost?.aborted, false);
+        });
+        await vi.waitFor(
+          () => {
+            assert.equal(seen.completed.length + seen.abandoned.length, 1);
+          },
+          { timeout: 6000 },
+        );
+        await consumer.stop();
+      } finally {
+        clearTimeout(timer);
+        inner._client = undefined;
+      }
+      testMatch.same(seen.completed, ['one'], `${String(lockMs)} ${String(aheadMs)}`);
+    }
+  }, 25_000);
+
+  test('[broker-t620] a busy session is let go before the library stops renewing its lock; the renewal covers a whole batch', async () => {
+    const real = Date.now.bind(Date);
+    let aheadMs = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + aheadMs);
+    let handled = 0;
+    const handledAt: number[] = [];
+    const { inner, seen, renewals, consume } = lockedBroker('long-session', true, (n) => {
+      handledAt.push(handled);
+      return n === 1 ? Array.from({ length: 25 }, (_v, i) => messageOf(String(i))) : [];
+    });
+    try {
+      const consumer = await consume(() => {
+        handled++;
+        aheadMs += 4 * 60_000;
+        return Promise.resolve();
+      });
+      await vi.waitFor(() => {
+        assert.ok(seen.opened >= 2);
+      });
+      await consumer.stop();
+    } finally {
+      vi.restoreAllMocks();
+      inner._client = undefined;
+    }
+    // Left after the batch in which its 30 minutes were over, with 15 messages still waiting.
+    testMatch.same(handledAt.slice(0, 2), [0, 10]);
+    assert.ok((renewals[0] ?? 0) >= 30 * 60_000 + 10 * 600_000, String(renewals[0]));
   });
 });
 

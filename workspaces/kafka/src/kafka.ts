@@ -1,4 +1,5 @@
 import {
+  connections,
   DeveloperError,
   logger,
   systemInfo,
@@ -131,6 +132,12 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
 
   private readonly _library: BrokerKafkaNative;
   private _connected: Connected | undefined;
+  /** Whether the open client has no broker of the cluster it can reach. */
+  private _isAway = false;
+  /** The look at the cluster after an error of the library, one at a time. */
+  private _looking: Promise<void> | undefined;
+  /** Aborted by `disconnect`: ends the waits of that look. */
+  private _closing = new AbortController();
 
   /** The setup of a Kafka broker. */
   static create(name?: string): BrokerKafkaSetup {
@@ -208,7 +215,9 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         ...this._sslOf(brokers, ssl),
       },
     });
-    const producer = kafka.producer({ kafkaJS: { ...PRODUCER_SETTINGS } });
+    const producer = kafka.producer({
+      kafkaJS: { ...PRODUCER_SETTINGS, logger: this._producerLogger() },
+    });
     const admin = kafka.admin();
     try {
       await producer.connect();
@@ -220,6 +229,99 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
       throw e;
     }
     this._connected = { kafka, producer, admin };
+    this._isAway = false;
+    this._closing = new AbortController();
+  }
+
+  /**
+   * The logger of the producer: the only place the library tells a lost broker, as an error line
+   * without its code. Each one makes the driver look whether the cluster answers. The lines go to
+   * the `logger` of `.native(...)`, or to the log of Leyyo with a `logLevel` of `.native(...)`.
+   */
+  private _producerLogger(): KafkaJS.Logger {
+    const own = this._library.logger;
+    const isLogged = own === undefined && this._library.logLevel !== undefined;
+    const line = (level: 'info' | 'warn' | 'error' | 'debug', message: string, extra?: object) => {
+      if (own !== undefined) {
+        own[level](message, extra);
+      } else if (isLogged) {
+        log[level](`the Kafka client: ${message}`, { broker: this.name });
+      }
+    };
+    const bridge: KafkaJS.Logger = {
+      info: (message, extra) => {
+        line('info', message, extra);
+      },
+      warn: (message, extra) => {
+        line('warn', message, extra);
+      },
+      error: (message, extra) => {
+        line('error', message, extra);
+        this._look();
+      },
+      debug: (message, extra) => {
+        line('debug', message, extra);
+      },
+      namespace: () => bridge,
+      setLogLevel: (level) => {
+        own?.setLogLevel(level);
+      },
+    };
+    return bridge;
+  }
+
+  /**
+   * Asks the cluster after an error of the library, which also tells a single broker lost or an
+   * idle connection closed: only a cluster that does not answer marks the broker down. It is asked
+   * again, with a growing wait, until it answers.
+   */
+  private _look(): void {
+    const connected = this._connected;
+    if (connected === undefined || this._looking !== undefined) {
+      return;
+    }
+    const { signal } = this._closing;
+    const isCurrent = (): boolean => this._connected === connected;
+    this._looking = (async () => {
+      for (let failures = 1; isCurrent(); failures++) {
+        try {
+          await connected.admin.listTopics();
+        } catch (e) {
+          if (!isCurrent()) {
+            return;
+          }
+          if (this.errorClassOf(e) === BrokerAuthenticationError) {
+            // A refusal is an answer: the cluster is reached.
+            this._markBack();
+            return;
+          }
+          this._isAway = true;
+          connections.find('broker', this.name)?.report(
+            BrokerUnavailableError.from(e, {
+              connection: this.name,
+              driver: this.tech,
+              op: 'connection',
+            }),
+          );
+          await this.wait(this.retryDelayOf(failures), signal);
+          continue;
+        }
+        if (isCurrent()) {
+          this._markBack();
+        }
+        return;
+      }
+    })().finally(() => {
+      this._looking = undefined;
+    });
+  }
+
+  /** The cluster answered: the broker is up again when it was marked down. */
+  private _markBack(): void {
+    if (this._isAway) {
+      this._isAway = false;
+      connections.find('broker', this.name)?.report();
+    }
   }
 
   /**
@@ -269,6 +371,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   protected async disconnect(): Promise<void> {
     const connected = this._connected;
     this._connected = undefined;
+    this._closing.abort();
     if (connected !== undefined) {
       await Promise.allSettled([connected.producer.disconnect(), connected.admin.disconnect()]);
     }
@@ -302,7 +405,8 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
 
   /**
    * A message too large is `BrokerMessageTooLargeError`, a full producer queue or a quota of the
-   * cluster `BrokerQuotaError`, a timed-out request or delivery `BrokerTimeoutError`, refused
+   * cluster `BrokerQuotaError`, a timed-out request or delivery `BrokerTimeoutError`
+   * (`BrokerUnavailableError` while no broker of the cluster can be reached), refused
    * credentials or a grant missing on a topic, a group or the cluster `BrokerAuthenticationError`,
    * by librdkafka's code. The rest is `BrokerUnavailableError`.
    */
@@ -319,7 +423,7 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         return BrokerQuotaError;
       }
       if (TIMEOUT_CODES.has(code)) {
-        return BrokerTimeoutError;
+        return this._isAway ? BrokerUnavailableError : BrokerTimeoutError;
       }
       if (AUTH_CODES.has(code)) {
         return BrokerAuthenticationError;
@@ -502,11 +606,13 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
         ...(pollIntervalMs === undefined ? {} : { rebalanceTimeout: pollIntervalMs }),
       },
       // After every rebalance the partitions of this instance go to the hooks (endpoint-assigned);
-      // a revoke waits for the messages in hand of the revoked partitions and commits them first.
+      // a revoke waits for the messages in hand of the revoked partitions and commits them first;
+      // of partitions already lost it stops their handlers.
       // Returning nothing keeps the library's own assignment.
       rebalance_cb: async (
         err: { readonly code?: unknown } | undefined,
         assignment: readonly ReaderPartition[] | undefined,
+        fns?: { readonly assignmentLost: () => boolean },
       ) => {
         setTimeout(() => {
           // An error escaping the timer would end the process; the assignment is only reported.
@@ -520,7 +626,16 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
           }
         }, 0);
         if (err?.code === REVOKE_PARTITIONS) {
-          await reader?.revoke(assignment ?? []);
+          await reader?.revoke(
+            assignment ?? [],
+            fns?.assignmentLost() === true
+              ? new BrokerUnavailableError({
+                  connection: this.name,
+                  driver: this.tech,
+                  op: 'partition',
+                })
+              : undefined,
+          );
         }
         if (err?.code === ASSIGN_PARTITIONS && starts !== undefined && starts.size > 0) {
           return this._assignFrom(options, assignment ?? [], starts);

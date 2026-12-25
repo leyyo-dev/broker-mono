@@ -1,5 +1,9 @@
 import { logger } from '@leyyo/core';
-import { wireValueTool, type WireConsumerOptions } from '@leyyo/broker';
+import {
+  wireValueTool,
+  type BrokerUnavailableError,
+  type WireConsumerOptions,
+} from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { kafkaCall } from './kafka-call.ctx.ts';
 import { schemaIdFrame } from './schema-id-frame.ts';
@@ -30,6 +34,8 @@ interface Line {
   running: Promise<void> | undefined;
   isPaused: boolean;
   isRevoked: boolean;
+  /** Aborted when the partition was lost: the lease of its messages (`WireMessage.leaseLost`). */
+  readonly lost: AbortController;
   /** The offset given back last and its deliveries: only that offset can come again here. */
   givenBack: { readonly offset: string; readonly count: number } | undefined;
 }
@@ -50,7 +56,8 @@ const log = logger.named('leyyo.broker.BrokerKafka');
  * message as soon as it is queued): the next offset of every handled message, gathered while a
  * commit is under way. A message given back drops the messages queued behind it and seeks its
  * partition back to it, so it comes again first. A revoke waits for the messages in hand of the
- * revoked partitions and commits them before the partitions go; a stop does the same for all.
+ * revoked partitions and commits them before the partitions go; a stop does the same for all. Of
+ * partitions already lost the handlers are stopped instead (`leaseLost`).
  */
 export class PartitionReader {
   private readonly _lines = new Map<string, Line>();
@@ -88,6 +95,7 @@ export class PartitionReader {
         running: undefined,
         isPaused: false,
         isRevoked: false,
+        lost: new AbortController(),
         givenBack: undefined,
       };
       this._lines.set(slot, line);
@@ -100,14 +108,24 @@ export class PartitionReader {
     line.running ??= this._run(slot, line);
   }
 
-  /** Waits for the messages in hand of revoked partitions, commits them and forgets them. */
-  async revoke(partitions: readonly ReaderPartition[]): Promise<void> {
+  /**
+   * Waits for the messages in hand of revoked partitions, commits them and forgets them. With
+   * `lost` the partitions are gone already (the group took this member for dead) and another
+   * consumer may have their messages: the handlers in hand are stopped with it (fencing).
+   */
+  async revoke(
+    partitions: readonly ReaderPartition[],
+    lost?: BrokerUnavailableError,
+  ): Promise<void> {
     const lines: Line[] = [];
     for (const { topic, partition } of partitions) {
       const slot = `${topic}:${String(partition)}`;
       const line = this._lines.get(slot);
       if (line !== undefined) {
         line.isRevoked = true;
+        if (lost !== undefined) {
+          line.lost.abort(lost);
+        }
         lines.push(line);
         this._lines.delete(slot);
       }
@@ -187,6 +205,7 @@ export class PartitionReader {
         value: read.value,
         headers: read.headers,
         deliveryCount,
+        leaseLost: line.lost.signal,
         writeCallFields: () => {
           kafkaCall.setAll({ partition: line.partition, offset: message.offset });
         },

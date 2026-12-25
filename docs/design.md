@@ -165,6 +165,10 @@ this file gathers the reasons.
   handler that does not end then fails back to the driver, not to the dead letters, so two tries of
   one message never run side by side in a process. A promise cannot be cancelled, so a handler must
   honour its signal and stay idempotent.
+- The calls a handler makes follow a second signal of the try (`callSignal`, 2026-12-25, the owner's
+  decision): the time limit and a lost lease cut them, a stop never does, so a deploy does not cut a
+  payment in flight. `message.signal` aborts at a stop too, so it could not be the one. A lease that
+  goes because the broker closed its own connection after the drain counts as the stop (broker-t628).
 - Redeliveries of the broker count as tries (2026-11-26): a message the broker gives back again and
   again (a handler past its grace, a pod that dies on it) reaches `<topic>.dlq` untried as
   `BrokerDeliveryLimitError` once its deliveries used up `retries + 1`. The count is the server's,
@@ -314,7 +318,9 @@ Each driver's README has its options, its mapping and its errors. The choices:
   message; the reader handles up to `concurrency` partitions at once, each in its order, pauses a
   partition at 100 waiting messages and resumes it at 50, and commits the next offset of a message
   only once it is handled (`autoCommit` off, since the library would commit it once queued). A
-  revoke and a stop wait for the messages in hand and commit them. The retries hold the
+  revoke and a stop wait for the messages in hand and commit them. Partitions already lost
+  (`assignmentLost()` of the rebalance) abort `leaseLost` of the message in hand instead, since
+  another consumer may have it (2026-12-25, broker-t631). The retries hold the
   partition, so the driver raises the poll interval when the tries of a message may outlast it, up
   to the 12 h librdkafka allows. Redpanda needs no package of
   its own: it speaks the Kafka protocol.
@@ -323,7 +329,10 @@ Each driver's README has its options, its mapping and its errors. The choices:
   exchange (a group reads several topics, and a new queue argument would fail every queue declared
   before it with `PRECONDITION_FAILED`), so the driver counts `x-delivery-count` itself and moves a
   message to `<topic>.dlq` on its `deliveryLimit`-th delivery, before the quorum queue drops it. A
-  broadcast group gets an exclusive queue that goes with its connection.
+  broadcast group gets an exclusive queue that goes with its connection. Publishing has a connection
+  of its own (2026-12-24): a memory or disk alarm blocks the connections that publish, and with one
+  for both the consumers stood still too, so the queues never emptied and the alarm never ended.
+  Publishes fail at once while it lasts; dead letters wait.
 - **NATS JetStream**: a topic is the subject of a stream of its own, a group a durable pull
   consumer. A message is pulled only when the consumer takes it, so none waits unseen in the
   client's buffer. Streams are bounded (7 days, dead letters 14, Leyyo's own a day, replies an
@@ -343,7 +352,10 @@ Each driver's README has its options, its mapping and its errors. The choices:
   (`concurrency`) stays the server's flow control.
 - **Azure**: Service Bus topics and a subscription per topic named after the group, with sessions
   by default for the order of a key. Locks are renewed while the tries in the process go on, so
-  Service Bus never hands a message to another consumer meanwhile.
+  Service Bus never hands a message to another consumer meanwhile. The library tells nobody that a
+  renewal failed, so the driver looks at the end of the lock each second and fences on it
+  (`leaseLost`, 2026-12-25, broker-t618, broker-t619); it renews a session only for a time counted
+  from its start, so a busy session is left after 30 minutes and taken again (broker-t620).
 - AWS, GCP and Azure take their credentials from `@leyyo/cloud-aws`, `@leyyo/cloud-gcp` and
   `@leyyo/cloud-azure`: one set of fields and one resolver per cloud.
 
@@ -878,3 +890,32 @@ Each driver's README has its options, its mapping and its errors. The choices:
     - **A pushed copy is given back** with `retryDelayMs`, the longest a claim lasts: a platform
       bills and bounds the time of a call. It uses up one delivery, so a pushed listener with
       `retries: 0` still sends such a copy to the dead letters.
+33. **What a payload check could not ask is not the message's fault** (2026-12-25,
+    broker-mono-schema-registry-1): `BrokerPayloadCheck.isSetupFailure` tells refused credentials and
+    a developer error from a payload that breaks its schema. The message waits in its delivery with
+    the waits of the tries, spends none, and is given back (`kept`) one try before the driver's lock
+    ends (broker-t604).
+    - **Deliveries it was given back for** are forgiven for twice `maxHandlingMs` after the last
+      such failure, so it still gets a try; the time is of the process, so a pod started since
+      counts them. Forgiving every message past the limit instead would take away the guard
+      against a message that kills its pod.
+    - **A registry that is down (503) stays as it was**: a failed try, then the dead letters.
+    - **A refusal of one schema id is the message's fault only when that is sure** (broker-t608,
+      broker-t614): held, it blocks its partition; dead-lettered by mistake, it empties the topic, so
+      in doubt it is held. A 401 always holds; a 403 is asked again, then two witnesses must answer:
+      another schema the process has read, and the subject of the topic. A process that has read
+      none takes a schema of the topic itself, read by its id: the one the service registered, else
+      the latest version of the subject; a subject without any schema (404) is an answer as
+      well, the id is not one of it (broker-t616, broker-t617). The subject alone does not
+      tell (credentials may look names up and read no schema), nor does `ping` (`GET /schemas/types`
+      is open to credentials without any grant).
+34. **A client that reconnects by itself still says the broker is down** (2026-12-25,
+    broker-mono-kafka-1, broker-mono-nats-1): the drivers kept "connected" through an outage, so an
+    optional broker held every publish until its time ran out and nothing was logged.
+    - **NATS** follows `status()` of the client: `disconnect` and `reconnect` (broker-t605).
+    - **Kafka**: librdkafka tells a lost broker only as an error line, which is also written for one
+      broker of many and for an idle connection. So the line only makes the driver ask the cluster
+      (`listTopics`); the broker is down when it does not answer, and asked again with
+      `retryDelayOf` until it does (broker-t606; seen with Redpanda stopped and started).
+    - **`isConnected` stays true**: a required broker goes on handing its calls to the client, which
+      rides out a short outage.

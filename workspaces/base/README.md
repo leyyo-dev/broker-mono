@@ -137,6 +137,23 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
     },
   });
   ```
+- **Behaviour change (2026-12-25):** an outgoing call made in a handler without a signal of its own
+  (`@leyyo/http`, and whatever reads `callSignal.signal` or a listener's `ctx.signal`) is cut when
+  the time of the try is up (`HandlerTimeoutError`) or the lease of the message is lost (the error
+  of the lease, `BrokerUnavailableError`; at Kafka a partition lost to the group, `op:
+'partition'`). Before, nothing cut it. A stop does **not** cut it, so a deploy never cuts a
+  payment in flight; a handler that passes `message.signal` itself sees no difference, that one
+  aborts at a stop too (broker-t626, broker-t627, broker-t628, broker-t630, broker-t631).
+  - A stop waits for the handler. When the budget of a shutdown is over first, the connection closes
+    and the call still is not cut, also when the closing connection takes the lease with it: it ends
+    by its own time limit or with the process. The message was not acknowledged, so it comes again
+    and the handler must be idempotent (send an idempotency key with a payment).
+  - The signal belongs to one try of one message: nothing aborts it once the handler ended, and in a
+    batch a lost message cuts only its own calls (broker-t629).
+  - A driver that cannot tell a lost lease (Google Pub/Sub, whose library keeps the lease itself)
+    cuts at the time limit only.
+  - The calls of an `@Isolated()` listener are not cut one by one: its worker thread is told of a
+    timeout and of a stop alike and ends after its grace, so a stop still ends them.
 - Redeliveries of the broker count as tries (2026-11-26): every earlier delivery of a message is
   one try spent, so a message the broker gives back again and again (a handler that overruns its
   grace, a pod that dies on it, a stop in the middle of each try) reaches `<topic>.dlq` once its
@@ -598,7 +615,10 @@ brokerPayloadChecks.attach('main', check);
   have it (broker-t564).
 - `incoming(topic, payload)` runs before every try of a received message, in the context of the
   try and within its `handlerTimeoutMs`. A rejection with a `ServiceUnavailableError` of
-  `@leyyo/core` (503) is a failed try, tried again like a failing handler; any other rejection
+  `@leyyo/core` (503) is a failed try, tried again like a failing handler; one the check's
+  `isSetupFailure(error)` names (refused credentials, a missing library) holds the message back
+  without spending a try, and it is given back (`kept`) before its lock ends, never a dead letter
+  (2026-12-25, broker-t604); any other rejection
   sends the message to the dead letters without a further try, as a `ValidationError` of the
   handler does. A dead letter is not checked (broker-t521).
 - `binary` (optional) is for a check that writes some events in a binary format such as Avro:

@@ -41,6 +41,8 @@ export interface SchemaRegistryApi {
   register(topic: string, subject: string, wire: WireSchema): Promise<SchemaId>;
   /** The id of a schema registered under the subject; `undefined` when the subject lacks it. */
   lookup(topic: string, subject: string, wire: WireSchema): Promise<SchemaId | undefined>;
+  /** The id of the latest version of a subject; `undefined` when it has none. */
+  latestIdOf(topic: string, subject: string): Promise<SchemaId | undefined>;
   /** The schema of an id; `undefined` when the registry has none. */
   byId(topic: string, id: SchemaId): Promise<StoredSchema | undefined>;
   /** The subjects that hold the schema of an id; `undefined` when the registry has no such id. */

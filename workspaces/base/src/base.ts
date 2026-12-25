@@ -4,6 +4,7 @@ import {
   callHandler,
   BaseError,
   callDeadline,
+  callSignal,
   closing,
   config,
   type ConnectionDirection,
@@ -378,6 +379,9 @@ export interface BrokerMessage<D = unknown> {
    * stop waits for it up to its timeout. A try stopped this way is not tried again in the process
    * and never goes to the dead letters: the message comes again. The handler of a consumer that
    * stops its own subscription or closes its own broker keeps its signal.
+   *
+   * The calls the handler makes without a signal follow another one (`callSignal`, `ctx.signal` of
+   * a listener): aborted at the timeout and when the lease is lost, never by a stop.
    */
   readonly signal: AbortSignal;
 }
@@ -676,7 +680,10 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   callDeadline.messageHeader.toLowerCase(),
 ]);
 
-/** A dead letter whose handler failed: given back to the driver with the handler's error. */
+/**
+ * A dead letter whose handler failed, or a message whose payload check could not ask: given back
+ * to the driver with the error.
+ */
 interface KeptDeadLetter {
   readonly kind: 'kept';
   readonly error: unknown;
@@ -811,6 +818,8 @@ export abstract class BrokerBase<
   private _brokerOpenedAt: number | undefined;
   /** Set by `close`, cleared by the next open (`$leyyo.isClosed`). */
   private _brokerIsClosed = false;
+  /** The connection the tries run on; `isLeft` once a close let go of it (`_timed`). */
+  private _brokerLink = { isLeft: false };
   /** Called after every open (`$leyyo.onOpened`). */
   private readonly _brokerOpenListeners = new Set<() => void>();
   /** The markers of the topics the broker wrote to (`_writerOf`). */
@@ -829,6 +838,8 @@ export abstract class BrokerBase<
   /** The open under way, shared by the callers of `connect` meanwhile. */
   private _brokerOpening: Promise<void> | undefined;
   private _brokerOpenAbort: AbortController | undefined;
+  /** When a payload check could not ask last (`isSetupFailure`), in `performance.now()`. */
+  private _setupFailedAt: number | undefined;
   /** The ledger of the events of the listeners, made on its first use (`_eventLedger`). */
   private _brokerLedger: Promise<BrokerEventLedger> | undefined;
   /** The pushed consumers (`mode: 'push'`) among the consumers of the readers. */
@@ -1336,6 +1347,9 @@ export abstract class BrokerBase<
     this._brokerTopics.clear();
     const openedAt = this._brokerOpenedAt;
     this._brokerOpenedAt = undefined;
+    // From here a driver may lose the leases of handlers still running because we disconnect.
+    this._brokerLink.isLeft = true;
+    this._brokerLink = { isLeft: false };
     const disconnectAbort = new AbortController();
     const closing = this._waitForClosePhase(
       Promise.resolve().then(() => this.disconnect(disconnectAbort.signal)),
@@ -3278,7 +3292,12 @@ export abstract class BrokerBase<
     const dataVersion = version === undefined ? 1 : Number(version);
     const isVersionValid =
       version === undefined || (/^[1-9][0-9]*$/.test(version) && Number.isSafeInteger(dataVersion));
-    let attempts = Math.min(spent, retries + 1);
+    // A check that could not ask gave messages back without a try: these deliveries spent none,
+    // so the message still has its last one.
+    const isHeldBack =
+      this._setupFailedAt !== undefined &&
+      performance.now() - this._setupFailedAt < 2 * BrokerBase.maxHandlingMsOf(retry);
+    let attempts = Math.min(spent, isHeldBack ? retries : retries + 1);
     let message: Omit<BrokerMessage<D>, 'signal'> | undefined;
     if (isVersionValid) {
       if (decoded !== undefined) {
@@ -3329,8 +3348,15 @@ export abstract class BrokerBase<
       isDeadLetter || topic.startsWith(LEYYO_TOPIC)
         ? undefined
         : brokerPayloadChecks.find(this.name);
-    // Set when the check refused the payload for good: no further try, as for a broken type.
-    const refusal = { isFinal: false };
+    // `isFinal` when the check refused the payload for good: no further try, as for a broken type;
+    // `isSetup` when it could not ask (refused credentials), which says nothing of the message.
+    const refusal = { isFinal: false, isSetup: false };
+    // A function: the check fails inside the try, which the compiler does not see.
+    const isHeld = (): boolean => refusal.isSetup;
+    const startedAt = performance.now();
+    // How long a message waits here for the setup: the driver's lock still covers one try after it.
+    const longestWaitMs = BrokerBase.maxHandlingMsOf(retry) - retry.timeoutMs - retry.graceMs;
+    let setupWaits = 0;
     while (message !== undefined && attempts <= retries) {
       if (isLost()) {
         // Another consumer has it now: no try here (fencing), not even a first one.
@@ -3360,6 +3386,7 @@ export abstract class BrokerBase<
       const attempt = attempts;
       // Set in the context of the try, where the deadline of the message is read.
       const late = { isPassed: false };
+      refusal.isSetup = false;
       try {
         await this._inEvent(topic, group, wire, attempt, 'process', () => {
           // The deadline of the message is the deadline of its call (`callDeadline`); a dead
@@ -3372,7 +3399,9 @@ export abstract class BrokerBase<
             return Promise.resolve();
           }
           return this._timed(
-            async (signal) => {
+            async (signal, cut) => {
+              // What the calls of this try follow: not the stop of the consumer (`_timed`).
+              callSignal.set(cut);
               let data = current.data;
               try {
                 if (typeof wire.value !== 'string') {
@@ -3391,7 +3420,8 @@ export abstract class BrokerBase<
                 }
               } catch (e) {
                 // What the check asks may be down for a while (503): only that is tried again.
-                refusal.isFinal = !(e instanceof ServiceUnavailableError);
+                refusal.isSetup = brokerPayloadChecks.find(this.name)?.isSetupFailure?.(e) === true;
+                refusal.isFinal = !refusal.isSetup && !(e instanceof ServiceUnavailableError);
                 throw e;
               }
               return handler({ ...current, data, signal });
@@ -3469,16 +3499,31 @@ export abstract class BrokerBase<
         if (e instanceof ValidationError || refusal.isFinal) {
           break;
         }
+        if (isHeld()) {
+          // No try of the message was spent.
+          attempts--;
+          setupWaits++;
+          this._setupFailedAt = performance.now();
+          if (setupWaits === 1) {
+            await this._lineOfTry(topic, group, wire, attempt, () => {
+              log.error(
+                'the payload check of a message could not ask; the message waits, never a dead letter',
+                e,
+                { broker: this.name, driver: this.tech, topic, group },
+              );
+            });
+          }
+        }
         if (attempts <= retries) {
           // Doubled every try, up to the longest wait: a dependency that is down gets time to come back.
           const delayMs = retryTool.delayOf(
             {
-              times: retries,
+              times: Math.max(retries, setupWaits),
               delayMs: retry.delayMs,
               maxDelayMs: retry.maxDelayMs,
               jitter: 'none',
             },
-            attempts,
+            isHeld() ? setupWaits : attempts,
           );
           if (how.isSingleTry) {
             // The platform tries it again: given back with the wait, never waited for here.
@@ -3511,6 +3556,10 @@ export abstract class BrokerBase<
               driver: this.tech,
               op: 'consume',
             });
+          }
+          if (isHeld() && performance.now() - startedAt >= longestWaitMs) {
+            // Before the driver's lock ends: given back, it comes again and waits on.
+            return { kind: 'kept', error: e };
           }
         }
       }
@@ -3691,15 +3740,22 @@ export abstract class BrokerBase<
    * `onOverrun`, so the caller never starts another try next to it. A consumer that stops
    * (`stopping`) aborts the signal too, with its reason; the try is still waited for, up to its
    * timeout, so a handler that honours its signal ends the stop at once.
+   *
+   * `cut` is the signal of the calls the handler makes (`callSignal`): aborted with the same reason
+   * at the timeout and when the lease is lost, never by a stop, so a deploy does not cut a payment
+   * in flight. A lease that is gone because this broker closed its own connection after the drain
+   * is the stop's too. Both signals belong to this try alone: once it ended nothing aborts them.
    */
   private async _timed(
-    work: (signal: AbortSignal) => Promise<void>,
+    work: (signal: AbortSignal, cut: AbortSignal) => Promise<void>,
     retry: RetryPolicy,
     onOverrun: (running: Promise<void>) => void,
     lease?: AbortSignal,
     stopping?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
+    const cut = new AbortController();
+    const link = this._brokerLink;
     const onStop = (): void => {
       controller.abort(stopping?.reason);
     };
@@ -3709,7 +3765,7 @@ export abstract class BrokerBase<
       stopping?.addEventListener('abort', onStop, { once: true });
     }
     // A handler that throws at once fails like one that rejects.
-    const running = Promise.resolve().then(() => work(controller.signal));
+    const running = Promise.resolve().then(() => work(controller.signal, cut.signal));
     const state = { isSettled: false };
     const settled = (): void => {
       state.isSettled = true;
@@ -3749,6 +3805,9 @@ export abstract class BrokerBase<
         : new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'lease' })
       : new HandlerTimeoutError({ timeoutMs: retry.timeoutMs });
     controller.abort(error);
+    if (!isLost || !link.isLeft) {
+      cut.abort(error);
+    }
     const ended = running.then(
       () => undefined,
       () => undefined,

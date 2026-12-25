@@ -156,6 +156,26 @@ export class GlueRegistryClient implements SchemaRegistryApi {
   /**
    *
    */
+  async latestIdOf(topic: string, subject: string): Promise<string | undefined> {
+    const about = { op: 'latest', topic, subject };
+    const found = await this._call(about, (sdk, client) =>
+      this._found(
+        client.send(
+          new sdk.GetSchemaVersionCommand({
+            SchemaId: this._schemaId(subject),
+            SchemaVersionNumber: { LatestVersion: true },
+          }),
+          this._limit(),
+        ),
+      ),
+    );
+    schemaRegistryMetrics.lookup(this._connection, 'lookup');
+    return found === undefined ? undefined : this._idOf(about, found);
+  }
+
+  /**
+   *
+   */
   async byId(topic: string, id: SchemaId): Promise<StoredSchema | undefined> {
     const about = { op: 'read', topic };
     const found = await this._version(about, String(id));

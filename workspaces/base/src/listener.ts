@@ -1,4 +1,5 @@
 import {
+  callSignal,
   builtin,
   CALL_REQUEST,
   compileHandler,
@@ -1133,7 +1134,12 @@ class ListenerPoolImpl implements ListenerPool {
       ),
       query: {},
     };
+    // Read before the plan makes its own context the source: the time and the lease of the try.
+    const cut = callSignal.signal;
     const result = await plan.invoke(message.data, (ctx) => {
+      if (cut !== undefined) {
+        ctx.$leyyo.follow(cut);
+      }
       ctx.setLocal(EVENT_MESSAGE, message);
       ctx.setLocal(CALL_REQUEST, request);
     });

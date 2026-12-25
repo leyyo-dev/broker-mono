@@ -85,7 +85,9 @@ describe('config', () => {
 describe('errors of the client', () => {
   test('[broker-t251] an error event of the connection is logged, never thrown', async () => {
     // Taken as connected, so no server is needed; the client keeps trying in the background.
-    vi.spyOn(Connection.prototype, 'ready', 'get').mockReturnValueOnce(true);
+    vi.spyOn(Connection.prototype, 'ready', 'get')
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(true);
     const broker = BrokerRabbitmq.create('refused')
       .configure({ url: 'amqp://127.0.0.1:1' })
       .attach();
@@ -286,19 +288,19 @@ describe('the health check and refused grants', () => {
       .attach();
     const inner = broker as unknown as { _connected: unknown };
     const asked: unknown[] = [];
-    inner._connected = {
-      publisher: {},
-      client: {
-        ready: true,
-        exchangeDeclare: (params: unknown) => {
-          asked.push(params);
-          return Promise.resolve();
-        },
+    const connection = {
+      ready: true,
+      exchangeDeclare: (params: unknown) => {
+        asked.push(params);
+        return Promise.resolve();
       },
     };
+    inner._connected = { publisher: {}, client: connection, outlet: connection };
     try {
       await broker.ping();
-      testMatch.same(asked, [{ exchange: 'amq.fanout', passive: true }]);
+      // The consuming and the publishing connection.
+      const question = { exchange: 'amq.fanout', passive: true };
+      testMatch.same(asked, [question, question]);
     } finally {
       inner._connected = undefined;
     }

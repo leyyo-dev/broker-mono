@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.103 (2026-12-25)
+
+broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time
+
 ## 2.0.102 (2026-12-24)
 
 broker: a copy of a finished event is acknowledged, one still being handled waits or is given back (broker-t594..t596)

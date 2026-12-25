@@ -41,6 +41,10 @@ export class RegistryMemory {
   failure: number | undefined;
   /** The `Authorization` header every call must carry, when set; 401 otherwise. */
   authorization: string | undefined;
+  /** The subjects and ids the credentials have no grant for (403), though they are right. */
+  readonly forbidden = new Set<string | number>();
+  /** Statuses the next reads of a schema by its id answer with, one each. */
+  readonly failing: number[] = [];
   /** The subjects that take no new schema. */
   readonly frozen = new Set<string>();
   /** The compatibility set on each subject. */
@@ -73,6 +77,15 @@ export class RegistryMemory {
     const subjectsOf = /^\/schemas\/ids\/(\d+)\/subjects$/.exec(path);
     const compatibility = /^\/compatibility\/subjects\/([^/]+)\/versions\/latest$/.exec(path);
     const config = /^\/config\/([^/]+)$/.exec(path);
+    const latest = /^\/subjects\/([^/]+)\/versions\/latest$/.exec(path);
+    const asked = (lookup ?? latest)?.[1] ?? Number((byId ?? subjectsOf)?.[1]);
+    if (this.forbidden.has(asked)) {
+      return this._reply(403, { message: 'User is denied operation Read', error_code: 40301 });
+    }
+    const failing = byId === null ? undefined : this.failing.shift();
+    if (failing !== undefined) {
+      return this._reply(failing, { message: 'refused', error_code: failing });
+    }
     const schema = body?.schema ?? '';
     if (request.method === 'POST' && register !== null) {
       const subject = register[1] ?? '';
@@ -96,6 +109,19 @@ export class RegistryMemory {
             200,
             ids.map((_id, index) => index + 1),
           );
+    }
+    if (request.method === 'GET' && latest !== null) {
+      const subject = latest[1] ?? '';
+      const ids = this._subjects.get(subject) ?? [];
+      const id = ids.at(-1);
+      return id === undefined
+        ? this._reply(404, { message: 'Subject not found', error_code: 40401 })
+        : this._reply(200, {
+            subject,
+            id,
+            version: ids.length,
+            schema: this._schemas[id - 1]?.schema,
+          });
     }
     if (request.method === 'POST' && lookup !== null) {
       const subject = lookup[1] ?? '';

@@ -110,6 +110,19 @@ export class SchemaRegistryClient implements SchemaRegistryApi {
     return id;
   }
 
+  /** The id of the latest version of a subject; `undefined` when it has none. */
+  async latestIdOf(topic: string, subject: string): Promise<number | undefined> {
+    const about = { op: 'latest', topic, subject };
+    const reply = await this._call(about, (http) =>
+      http.get<RegistryAnswer>(`/subjects/${encodeURIComponent(subject)}/versions/latest`, {
+        shouldReturnErrorStatus: true,
+      }),
+    );
+    const id = reply.status === 404 ? undefined : this._idOf(this._ok(reply, about), about);
+    schemaRegistryMetrics.lookup(this._connection, 'lookup');
+    return id;
+  }
+
   /** The schema of an id; `undefined` when the registry has none. */
   async byId(topic: string, id: SchemaId): Promise<StoredSchema | undefined> {
     const about = { op: 'read', topic };

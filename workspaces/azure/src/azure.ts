@@ -27,6 +27,7 @@ import type {
   ServiceBusReceiver,
   ServiceBusClientOptions,
   ServiceBusSender,
+  ServiceBusSessionReceiver,
 } from '@azure/service-bus';
 import { azureCredentials } from '@leyyo/cloud-azure';
 import {
@@ -63,10 +64,22 @@ const DEAD_LETTERS = 'dead-letters';
  * letter could not be written. Service Bus moves it aside after this many (its default).
  */
 const MAX_DELIVERY = 10;
-/** How long the lock of a message is renewed by default: 30 minutes. */
+/**
+ * How long the lock of a message is renewed by default, and how long a session is kept before the
+ * next one is taken: 30 minutes.
+ */
 const LOCK_RENEWAL_MS = 30 * 60_000;
 /** Time beyond the tries of a message for its dead letter's publish and its completion. */
 const LOCK_MARGIN_MS = 60_000;
+/** How often a lock is looked at, and how long before its end it counts as lost. */
+const LOCK_LOOK_MS = 1000;
+/**
+ * The least time a lock has left when it is given for its end to tell anything. The library renews a
+ * short one at half of the time left, so below twice `LOCK_LOOK_MS` a renewed lock looks lost.
+ */
+const LOCK_TOLD_MS = 3 * LOCK_LOOK_MS;
+/** The codes of `ServiceBusError` for a lock that is gone: nothing can be settled with it. */
+const LOST_CODES: ReadonlySet<unknown> = new Set(['MessageLockLost', 'SessionLockLost']);
 const IDLE_MS = 1000;
 const BATCH = 10;
 /** A broadcast subscription of an instance that is gone is removed after five minutes, the least. */
@@ -541,12 +554,11 @@ export class BrokerAzure extends BrokerBase<
     const { messages } = this._ready();
     const isStopped = (): boolean => signal.aborted;
     const receiverOptions = {
-      // The lock outlasts every try of a message (`maxHandlingMs`), so Service Bus never gives it
-      // to another consumer while the tries in the process go on.
-      maxAutoLockRenewalDurationInMs: Math.max(
-        LOCK_RENEWAL_MS,
-        (options.maxHandlingMs ?? 0) + LOCK_MARGIN_MS,
-      ),
+      // The lock outlasts every try (`maxHandlingMs`) of every message of a batch, so Service Bus
+      // never gives one to another consumer while the tries in the process go on. A session is
+      // renewed from its start: it is let go after `LOCK_RENEWAL_MS` (`_drain`).
+      maxAutoLockRenewalDurationInMs:
+        LOCK_RENEWAL_MS + BATCH * (options.maxHandlingMs ?? 0) + LOCK_MARGIN_MS,
       skipParsingBodyAsJson: true,
     };
     let plain: ServiceBusReceiver | undefined;
@@ -684,7 +696,8 @@ export class BrokerAzure extends BrokerBase<
 
   /**
    * Handles the messages of a receiver until it has none for a moment, a message fails, or the
-   * consumer stops (then at the next message of the batch, the rest given back).
+   * consumer stops (then at the next message of the batch, the rest given back). A session is left
+   * after `LOCK_RENEWAL_MS` too, before the library stops renewing its lock: it is taken again.
    */
   private async _drain(
     receiver: ServiceBusReceiver,
@@ -692,34 +705,93 @@ export class BrokerAzure extends BrokerBase<
     options: WireConsumerOptions,
     isStopped: () => boolean,
   ): Promise<void> {
-    while (!isStopped()) {
+    const leaveAt = this._hasSessions() ? Date.now() + LOCK_RENEWAL_MS : Infinity;
+    const session = this._hasSessions()
+      ? this._lockOf(
+          () => (receiver as ServiceBusSessionReceiver).sessionLockedUntilUtc,
+          () => receiver.isClosed,
+        )
+      : undefined;
+    while (!isStopped() && Date.now() < leaveAt) {
       const batch = await receiver.receiveMessages(BATCH, { maxWaitTimeInMs: IDLE_MS });
       if (batch.length === 0) {
         return;
       }
+      const locks = batch.map((m) => session ?? this._lockOf(() => m.lockedUntilUtc));
+      // A message whose lock is lost is another consumer's: nothing is settled for it.
+      const giveBack = (from: number): Promise<unknown> =>
+        Promise.allSettled(
+          batch
+            .slice(from)
+            .filter((_m, index) => locks[from + index]?.() !== true)
+            .map((m) => receiver.abandonMessage(m)),
+        );
       for (const [index, message] of batch.entries()) {
         if (isStopped()) {
           // A consumer that stops handles no further message of the batch: the rest is given
           // back at once, so the stop never waits for them.
-          await Promise.allSettled(batch.slice(index).map((m) => receiver.abandonMessage(m)));
+          await giveBack(index);
           return;
         }
-        if (!(await this._handleOne(receiver, topic, message, options))) {
+        const isLost = locks[index] ?? ((): boolean => false);
+        if (!(await this._handleOne(receiver, topic, message, options, isLost))) {
           // The rest come again after the failed one, so the order holds.
-          await Promise.allSettled(batch.slice(index + 1).map((m) => receiver.abandonMessage(m)));
+          await giveBack(index + 1);
           return;
         }
       }
     }
   }
 
-  /** Hands one message to the base; completes it when handled, or gives it back. */
+  /**
+   * Whether a lock is lost. The library renews it 10 seconds before its end (earlier for a short
+   * one) and tells no failure, so a lock at its end was not renewed; a session whose link closed is
+   * given to another consumer too. Service Bus locks for 5 seconds at least, so a lock that is given
+   * with less than `LOCK_TOLD_MS` left only shows a clock ahead of the server's: its end then tells
+   * nothing.
+   */
+  private _lockOf(
+    lockedUntil: () => Date | undefined,
+    isClosed: () => boolean = () => false,
+  ): () => boolean {
+    const leftMs = (): number => (lockedUntil()?.getTime() ?? Infinity) - Date.now();
+    const isTold = leftMs() > LOCK_TOLD_MS;
+    return () => isClosed() || (isTold && leftMs() <= LOCK_LOOK_MS);
+  }
+
+  /**
+   * Hands one message to the base; completes it when handled, or gives it back. When its lock is
+   * lost meanwhile, another consumer gets the message: `leaseLost` aborts, so the base stops the
+   * handler (fencing), and nothing is settled.
+   */
   private async _handleOne(
     receiver: ServiceBusReceiver,
     topic: string,
     message: ServiceBusReceivedMessage,
     options: WireConsumerOptions,
+    isLost: () => boolean,
   ): Promise<boolean> {
+    const lease = new AbortController();
+    const look = (): boolean => {
+      if (!lease.signal.aborted && isLost()) {
+        log.warn('the lock of a message is lost; its handler is stopped', {
+          topic,
+          group: options.group,
+        });
+        lease.abort(
+          new BrokerUnavailableError({
+            connection: this.name,
+            driver: this.tech,
+            op: 'renew-lock',
+          }),
+        );
+      }
+      return lease.signal.aborted;
+    };
+    look();
+    // A plain timer on purpose (CONTRIBUTING, backgroundWork): the lease lives inside this one
+    // message's handler.
+    const looking = setInterval(look, LOCK_LOOK_MS);
     const headers: Record<string, string> = {};
     let key: string | undefined;
     for (const [name, value] of Object.entries(message.applicationProperties ?? {})) {
@@ -735,6 +807,7 @@ export class BrokerAzure extends BrokerBase<
     const body = message.body as unknown;
     try {
       await options.onMessage(topic, {
+        leaseLost: lease.signal,
         ...(key === undefined ? {} : { key }),
         value: Buffer.isBuffer(body) ? wireValueTool.read(body) : String(body),
         headers,
@@ -747,7 +820,14 @@ export class BrokerAzure extends BrokerBase<
     } catch {
       // The base logged why (`onMessage`); the error is not logged twice.
       log.debug('a message comes again', { topic, group: options.group });
-      await receiver.abandonMessage(message).catch(() => undefined);
+      if (!look()) {
+        await receiver.abandonMessage(message).catch(() => undefined);
+      }
+      return false;
+    } finally {
+      clearInterval(looking);
+    }
+    if (look()) {
       return false;
     }
     try {
@@ -758,7 +838,9 @@ export class BrokerAzure extends BrokerBase<
         topic,
         group: options.group,
       });
-      await receiver.abandonMessage(message).catch(() => undefined);
+      if (!LOST_CODES.has((e as { code?: unknown } | null)?.code)) {
+        await receiver.abandonMessage(message).catch(() => undefined);
+      }
       return false;
     }
   }

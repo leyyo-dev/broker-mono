@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-25)
+
+broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time
+
 ## 0.1.10 (2026-12-24)
 
 broker: the error texts read well once the hidden topic, broker, channel, group and subject are dropped (broker-t591)
