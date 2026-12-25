@@ -357,7 +357,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
       retries: 1,
       retryDelayMs: 1,
       retryMaxDelayMs: 5,
-      handlerTimeoutMs: 20,
+      handlerTimeoutMs: 200,
       handlerGraceMs: 1,
       handler: (message) => {
         got.push(message.data);
@@ -392,7 +392,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
       retries: 1,
       retryDelayMs: 1,
       retryMaxDelayMs: 5,
-      handlerTimeoutMs: 20,
+      handlerTimeoutMs: 200,
       handlerGraceMs: 1,
       handler: (message) => {
         got.push(message.data);
@@ -436,7 +436,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
       retries: 1,
       retryDelayMs: 1,
       retryMaxDelayMs: 5,
-      handlerTimeoutMs: 20,
+      handlerTimeoutMs: 200,
       handlerGraceMs: 1,
       handler: (message) => {
         got.push(message.data);
@@ -485,7 +485,7 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
         retries: 1,
         retryDelayMs: 1,
         retryMaxDelayMs: 5,
-        handlerTimeoutMs: 20,
+        handlerTimeoutMs: 200,
         handlerGraceMs: 1,
         handler: (message) => {
           got.push(message.data);

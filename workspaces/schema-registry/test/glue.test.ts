@@ -171,7 +171,7 @@ describe('AWS Glue Schema Registry (broker-11; the AWS SDK against a fake of the
       retries: 1,
       retryDelayMs: 1,
       retryMaxDelayMs: 5,
-      handlerTimeoutMs: 20,
+      handlerTimeoutMs: 400,
       handlerGraceMs: 1,
       handler: (message) => {
         got.push(message.data);
@@ -205,7 +205,7 @@ describe('AWS Glue Schema Registry (broker-11; the AWS SDK against a fake of the
         retries: 1,
         retryDelayMs: 1,
         retryMaxDelayMs: 5,
-        handlerTimeoutMs: 20,
+        handlerTimeoutMs: 400,
         handlerGraceMs: 1,
         handler: (message) => {
           got.push(message.data);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.104 (2026-12-25)
+
+broker: a connection another area builds for itself is not built again by the pool when that build failed
+
 ## 2.0.103 (2026-12-25)
 
 broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time
