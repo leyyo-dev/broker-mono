@@ -569,9 +569,35 @@ Losing the ledger loses no message: a copy only runs again. So a cache is enough
 never the only place of data that must survive; here nothing must), and a database only makes the
 window survive restarts. A ledger that cannot be asked gives the message back (the claim fails, the
 message comes again); one that cannot keep a settled event leaves the message settled and warns
-(broker-t499). The base never writes the ledger in the handler's transaction: a handler that needs
-its effect and "this event is done" in one commit keeps its own table of handled ids and checks it
-itself.
+(broker-t499).
+
+**The effect exactly once.** A handler that needs its effect and "this event is done" in one commit
+finishes its event in its own transaction (2026-12-25, broker-t632), with the ledger in the same
+database (`BrokerInboxRecords` of `@leyyo/broker-records`):
+
+```ts
+import { brokerEvent } from '@leyyo/broker';
+
+await sqls.get('main').transaction(async (tx) => {
+  await tx.execute('UPDATE accounts SET balance = balance - $1 WHERE id = $2', [amount, id]);
+  await brokerEvent.finishInTransaction();
+});
+```
+
+- Both are kept or neither: a pod that dies after the commit leaves a finished event, so the message
+  that comes again is dropped; one that dies before it leaves no effect.
+- It is refused with `BrokerEventHeldError` when the event is finished already, or when the handler
+  outran its claim and another delivery may have the event. Let the error through: the transaction
+  is rolled back, and the message comes again and is dropped or run.
+- Without an argument it joins the open transaction of the call (`@Transactional`,
+  `transaction(...)` of `@leyyo/sql`). On a store without one (MongoDB, Couchbase, ...) hand it the
+  transaction: `recordStores.get('main').transaction((tx) => brokerEvent.finishInTransaction(tx))`.
+- It answers `false`, and keeps nothing, for a message without an `event-id` or with
+  `eventWindowMs: 0`. A ledger in memory or in a cache cannot join:
+  `leyyo.broker.event.ledger-not-transactional` (broker-t633).
+- Only what the transaction writes is covered. A mail or a call to another service still needs an
+  idempotency key, and a copy that comes past `eventWindowMs` runs again.
+- A ledger of your own takes part with the optional `finishInTransaction` of `BrokerEventLedger`.
 
 A claim is a token of its delivery (`held:<uuid>`), kept as the value of the key. A message that
 comes again (given back, a stop) releases its claim with `deleteIfEqual` of `@leyyo/cache` (a
@@ -1329,48 +1355,50 @@ The error classes the package defines.
 
 The codes of the `DeveloperError`s the package throws: a mistake in the code or its setup, never a runtime failure.
 
-| Code                                   | Message                                                                                                                                                                                                                  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `leyyo.broker.ambiguous-listener`      | \<groups.length> listeners read \<topic>                                                                                                                                                                                 |
-| `leyyo.broker.duplicate-listener`      | The lazy listener \<fqn> is declared twice / The listener \<record.fqn> is marked @Lazy() and declared with listeners.lazy as well                                                                                       |
-| `leyyo.broker.duplicate-name`          | A broker of this name is already attached                                                                                                                                                                                |
-| `leyyo.broker.duplicate-topic`         | \<topic> is handled by both \<cls.name>.\<other.member> and \<cls.name>.\<member>                                                                                                                                        |
-| `leyyo.broker.eager-request`           | \<driver> (\<name>) opens a client per request, so it cannot open at start                                                                                                                                               |
-| `leyyo.broker.event-ledger-missing`    | The event ledger names a cache, but @leyyo/cache is not installed                                                                                                                                                        |
-| `leyyo.broker.event-ledger-taken`      | The broker \<name> has an event ledger attached already                                                                                                                                                                  |
-| `leyyo.broker.invalid-data-version`    | A data version is a positive integer                                                                                                                                                                                     |
-| `leyyo.broker.invalid-group`           | A group service is kebab-case                                                                                                                                                                                            |
-| `leyyo.broker.invalid-instance`        | A group instance is kebab-case                                                                                                                                                                                           |
-| `leyyo.broker.invalid-listener`        | Invalid FQN of a lazy listener: \<listener>                                                                                                                                                                              |
-| `leyyo.broker.invalid-name`            | A broker name is kebab-case                                                                                                                                                                                              |
-| `leyyo.broker.invalid-options`         | \<option> of a replay is a positive integer / A mode is 'pull' or 'push' / A pushed consumer is no broadcast / Leyyo's own topics are not pushed / 4 more                                                                |
-| `leyyo.broker.invalid-purpose`         | A purpose is kebab-case                                                                                                                                                                                                  |
-| `leyyo.broker.invalid-topic`           | A topic is \<domain>.\<event-name> in kebab-case; only the broker publishes to .dlq / Topics starting with leyyo. are Leyyo's                                                                                            |
-| `leyyo.broker.lazy-after-start`        | The lazy listener \<fqn> is declared after the listeners were prepared                                                                                                                                                   |
-| `leyyo.broker.lazy-declared-twice`     | The lazy listener \<fqn> declares \<…> on its class too                                                                                                                                                                  |
-| `leyyo.broker.lazy-load-failed`        | The lazy listener \<listener> could not be loaded                                                                                                                                                                        |
-| `leyyo.broker.lazy-not-a-listener`     | The lazy listener \<fqn> is not a class of @Listener / The isolated listener \<fqn> is not a class of @Listener                                                                                                          |
-| `leyyo.broker.lazy-topics-mismatch`    | The class of the lazy listener \<fqn> handles no \<message.topic> / The topics of the lazy listener \<fqn> differ from the @OnEvent methods of its class / The class of the isolated listener \<fqn> handles no \<topic> |
-| `leyyo.broker.lazy-without-unit`       | The lazy listener \<listener> is the entry of no unit                                                                                                                                                                    |
-| `leyyo.broker.memory.unknown-topic`    | The topic was never created                                                                                                                                                                                              |
-| `leyyo.broker.missing-options`         | A broker setup needs .configure(...) before .attach()                                                                                                                                                                    |
-| `leyyo.broker.no-publish`              | @Producer \<cls.name> has no @Publish methods                                                                                                                                                                            |
-| `leyyo.broker.no-push-listener`        | No listener handles the messages of \<topic>                                                                                                                                                                             |
-| `leyyo.broker.no-topics`               | @OnEvent takes at least one topic / listeners.lazy takes at least one topic / The record of the lazy listener \<record.fqn> has no topic                                                                                 |
-| `leyyo.broker.not-a-producer`          | A @Publish method runs only in a @Producer class                                                                                                                                                                         |
-| `leyyo.broker.not-cloud-event`         | The request carries no CloudEvent: \<reason>                                                                                                                                                                             |
-| `leyyo.broker.not-found`               | No broker of this name                                                                                                                                                                                                   |
-| `leyyo.broker.not-open`                | No \<subject> before the broker is connected                                                                                                                                                                             |
-| `leyyo.broker.not-push`                | The consumer takes its messages from the broker itself                                                                                                                                                                   |
-| `leyyo.broker.payload-check-taken`     | The broker \<name> has a payload check attached already                                                                                                                                                                  |
-| `leyyo.broker.replay.invalid-argument` | broker.replay needs the topic whose dead letters go back / broker.replay does not take \<arg>                                                                                                                            |
-| `leyyo.broker.request-inbound`         | \<driver> (\<name>) opens a client per request, so subscribe cannot pull on it / The listener \<entry.name> consumes on \<entry.broker>, which opens a client per request                                                |
-| `leyyo.broker.reserved-header`         | The broker writes this header                                                                                                                                                                                            |
-| `leyyo.broker.structured-bytes`        | A CloudEvent in structured mode does not hold a binary payload                                                                                                                                                           |
-| `leyyo.broker.unknown-topic`           | The consumer \<group> does not read \<topic>                                                                                                                                                                             |
-| `leyyo.broker.unsupported-bytes`       | \<driver> (\<name>) carries text only, not the binary payload of \<topic>                                                                                                                                                |
-| `leyyo.broker.unsupported-scope`       | \<driver> (\<name>) does not run with the connection scope \<scope>                                                                                                                                                      |
-| `leyyo.broker.worker-call`             | A broker in an isolated worker does not \<call>                                                                                                                                                                          |
+| Code                                          | Message                                                                                                                                                                                                                  |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `leyyo.broker.ambiguous-listener`             | \<groups.length> listeners read \<topic>                                                                                                                                                                                 |
+| `leyyo.broker.duplicate-listener`             | The lazy listener \<fqn> is declared twice / The listener \<record.fqn> is marked @Lazy() and declared with listeners.lazy as well                                                                                       |
+| `leyyo.broker.duplicate-name`                 | A broker of this name is already attached                                                                                                                                                                                |
+| `leyyo.broker.duplicate-topic`                | \<topic> is handled by both \<cls.name>.\<other.member> and \<cls.name>.\<member>                                                                                                                                        |
+| `leyyo.broker.eager-request`                  | \<driver> (\<name>) opens a client per request, so it cannot open at start                                                                                                                                               |
+| `leyyo.broker.event-ledger-missing`           | The event ledger names a cache, but @leyyo/cache is not installed                                                                                                                                                        |
+| `leyyo.broker.event-ledger-taken`             | The broker \<name> has an event ledger attached already                                                                                                                                                                  |
+| `leyyo.broker.event.ledger-not-transactional` | The event ledger of the broker \<name> cannot join a transaction                                                                                                                                                         |
+| `leyyo.broker.event.no-delivery`              | No message is handled here, so there is no event to finish                                                                                                                                                               |
+| `leyyo.broker.invalid-data-version`           | A data version is a positive integer                                                                                                                                                                                     |
+| `leyyo.broker.invalid-group`                  | A group service is kebab-case                                                                                                                                                                                            |
+| `leyyo.broker.invalid-instance`               | A group instance is kebab-case                                                                                                                                                                                           |
+| `leyyo.broker.invalid-listener`               | Invalid FQN of a lazy listener: \<listener>                                                                                                                                                                              |
+| `leyyo.broker.invalid-name`                   | A broker name is kebab-case                                                                                                                                                                                              |
+| `leyyo.broker.invalid-options`                | \<option> of a replay is a positive integer / A mode is 'pull' or 'push' / A pushed consumer is no broadcast / Leyyo's own topics are not pushed / 4 more                                                                |
+| `leyyo.broker.invalid-purpose`                | A purpose is kebab-case                                                                                                                                                                                                  |
+| `leyyo.broker.invalid-topic`                  | A topic is \<domain>.\<event-name> in kebab-case; only the broker publishes to .dlq / Topics starting with leyyo. are Leyyo's                                                                                            |
+| `leyyo.broker.lazy-after-start`               | The lazy listener \<fqn> is declared after the listeners were prepared                                                                                                                                                   |
+| `leyyo.broker.lazy-declared-twice`            | The lazy listener \<fqn> declares \<…> on its class too                                                                                                                                                                  |
+| `leyyo.broker.lazy-load-failed`               | The lazy listener \<listener> could not be loaded                                                                                                                                                                        |
+| `leyyo.broker.lazy-not-a-listener`            | The lazy listener \<fqn> is not a class of @Listener / The isolated listener \<fqn> is not a class of @Listener                                                                                                          |
+| `leyyo.broker.lazy-topics-mismatch`           | The class of the lazy listener \<fqn> handles no \<message.topic> / The topics of the lazy listener \<fqn> differ from the @OnEvent methods of its class / The class of the isolated listener \<fqn> handles no \<topic> |
+| `leyyo.broker.lazy-without-unit`              | The lazy listener \<listener> is the entry of no unit                                                                                                                                                                    |
+| `leyyo.broker.memory.unknown-topic`           | The topic was never created                                                                                                                                                                                              |
+| `leyyo.broker.missing-options`                | A broker setup needs .configure(...) before .attach()                                                                                                                                                                    |
+| `leyyo.broker.no-publish`                     | @Producer \<cls.name> has no @Publish methods                                                                                                                                                                            |
+| `leyyo.broker.no-push-listener`               | No listener handles the messages of \<topic>                                                                                                                                                                             |
+| `leyyo.broker.no-topics`                      | @OnEvent takes at least one topic / listeners.lazy takes at least one topic / The record of the lazy listener \<record.fqn> has no topic                                                                                 |
+| `leyyo.broker.not-a-producer`                 | A @Publish method runs only in a @Producer class                                                                                                                                                                         |
+| `leyyo.broker.not-cloud-event`                | The request carries no CloudEvent: \<reason>                                                                                                                                                                             |
+| `leyyo.broker.not-found`                      | No broker of this name                                                                                                                                                                                                   |
+| `leyyo.broker.not-open`                       | No \<subject> before the broker is connected                                                                                                                                                                             |
+| `leyyo.broker.not-push`                       | The consumer takes its messages from the broker itself                                                                                                                                                                   |
+| `leyyo.broker.payload-check-taken`            | The broker \<name> has a payload check attached already                                                                                                                                                                  |
+| `leyyo.broker.replay.invalid-argument`        | broker.replay needs the topic whose dead letters go back / broker.replay does not take \<arg>                                                                                                                            |
+| `leyyo.broker.request-inbound`                | \<driver> (\<name>) opens a client per request, so subscribe cannot pull on it / The listener \<entry.name> consumes on \<entry.broker>, which opens a client per request                                                |
+| `leyyo.broker.reserved-header`                | The broker writes this header                                                                                                                                                                                            |
+| `leyyo.broker.structured-bytes`               | A CloudEvent in structured mode does not hold a binary payload                                                                                                                                                           |
+| `leyyo.broker.unknown-topic`                  | The consumer \<group> does not read \<topic>                                                                                                                                                                             |
+| `leyyo.broker.unsupported-bytes`              | \<driver> (\<name>) carries text only, not the binary payload of \<topic>                                                                                                                                                |
+| `leyyo.broker.unsupported-scope`              | \<driver> (\<name>) does not run with the connection scope \<scope>                                                                                                                                                      |
+| `leyyo.broker.worker-call`                    | A broker in an isolated worker does not \<call>                                                                                                                                                                          |
 
 ## Literals
 

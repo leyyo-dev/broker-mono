@@ -1,6 +1,7 @@
 import './guard.ts';
 import './literals.ts';
 
+export { brokerEvent, type BrokerEvent } from './broker-event.ts';
 export type { BrokerEventLedger } from './event-ledger.ts';
 export { brokerEventLedgers, type BrokerEventLedgers } from './event-ledgers.ts';
 export {

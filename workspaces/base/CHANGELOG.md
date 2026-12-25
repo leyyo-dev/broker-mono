@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.106 (2026-12-25)
+
+brokerEvent.finishInTransaction: the event of a message is finished in the transaction of its handler
+
 ## 2.0.105 (2026-12-25)
 
 docs: the variable is HUB_MESSAGING_COMMANDS

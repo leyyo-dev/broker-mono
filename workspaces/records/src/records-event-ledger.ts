@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DeveloperError, logger } from '@leyyo/core';
-import { RecordCollection, RecordConflictError, type StoreValue } from '@leyyo/record';
+import {
+  RecordCollection,
+  RecordConflictError,
+  recordStores,
+  type StoreTransaction,
+  type StoreValue,
+} from '@leyyo/record';
 import type { BrokerEventLedger } from '@leyyo/broker';
 
 /** The namespace of the collection: the table is `{prefix}broker_{collection}`. */
@@ -68,6 +74,21 @@ export interface RecordsEventLedger extends BrokerEventLedger {
   ensure(): Promise<void>;
   /** Removes the ended events now; how many went (`-1` when the store does not say). */
   expire(): Promise<number>;
+  /**
+   * Marks the event finished in the transaction of its handler, while it still holds `claim`: in
+   * `tx` of the record store (`recordStores.get(store).transaction(...)`), else in the open
+   * transaction of its database.
+   * @throws {DeveloperError} `leyyo.broker.records.no-transaction` when none is open;
+   * `leyyo.record.foreign-transaction` for a `tx` of another store.
+   */
+  finishInTransaction(
+    topic: string,
+    group: string,
+    eventId: string,
+    claim: string,
+    windowMs: number,
+    tx?: object,
+  ): Promise<boolean>;
   /** The key of an event of a group in the collection. */
   keyOf(topic: string, group: string, eventId: string): string;
 }
@@ -87,6 +108,7 @@ const log = logger.named('leyyo.broker.records.RecordsEventLedger');
 class RecordsEventLedgerImpl implements RecordsEventLedger {
   readonly name: string;
   readonly records: RecordCollection<InboxEventBody>;
+  private readonly _store: string;
   private readonly _expireEveryMs: number;
   private _opening: Promise<void> | undefined;
   private _expiredAt = Date.now();
@@ -106,6 +128,7 @@ class RecordsEventLedgerImpl implements RecordsEventLedger {
         },
       );
     }
+    this._store = options.store;
     this.name = `records:${options.store}`;
     this.records = RecordCollection.define<InboxEventBody>({
       namespace: BROKER_RECORDS_NAMESPACE,
@@ -178,6 +201,46 @@ class RecordsEventLedgerImpl implements RecordsEventLedger {
       eventId,
       expiresAt,
     });
+  }
+
+  async finishInTransaction(
+    topic: string,
+    group: string,
+    eventId: string,
+    claim: string,
+    windowMs: number,
+    tx?: object,
+  ): Promise<boolean> {
+    if (tx === undefined && !recordStores.get(this._store).isInTransaction) {
+      // Written on its own, the event would be done before the handler's work is.
+      throw new DeveloperError(
+        'leyyo.broker.records.no-transaction',
+        `No transaction of the record store ${this._store} is open, so the event cannot join one`,
+        {
+          connection: this._store,
+          hint: 'The call is outside a transaction, or inside one of another database than the inbox is in.',
+          fix: 'Call brokerEvent.finishInTransaction() inside @Transactional or transaction(...) of the database of the record store, or hand it the tx of its own transaction: recordStores.get(store).transaction((tx) => brokerEvent.finishInTransaction(tx)).',
+        },
+      );
+    }
+    // Any object may come from a caller without types; `join` refuses one that is no transaction.
+    const records = tx === undefined ? this.records : this.records.join(tx as StoreTransaction);
+    const key = this.keyOf(topic, group, eventId);
+    const expiresAt = (await this.records.now()) + windowMs;
+    const found = await records.get(key);
+    if (found?.value.claim !== claim) {
+      return false;
+    }
+    try {
+      // At the revision read: of two deliveries that hold the event in turn, one commits.
+      await records.update(key, { topic, group, eventId, expiresAt }, found.revision);
+      return true;
+    } catch (e) {
+      if (e instanceof RecordConflictError) {
+        return false;
+      }
+      throw e;
+    }
   }
 
   async release(topic: string, group: string, eventId: string, claim: string): Promise<void> {

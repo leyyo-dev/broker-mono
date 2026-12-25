@@ -66,6 +66,11 @@ guarantees"): a message may still come again, the inbox narrows the copies (brok
 window over restarts; a copy still runs past `eventWindowMs`, after a handler that outran its
 claim, and when the pod died between the handler and the finish.
 
+A handler that finishes its event in its own transaction (`brokerEvent.finishInTransaction()` of
+`@leyyo/broker`) closes the last two: its writes and the finished event are committed together, and only
+while its claim holds, on PostgreSQL and MySQL too (broker-t634, broker-t635). The transaction is one of
+the database the record store is on; outside one the call is `leyyo.broker.records.no-transaction`.
+
 ## What it keeps
 
 The collection `broker.inbox`, written `leyyo_broker_inbox` (the prefix is `RECORD_TABLE_PREFIX` of
@@ -75,12 +80,13 @@ long names fit a record key; its body is `{ topic, group, eventId, claim?, expir
 of the delivery that holds it (`held:<uuid>`, absent once finished) and when the hold or the
 window ends by the store's clock (broker-t511).
 
-| `BrokerEventLedger` | On the records                                                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `claim`             | `insertIfAbsent` of the key with a new claim: inserted, the claim; a live record there, `undefined`           |
-| `isFinished`        | `get`: a live record without a claim                                                                          |
-| `finish`            | `upsert` of the key without a claim, ending after `windowMs`                                                  |
-| `release`           | `get`, and while the record holds this claim `remove` at the revision read; a moved or missing record is left |
+| `BrokerEventLedger`   | On the records                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `claim`               | `insertIfAbsent` of the key with a new claim: inserted, the claim; a live record there, `undefined`           |
+| `isFinished`          | `get`: a live record without a claim                                                                          |
+| `finish`              | `upsert` of the key without a claim, ending after `windowMs`                                                  |
+| `finishInTransaction` | in the transaction: `get`, and while the record holds this claim `update` at the revision read; else `false`  |
+| `release`             | `get`, and while the record holds this claim `remove` at the revision read; a moved or missing record is left |
 
 - **Atomic.** A claim is one insert that the database decides by the key: of many pods that claim
   an event at once, one inserts (broker-t505, on PostgreSQL and MySQL too). An ended record is
@@ -129,7 +135,8 @@ listener (or `ledger.open()`) finds the record store:
 | `clockRefreshMs` | `10000`  | how long the offset to the store's clock is used; `0` reads it every time                |
 
 Developer errors: `leyyo.broker.records.configured`, `leyyo.broker.records.not-configured`,
-`leyyo.broker.records.invalid-number`, `leyyo.broker.event-ledger-taken` of `@leyyo/broker`, and
+`leyyo.broker.records.invalid-number`, `leyyo.broker.records.no-transaction`,
+`leyyo.broker.event-ledger-taken` of `@leyyo/broker`, and
 those of `@leyyo/record` (`leyyo.record.store.not-found`, `leyyo.record.store.no-capability`,
 `leyyo.record.missing-collection`, `leyyo.record.invalid-name`). A store without a clock
 (ClickHouse) is refused with `leyyo.record.store.no-capability`. DynamoDB has no server time to

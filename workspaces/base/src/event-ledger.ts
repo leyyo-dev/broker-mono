@@ -32,6 +32,21 @@ export interface BrokerEventLedger {
    * frees the claim another delivery took meanwhile.
    */
   release(topic: string, group: string, eventId: string, claim: string): Promise<void>;
+  /**
+   * Marks the event finished as a part of a transaction (`brokerEvent.finishInTransaction`): `tx`
+   * when given, else the open transaction of the call. Only while the event still holds `claim`,
+   * decided by the write itself, so of two deliveries only one commits; `false` when it does not.
+   * Throws when there is no transaction to join. A ledger that shares no database with the handlers
+   * leaves it out.
+   */
+  finishInTransaction?(
+    topic: string,
+    group: string,
+    eventId: string,
+    claim: string,
+    windowMs: number,
+    tx?: object,
+  ): Promise<boolean>;
 }
 
 /** The most events the memory ledger keeps; past it the oldest is forgotten (`prd.6.1`). */

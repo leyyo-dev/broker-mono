@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, logger } from '@leyyo/core';
+import { BadRequestError, config, logger } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
@@ -111,6 +111,39 @@ describe('the records event ledger', () => {
     assert.ok(other !== undefined);
     await ledger.release(TOPIC, GROUP, 'e-2', other);
     assert.equal(await ledger.records.collection.get(ledger.keyOf(TOPIC, GROUP, 'e-2')), undefined);
+  });
+
+  test('[broker-t635] an event finished in a transaction is kept with it or not at all, and only by the claim that holds it', async () => {
+    const clock = fakeClock();
+    const store = await memoryRecordStore(clock.now);
+    const ledger = recordsLedgerOf({ store: store.name, clockRefreshMs: 0 });
+    const finish = (claim: string, tx?: object): Promise<boolean> =>
+      ledger.finishInTransaction(TOPIC, GROUP, 'e-1', claim, 60_000, tx);
+    const first = await ledger.claim(TOPIC, GROUP, 'e-1', 1000);
+    assert.ok(first !== undefined);
+    // Without a transaction the event would be done before the work is.
+    await assert.rejects(
+      finish(first),
+      testMatch.error({ code: 'leyyo.broker.records.no-transaction' }),
+    );
+    // Rolled back: the event is still held, not finished.
+    await assert.rejects(
+      store.transaction(async (tx) => {
+        assert.equal(await finish(first, tx), true);
+        throw new BadRequestError('Broken');
+      }),
+      BadRequestError,
+    );
+    assert.equal(await ledger.isFinished(TOPIC, GROUP, 'e-1'), false);
+    // The delivery outran its claim and another one took the event: the late one is refused.
+    clock.advance(1001);
+    const second = await ledger.claim(TOPIC, GROUP, 'e-1', 1000);
+    assert.ok(second !== undefined);
+    assert.equal(await store.transaction((tx) => finish(first, tx)), false);
+    assert.equal(await store.transaction((tx) => finish(second, tx)), true);
+    assert.equal(await ledger.isFinished(TOPIC, GROUP, 'e-1'), true);
+    // A retry after the commit is refused too.
+    assert.equal(await store.transaction((tx) => finish(second, tx)), false);
   });
 
   test("[broker-t512] a hold and a window are measured by the store's clock, never by the process's", async () => {

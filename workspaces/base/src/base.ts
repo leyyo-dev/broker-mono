@@ -61,6 +61,7 @@ import {
   createMemoryEventLedger,
   type BrokerEventLedger,
 } from './event-ledger.ts';
+import { brokerEventScope } from './broker-event.ts';
 import { brokerEventLedgers } from './event-ledgers.ts';
 import { checkedInputs } from './checked-inputs.ts';
 import { brokerPayloadChecks, type BrokerPayloadBinary } from './payload-check.ts';
@@ -3038,7 +3039,13 @@ export abstract class BrokerBase<
     const startedAt = performance.now();
     let result: ConsumeResult | KeptDeadLetter | RetryLater;
     try {
-      result = await this._consume(topic, group, wire, handler, retry, signal, stopping, how);
+      const held = claim;
+      result = await brokerEventScope.within(
+        eventId === undefined || held === undefined
+          ? {}
+          : { finish: (tx) => this._finishJoined(topic, group, eventId, held, tx) },
+        () => this._consume(topic, group, wire, handler, retry, signal, stopping, how),
+      );
     } catch (e) {
       // It comes again (given back, a stop, a lost lease): its next delivery claims it again.
       if (eventId !== undefined && claim !== undefined) {
@@ -3211,6 +3218,45 @@ export abstract class BrokerBase<
         group,
         eventId,
       });
+    }
+  }
+
+  /**
+   * Marks the event finished in the transaction of its handler (`brokerEvent`).
+   * @throws {BrokerEventHeldError} When this delivery no longer holds the event.
+   * @throws {DeveloperError} `leyyo.broker.event.ledger-not-transactional`.
+   */
+  private async _finishJoined(
+    topic: string,
+    group: string,
+    eventId: string,
+    claim: string,
+    tx: object | undefined,
+  ): Promise<void> {
+    const ledger = await this._eventLedger();
+    if (ledger.finishInTransaction === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.event.ledger-not-transactional',
+        `The event ledger of the broker ${this.name} cannot join a transaction`,
+        {
+          connection: this.name,
+          driver: this.tech,
+          topic,
+          hint: 'The events are kept in the memory of the process or in a cache, which commit nothing together with the database of the handler.',
+          fix: `Keep them in the database the handler writes to: BrokerInboxRecords.create('${this.name}').configure({ store: 'main' }).attach() of @leyyo/broker-records.`,
+        },
+      );
+    }
+    const isKept = await ledger.finishInTransaction(
+      topic,
+      group,
+      eventId,
+      claim,
+      this._eventWindowMs(),
+      tx,
+    );
+    if (!isKept) {
+      throw new BrokerEventHeldError({ connection: this.name, driver: this.tech, topic });
     }
   }
 

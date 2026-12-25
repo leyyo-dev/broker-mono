@@ -1,10 +1,11 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { logger, systemInfo } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { cache } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import {
+  brokerEvent,
   BrokerEventHeldError,
   brokerEventLedgers,
   brokers,
@@ -339,6 +340,81 @@ describe('the inbox of a consumer (broker-433)', () => {
     assert.equal(state.runs, 1);
     await subscription.stop();
     await broker.close();
+  });
+
+  test('[broker-t632] a handler finishes its event in its own transaction; a delivery that no longer holds it is given back, then dropped', async () => {
+    const memory = memoryLedger();
+    const joined: unknown[] = [];
+    const finished = new Set<string>();
+    brokerEventLedgers.attach('main', {
+      claim: (topic, group, eventId, holdMs) => memory.claim(topic, group, eventId, holdMs),
+      isFinished: (topic, group, eventId) => memory.isFinished(topic, group, eventId),
+      finish: (topic, group, eventId, windowMs) => memory.finish(topic, group, eventId, windowMs),
+      release: (topic, group, eventId, claim) => memory.release(topic, group, eventId, claim),
+      finishInTransaction: async (topic, group, eventId, claim, windowMs, tx) => {
+        joined.push({ topic, eventId, isHeld: claim.startsWith('held:'), tx });
+        if (finished.has(eventId)) {
+          return false;
+        }
+        finished.add(eventId);
+        await memory.finish(topic, group, eventId, windowMs);
+        return true;
+      },
+    });
+    const broker = BrokerMemory.create().configure({}).attach();
+    await broker.connect();
+    const tx = { id: 'tx-1' };
+    const answers: unknown[] = [];
+    const { state, subscription, deliver } = await pushed(broker, async (run) => {
+      answers.push(await brokerEvent.finishInTransaction(tx).catch((e: unknown) => e));
+      if (run === 1) {
+        // The transaction is committed, and the handler fails after it.
+        throw new Error('down');
+      }
+    });
+    assert.equal((await deliver({ 'event-id': 'e-tx' }))[0]?.isAcked, false);
+    assert.deepEqual(joined, [{ topic: TOPIC, eventId: 'e-tx', isHeld: true, tx }]);
+    // The next delivery finds the event finished: acknowledged, no second run.
+    assert.equal((await deliver({ 'event-id': 'e-tx' }, 2))[0]?.isAcked, true);
+    assert.equal(state.runs, 1);
+    // A message without an event has nothing to keep.
+    assert.equal((await deliver({}))[0]?.isAcked, true);
+    assert.deepEqual(answers, [true, false]);
+    await subscription.stop();
+    await broker.close();
+  });
+
+  test('[broker-t633] a refused finish fails the try with BrokerEventHeldError; a ledger without transactions and a call outside a handler are developer errors', async () => {
+    await assert.rejects(
+      brokerEvent.finishInTransaction(),
+      testMatch.error({ code: 'leyyo.broker.event.no-delivery' }),
+    );
+    const memory = memoryLedger();
+    brokerEventLedgers.attach('refusing', {
+      claim: (topic, group, eventId, holdMs) => memory.claim(topic, group, eventId, holdMs),
+      isFinished: (topic, group, eventId) => memory.isFinished(topic, group, eventId),
+      finish: (topic, group, eventId, windowMs) => memory.finish(topic, group, eventId, windowMs),
+      release: (topic, group, eventId, claim) => memory.release(topic, group, eventId, claim),
+      finishInTransaction: () => Promise.resolve(false),
+    });
+    const errors: unknown[] = [];
+    for (const name of ['refusing', 'main']) {
+      const broker = BrokerMemory.create(name).configure({}).attach();
+      await broker.connect();
+      const { subscription, deliver } = await pushed(broker, async () => {
+        try {
+          await brokerEvent.finishInTransaction();
+        } catch (e) {
+          errors.push(e);
+          throw e;
+        }
+      });
+      assert.equal((await deliver({ 'event-id': 'e-no' }))[0]?.isAcked, false);
+      await subscription.stop();
+      await broker.close();
+    }
+    assert.ok(errors[0] instanceof BrokerEventHeldError);
+    testMatch.error({ code: 'leyyo.broker.event.ledger-not-transactional' })(errors[1]);
   });
 
   test('[broker-t496] messages without an event-id are never taken for copies, also side by side', async () => {

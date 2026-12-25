@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-25)
+
+brokerEvent.finishInTransaction: the event of a message is finished in the transaction of its handler
+
 ## 0.1.4 (2026-12-24)
 
 broker: a copy of a finished event is acknowledged, one still being handled waits or is given back (broker-t594..t596)
