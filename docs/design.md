@@ -301,8 +301,10 @@ this file gathers the reasons.
   when `BROKER_SCHEMA_REGISTRY_URL` is set (`ly-schema-registry`, Apicurio Registry through its
   `ccompat` API, or `ly-confluent-registry`, Confluent's own), with subjects of its own run that it deletes. Its wire format test
   (broker-t556) also needs `BROKER_KAFKA_BROKERS` and runs the Kafka driver against `ly-kafka`.
-- `BrokerMemory` is a test helper: only tests import `/testing`. While developing, the application
-  runs on a driver against a local server, as it will in production.
+- `BrokerMemory` is for tests, and for an application of one process that may lose its messages:
+  outside `development` and `test` it opens only with a stated reason (`BROKER_MEMORY_REASON`, the
+  option `memory.reason`), as the memory stores of the locks and the scheduler (broker-637). While
+  developing, the application runs on a driver against a local server, as it will in production.
 
 ## 10. Drivers
 

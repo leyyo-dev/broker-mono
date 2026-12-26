@@ -28,6 +28,7 @@ export {
   type WireMessage,
 } from './base.ts';
 export { BROKER_CONFIG, BrokerConfig } from './config/broker.config.ts';
+export { BrokerMemoryConfig } from './config/broker-memory.config.ts';
 export {
   BrokerConnectionScopeItems,
   type BrokerConnectionScope,

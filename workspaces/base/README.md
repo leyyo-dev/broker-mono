@@ -196,10 +196,13 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   (the driver), `destination` (the topic), `group`, `messageId` (when the driver has one) and
   `attempt`. A driver adds only what it alone has (`kafkaCall` of `@leyyo/broker-kafka`).
 - `@leyyo/broker/testing` has `BrokerMemory` (`BrokerMemory.create().configure({}).attach()`) and
-  `brokerSuite` (of `@leyyo/broker-testing`), the tests every driver passes. `BrokerMemory` is a test helper and stays there:
-  only tests import `/testing`. While developing, the application runs on a driver against a local
-  server (Kafka, RabbitMQ or NATS in a container), as it will in production; `main.ts` never
-  imports a testing entry point.
+  `brokerSuite` (of `@leyyo/broker-testing`), the tests every driver passes. While developing, run
+  the application on a driver against a local server (Kafka, RabbitMQ or NATS in a container), as
+  it will in production. An application of one process that may lose its messages (a demo, a
+  preview deploy) may run on `BrokerMemory` too: outside `development` and `test` it opens only
+  with a stated reason, `BROKER_MEMORY_REASON='one process'` or
+  `.configure({ memory: { reason: 'one process' } })`, which is logged as a warning; without one
+  the start fails with `leyyo.broker.memory.refused`. In `development` it only warns.
 
 ## Drivers
 

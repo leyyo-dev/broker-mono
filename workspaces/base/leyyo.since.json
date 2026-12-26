@@ -11,6 +11,8 @@
   "leyyo.broker.BrokerDataVersionInvalidError": "2.0.0",
   "leyyo.broker.BrokerDeliveryLimitError": "2.0.0",
   "leyyo.broker.BrokerEventHeldError": "2.0.0",
+  "leyyo.broker.BrokerMemoryConfig": "2.0.0",
+  "leyyo.broker.BrokerMemoryConfig.reason": "2.0.0",
   "leyyo.broker.BrokerMessageTooLargeError": "2.0.0",
   "leyyo.broker.BrokerQuotaError": "2.0.0",
   "leyyo.broker.BrokerReplayEndedError": "2.0.0",

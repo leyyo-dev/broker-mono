@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.109 (2026-12-26)
+
+BrokerMemory outside development and test needs a stated reason: BROKER_MEMORY_REASON (broker-637); the lock file takes third-party packages from npmjs.org
+
 ## 2.0.108 (2026-12-26)
 
 docs: the calls of an isolated handler are cut by its timeout, never by a stop

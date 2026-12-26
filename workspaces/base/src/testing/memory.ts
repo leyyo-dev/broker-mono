@@ -1,6 +1,7 @@
-import { DeveloperError } from '@leyyo/core';
+import { config, deployment, DeveloperError, developerWarnings } from '@leyyo/core';
 import {
   BrokerBase,
+  BrokerMemoryConfig,
   BrokerSetup,
   type BrokerOptions,
   type BrokerSettings,
@@ -24,16 +25,28 @@ interface Group {
 /** What `BrokerMemory` keeps: the messages of each topic. */
 export type MemoryTopics = Map<string, WireMessage[]>;
 
-/** The options of a memory broker: only how consumers retry. */
-export type BrokerMemoryOptions = BrokerOptions;
+/** The options of a memory broker: how consumers retry, and why it may run outside tests. */
+export interface BrokerMemoryOptions extends BrokerOptions {
+  /**
+   * Why memory is fine outside `development` and `test` (one process, a demo);
+   * `BROKER_MEMORY_REASON` does the same without code.
+   */
+  readonly memory?: { readonly reason?: string };
+}
 
 /**
- * A broker in the process's memory, for tests of code that publishes or consumes:
- * `BrokerMemory.create().configure({}).attach()`. Each group gets every message once, in order; a
+ * A broker in the process's memory, for tests of code that publishes or consumes and for an
+ * application of one process that may lose its messages:
+ * `BrokerMemory.create().configure({}).attach()`. Outside `development` and `test` it opens only
+ * with a stated reason (`memory: { reason }` or `BROKER_MEMORY_REASON`). Each group gets every message once, in order; a
  * message whose handling fails comes again to the same group, its `deliveryCount` one higher. It has no config:
  * `.configure(...)` takes only options.
  */
-export class BrokerMemory extends BrokerBase<MemoryTopics> {
+export class BrokerMemory extends BrokerBase<
+  MemoryTopics,
+  BrokerMemoryOptions,
+  BrokerMemoryOptions
+> {
   /** Opens at start unless `eager: false` (or the area's `_EAGER` key) says otherwise. */
   static override defaultEager = true;
 
@@ -72,10 +85,66 @@ export class BrokerMemory extends BrokerBase<MemoryTopics> {
     return this._isConnected;
   }
 
-  /** Opens the broker. */
+  /**
+   * Opens the broker.
+   * @throws {DeveloperError} `leyyo.broker.memory.refused` outside `development` and `test`
+   * without a reason.
+   */
   protected open(): Promise<void> {
+    // A refusal thrown here rejects the `connect()` that opens the broker.
+    this._checkReason();
     this._isConnected = true;
     return Promise.resolve();
+  }
+
+  /** Nothing in `test`, a warning in `development`, a reason everywhere else. */
+  private _checkReason(): void {
+    const environment = deployment.environment;
+    if (environment === 'test') {
+      return;
+    }
+    if (environment === 'development') {
+      developerWarnings.warn(
+        'leyyo.broker.memory',
+        `The broker ${this.name} keeps its messages in memory`,
+        {
+          connection: this.name,
+          hint: 'Its messages reach only the listeners of this process and are lost when it stops; outside development and test it needs a reason.',
+          fix: `Attach the driver of your server, as it will run in production: BrokerKafka.create('${this.name}').configure(BrokerKafkaConfig).attach() of @leyyo/broker-kafka.`,
+        },
+      );
+      return;
+    }
+    // Without a loaded config (a script) the section is read from its sources as they are. The
+    // option first, the variable second; an empty text of one never hides the other.
+    const reason = [
+      this.resolved().memory?.reason,
+      config.isLoaded
+        ? config.get(BrokerMemoryConfig).reason
+        : config.$leyyo.peek(BrokerMemoryConfig)?.reason,
+    ].find((i) => typeof i === 'string' && i.trim() !== '');
+    if (reason === undefined) {
+      throw new DeveloperError(
+        'leyyo.broker.memory.refused',
+        `The broker ${this.name} would keep its messages in memory in ${environment}`,
+        {
+          connection: this.name,
+          environment,
+          hint: 'Its messages reach only the listeners of the same process and are lost when it stops, so it runs outside development and test only with a stated reason (one process, a demo).',
+          fix: `For an application of one process that may lose its messages, state why memory is fine; one line is enough:\nBROKER_MEMORY_REASON='one process'\n(or BrokerMemory.create('${this.name}').configure({ memory: { reason: 'one process' } }).attach()). Else attach the driver of a server: BrokerKafka.create('${this.name}').configure(BrokerKafkaConfig).attach() of @leyyo/broker-kafka.`,
+        },
+      );
+    }
+    developerWarnings.warn(
+      'leyyo.broker.memory.exception',
+      `The broker ${this.name} keeps its messages in memory in ${environment}`,
+      {
+        connection: this.name,
+        environment,
+        reason,
+        hint: 'The reason is taken as given and cannot be checked. Another pod never gets these messages, and a restart loses them.',
+      },
+    );
   }
 
   /**
