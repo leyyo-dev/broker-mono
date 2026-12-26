@@ -114,8 +114,8 @@ export interface BrokerPayloadCheck {
   incoming(topic: string, payload: BrokerCheckedPayload): Promise<void>;
   /**
    * Whether a rejection of `incoming` or `binary.decode` says nothing about the message: the
-   * service cannot ask (refused credentials, a missing library). Such a message is never a dead
-   * letter; it waits for the setup to be put right.
+   * service cannot ask (refused credentials, a missing library, a registry that is down). Such a
+   * message is never a dead letter; it waits until the check can ask again.
    */
   isSetupFailure?(error: unknown): boolean;
   /**

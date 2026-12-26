@@ -43,6 +43,9 @@ const MAX_SCHEMAS = 1000;
 /** How long an id the registry does not know is remembered as unknown (`cas.1.5`). */
 const UNKNOWN_TTL_MS = 300_000;
 
+/** The statuses of a registry that takes no calls now, whatever it was asked. */
+const DOWN_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+
 /** How long an id is believed to be outside a subject before the registry is asked again (`cas.1.5`). */
 const FOREIGN_TTL_MS = 300_000;
 
@@ -216,6 +219,8 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
   private readonly _subjects = new Map<SchemaId, Set<string>>();
   /** The reads of the subjects of an id under way. */
   private readonly _asking = new Map<SchemaId, Promise<void>>();
+  /** The failed reads that were the registry's, not of one schema id (`isSetupFailure`). */
+  private readonly _outages = new WeakSet<BrokerSchemaRegistryUnavailableError>();
   /** The ids found outside a subject (`<id>\n<subject>`), with the time until which that is believed. */
   private readonly _foreign = new Map<string, number>();
   private _options: SchemaRegistryCheckOptions | undefined;
@@ -372,16 +377,22 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
     const schema = await this._validatorOf(
       topic,
       id,
-      await this._schemaFor(topic, payload.dataVersion, id),
+      await this._ask(topic, payload.dataVersion, id, () =>
+        this._schemaFor(topic, payload.dataVersion, id),
+      ),
     );
-    await this._checkSubject(topic, payload.dataVersion, id);
+    await this._ask(topic, payload.dataVersion, id, () =>
+      this._checkSubject(topic, payload.dataVersion, id),
+    );
     await this._parse(schema, payload.data);
   }
 
   isSetupFailure(error: unknown): boolean {
     // A developer error of the read is a library that is not installed or a wrong option.
     return (
-      error instanceof BrokerSchemaRegistryAuthenticationError || error instanceof DeveloperError
+      error instanceof BrokerSchemaRegistryAuthenticationError ||
+      error instanceof DeveloperError ||
+      (error instanceof BrokerSchemaRegistryUnavailableError && this._outages.has(error))
     );
   }
 
@@ -491,12 +502,16 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
       throw this._idInvalid(topic);
     }
     const { id } = framed;
-    const kept = await this._schemaFor(topic, payload.dataVersion, id);
+    const kept = await this._ask(topic, payload.dataVersion, id, () =>
+      this._schemaFor(topic, payload.dataVersion, id),
+    );
     // The subject of a dead letter is that of its topic, checked when the message came first.
     const isChecked =
       this._settings().shouldValidate === true && !topic.endsWith(DEAD_LETTER_SUFFIX);
     if (isChecked) {
-      await this._checkSubject(topic, payload.dataVersion, id);
+      await this._ask(topic, payload.dataVersion, id, () =>
+        this._checkSubject(topic, payload.dataVersion, id),
+      );
     }
     if (kept.schemaType === 'JSON') {
       const data = this._readable(
@@ -689,6 +704,62 @@ class SchemaRegistryCheckImpl implements SchemaRegistryCheck {
     return cause === undefined
       ? new BrokerSchemaForeignError(params)
       : BrokerSchemaForeignError.from(cause, params);
+  }
+
+  /**
+   * Reads something of the id of a received message; a failure that is the registry's, not of this
+   * id, is kept in `_outages`, so its message waits.
+   */
+  private async _ask<T>(
+    topic: string,
+    dataVersion: number,
+    id: SchemaId,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await read();
+    } catch (e) {
+      if (
+        e instanceof BrokerSchemaRegistryUnavailableError &&
+        (await this._isOutage(e, topic, dataVersion, id))
+      ) {
+        this._outages.add(e);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Whether a failed read says that the registry is down. No answer, or one of a service that takes
+   * no calls now (`DOWN_STATUSES`), does. Any other failure may be of this id alone, which would
+   * hold its partition for good: then the registry is asked for something else, and it is down
+   * when that fails too.
+   */
+  private async _isOutage(
+    failure: BrokerSchemaRegistryUnavailableError,
+    topic: string,
+    dataVersion: number,
+    id: SchemaId,
+  ): Promise<boolean> {
+    const { reason, status } = failure.params;
+    if (
+      (typeof status === 'number' && DOWN_STATUSES.has(status)) ||
+      // The Confluent client gives every answer a reason, and a call without an answer none.
+      (reason === undefined && failure.params['failure'] === undefined)
+    ) {
+      return true;
+    }
+    const other = [...this._schemas.keys()].findLast((k) => k !== id);
+    try {
+      if (other === undefined) {
+        await this._registry().latestIdOf(topic, this._ownSubjectOf(topic, dataVersion));
+      } else {
+        await this._registry().byId(topic, other);
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   /** The schema a received message names. */

@@ -322,13 +322,14 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     await broker.publish(MOVED, { data: { free: true } });
     await broker.drain();
     assert.equal(got.length, 3);
-    // The registry is down for a schema not read yet: every try fails, as a failing handler's.
+    // The registry fails for this one schema only: every try fails, as a failing handler's.
     const fresh = registry.add('fresh-value', '{"type":"object"}', 'JSON');
-    registry.failure = 503;
+    registry.broken.add(fresh);
     await broker.publish(MOVED, { data: {}, headers: { 'schema-id': String(fresh) } });
     await broker.drain();
     assert.equal(letters(MOVED)[4], 'leyyo.broker.schema.BrokerSchemaRegistryUnavailableError 2');
     // Kept schemas need no registry.
+    registry.failure = 503;
     await broker.publish(CREATED, { data: { orderId: 'z', amount: 9 } });
     await broker.drain();
     assert.equal(got.length, 4);
@@ -378,6 +379,74 @@ describe('schema registry of a broker (broker-11; a fake of the REST API, the re
     await broker.publish(MOVED_AWAY, { data: { n: 5 }, headers: { 'schema-id': id } });
     await broker.drain();
     assert.deepEqual(got, [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]);
+    await broker.close();
+  });
+
+  test('[broker-t638] a registry that is down never makes a message a dead letter: it waits and runs once the registry is back', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
+    await check.prepare(producers.events());
+    const got: unknown[] = [];
+    await broker.subscribe({
+      topics: MOVED_AWAY,
+      purpose: 'billing',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handlerTimeoutMs: 200,
+      handlerGraceMs: 1,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    const id = String(registry.add(`${MOVED_AWAY}-value`, '{"type":"object"}', 'JSON'));
+    // It takes no call at all, then answers 500 to everything (its own store is down).
+    for (const [n, status] of [0, 503, 500, 500].entries()) {
+      registry.failure = status;
+      await broker.publish(MOVED_AWAY, { data: { n }, headers: { 'schema-id': id } });
+      await broker.drain();
+    }
+    assert.equal(broker.native.get(`${MOVED_AWAY}.dlq`)?.length ?? 0, 0);
+    assert.equal(got.length, 0);
+    registry.failure = undefined;
+    await broker.publish(MOVED_AWAY, { data: { n: 4 }, headers: { 'schema-id': id } });
+    await broker.drain();
+    assert.deepEqual(got, [{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }]);
+    await broker.close();
+  });
+
+  test('[broker-t639] a registry that is up and fails for one schema id only holds nothing back: the message spends its tries, the next one runs', async () => {
+    const registry = registryOf();
+    const { broker, check } = await open({ shouldValidate: true, shouldValidateOutgoing: false });
+    await check.prepare(producers.events());
+    const got: unknown[] = [];
+    await broker.subscribe({
+      topics: MOVED_AWAY,
+      purpose: 'billing',
+      retries: 1,
+      retryDelayMs: 1,
+      retryMaxDelayMs: 5,
+      handler: (message) => {
+        got.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    const broken = registry.add(`${MOVED_AWAY}-value`, '{"type":"object","title":"x"}', 'JSON');
+    const own = registry.add(`${MOVED_AWAY}-value`, '{"type":"object"}', 'JSON');
+    registry.broken.add(broken);
+    const deadLetters = (): number => broker.native.get(`${MOVED_AWAY}.dlq`)?.length ?? 0;
+    const send = async (n: number, id: number): Promise<void> => {
+      await broker.publish(MOVED_AWAY, { data: { n }, headers: { 'schema-id': String(id) } });
+      await broker.drain();
+    };
+    // Also in a process that has read no schema yet.
+    await send(1, broken);
+    assert.equal(deadLetters(), 1);
+    await send(2, own);
+    await send(3, broken);
+    assert.equal(deadLetters(), 2);
+    assert.deepEqual(got, [{ n: 2 }]);
     await broker.close();
   });
 

@@ -37,12 +37,14 @@ export interface RegistryCall {
  */
 export class RegistryMemory {
   readonly asked: RegistryCall[] = [];
-  /** The status every call answers with, when set. */
+  /** The status every call answers with, when set; 0: no answer, the connection is refused. */
   failure: number | undefined;
   /** The `Authorization` header every call must carry, when set; 401 otherwise. */
   authorization: string | undefined;
   /** The subjects and ids the credentials have no grant for (403), though they are right. */
   readonly forbidden = new Set<string | number>();
+  /** The schema ids whose reads the registry fails with 500, though it is up. */
+  readonly broken = new Set<number>();
   /** Statuses the next reads of a schema by its id answer with, one each. */
   readonly failing: number[] = [];
   /** The subjects that take no new schema. */
@@ -64,6 +66,9 @@ export class RegistryMemory {
       authorization,
       body,
     });
+    if (this.failure === 0) {
+      throw new TypeError('fetch failed');
+    }
     if (this.failure !== undefined) {
       return this._reply(this.failure, { message: 'down', error_code: this.failure });
     }
@@ -81,6 +86,9 @@ export class RegistryMemory {
     const asked = (lookup ?? latest)?.[1] ?? Number((byId ?? subjectsOf)?.[1]);
     if (this.forbidden.has(asked)) {
       return this._reply(403, { message: 'User is denied operation Read', error_code: 40301 });
+    }
+    if (byId !== null && this.broken.has(asked as number)) {
+      return this._reply(500, { message: 'Error in the backend data store', error_code: 50001 });
     }
     const failing = byId === null ? undefined : this.failing.shift();
     if (failing !== undefined) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 (2026-12-26)
+
+schema-registry: messages wait while the registry is down (broker-t638, broker-t639)
+
 ## 0.1.12 (2026-12-25)
 
 broker: a connection another area builds for itself is not built again by the pool when that build failed

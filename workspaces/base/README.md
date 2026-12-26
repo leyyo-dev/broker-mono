@@ -645,9 +645,10 @@ brokerPayloadChecks.attach('main', check);
 - `incoming(topic, payload)` runs before every try of a received message, in the context of the
   try and within its `handlerTimeoutMs`. A rejection with a `ServiceUnavailableError` of
   `@leyyo/core` (503) is a failed try, tried again like a failing handler; one the check's
-  `isSetupFailure(error)` names (refused credentials, a missing library) holds the message back
+  `isSetupFailure(error)` names (refused credentials, a missing library, a schema registry that is
+  down) holds the message back
   without spending a try, and it is given back (`kept`) before its lock ends, never a dead letter
-  (2026-12-25, broker-t604); any other rejection
+  (2026-12-25, broker-t604, broker-t638); any other rejection
   sends the message to the dead letters without a further try, as a `ValidationError` of the
   handler does. A dead letter is not checked (broker-t521).
 - `binary` (optional) is for a check that writes some events in a binary format such as Avro:

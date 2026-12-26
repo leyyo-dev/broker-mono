@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.111 (2026-12-26)
+
+schema-registry: messages wait while the registry is down (broker-t638, broker-t639)
+
 ## 2.0.110 (2026-12-26)
 
 NATS keeps a put command of Leyyo as long as the application's topics (broker-t223)
