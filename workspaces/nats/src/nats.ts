@@ -89,6 +89,8 @@ const ID_HEADER = 'Nats-Msg-Id';
 const BROADCAST_INACTIVE_MS = 5 * 60_000;
 /** How long the streams of Leyyo's own topics (`leyyo.*`, the hook transport) keep a message. */
 const LEYYO_MAX_AGE_MS = 24 * 3600_000;
+/** A command of Leyyo that carries data to keep, and its dead letters: `leyyo.i18n.put-resource`. */
+const LEYYO_PUT = /^leyyo\.(?:[a-z0-9-]+\.)+put-[a-z0-9-]+(?:\.dlq)?$/;
 /** How long the streams of the answers of hook requests (`leyyo.*.reply`) keep one. */
 const REPLY_MAX_AGE_MS = 3600_000;
 /** How long the streams of the application's topics keep a message by default (`streamMaxAgeMs`). */
@@ -527,13 +529,14 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
    * How long the stream of a topic keeps a message, in milliseconds: an hour for the answers of
    * hook requests (`leyyo.*.reply`), a day for Leyyo's other topics, `dlqMaxAgeMs` (14 days by
    * default) for dead letters and `streamMaxAgeMs` (7 days by default) for the other topics of the
-   * application.
+   * application. A put command of Leyyo (`leyyo.i18n.put-resource`) and its dead letters are kept
+   * as the application's: its data may be nowhere else.
    */
   static maxAgeOf(
     topic: string,
     own: Pick<BrokerNatsOptions, 'streamMaxAgeMs' | 'dlqMaxAgeMs'> = {},
   ): number {
-    if (topic.startsWith('leyyo.')) {
+    if (topic.startsWith('leyyo.') && !LEYYO_PUT.test(topic)) {
       return topic.endsWith('.reply') ? REPLY_MAX_AGE_MS : LEYYO_MAX_AGE_MS;
     }
     return topic.endsWith(BROKER_DLQ_SUFFIX)

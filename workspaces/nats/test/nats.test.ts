@@ -173,6 +173,9 @@ describe.skipIf(servers === undefined)(
         assert.equal(BrokerNats.maxAgeOf('orders.order-placed'), 7 * 24 * 3600_000);
         assert.equal(BrokerNats.maxAgeOf('leyyo.sql.opened'), 24 * 3600_000);
         assert.equal(BrokerNats.maxAgeOf('leyyo.scheduler.jobs.reply'), 3600_000);
+        // A put command carries data that may be nowhere else: kept as the application's topics.
+        assert.equal(BrokerNats.maxAgeOf('leyyo.i18n.put-resource'), 7 * 24 * 3600_000);
+        assert.equal(BrokerNats.maxAgeOf('leyyo.i18n.put-resource.dlq'), 14 * 24 * 3600_000);
         const prefix = `a${String(process.pid)}x${String(Date.now())}`;
         const broker = BrokerNats.create(prefix)
           .configure({ servers: (servers ?? '').split(';') })

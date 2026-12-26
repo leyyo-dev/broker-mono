@@ -70,7 +70,8 @@ BrokerNats.create('events')
   `BROKER_NATS_DLQ_MAX_AGE_MS`; replay them before), and at most `streamMaxBytes` bytes each
   (`BROKER_NATS_STREAM_MAX_BYTES`, no limit by default; the oldest go first when full). Those of
   Leyyo's own topics (`leyyo.*`, the hook transport) keep a message a day, the answers of hook
-  requests (`leyyo.*.reply`) an hour (`BrokerNats.maxAgeOf`). A stream made before with other
+  requests (`leyyo.*.reply`) an hour (`BrokerNats.maxAgeOf`); a put command
+  (`leyyo.i18n.put-resource`) carries data and is kept as the application's topics. A stream made before with other
   limits (or none) gets these on its next use, so an upgrade bounds the streams of a running
   system; a stream that should keep more is given a larger `streamMaxAgeMs`, never left unbounded (broker-t237).
 - The client reconnects without end (`maxReconnectAttempts: -1`; `.native(...)` may set another

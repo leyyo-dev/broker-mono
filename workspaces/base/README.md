@@ -661,7 +661,7 @@ brokerPayloadChecks.attach('main', check);
 - A received value is bytes when it begins with a control character no JSON text begins with
   (`wireValueTool.read`), else text. Bytes nothing reads are `BrokerValueBinaryError` (422), to the
   dead letters byte by byte (broker-t578).
-- Leyyo's own topics (`leyyo.*`, the hook transport) are outside the check. In an isolated worker
+- Leyyo's own topics (`leyyo.*`: the hook transport, the commands of its packages) are outside the check. In an isolated worker
   a publish goes to the main thread, where the check runs.
 - `brokers.$testReset()` forgets the checks.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.45 (2026-12-26)
+
+NATS keeps a put command of Leyyo as long as the application's topics (broker-t223)
+
 ## 2.0.44 (2026-12-25)
 
 broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time

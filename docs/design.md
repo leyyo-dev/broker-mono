@@ -127,7 +127,7 @@ this file gathers the reasons.
 - A service, a purpose and an instance are kebab-case (`leyyo.broker.invalid-group`,
   `invalid-purpose`, `invalid-instance`).
 - `<topic>.dlq` is created and written only by the broker (`nam.9.4`); `publish` refuses it.
-- `leyyo.` topics are Leyyo's own (the hook transport); `publish`, `subscribe` and `ensureTopics`
+- `leyyo.` topics are Leyyo's own (the hook transport, the commands of its packages); `publish`, `subscribe` and `ensureTopics`
   refuse them, and only `$leyyo.publish` / `$leyyo.subscribe` take them.
 - The broker writes `correlation-id`, `data-version`, `content-type` and the W3C `baggage` header.
   A listener takes the baggage fields only when the broker trusts it (`isBaggageTrusted`, else
