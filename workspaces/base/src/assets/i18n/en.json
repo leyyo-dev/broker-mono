@@ -24,6 +24,11 @@
     "in-process": "Tried again in the process",
     "single-try": "Tried again by the platform"
   },
+  "leyyo.broker.CloudEventsMode": {
+    "off": "Off",
+    "binary": "Attributes in headers",
+    "structured": "Whole event in the body"
+  },
   "leyyo.broker.error": {
     "BrokerUnavailableError": "Broker {{connection}} is unavailable ({{op}})",
     "BrokerQuotaError": "Broker {{connection}} refused the call: a limit was reached ({{op}})",

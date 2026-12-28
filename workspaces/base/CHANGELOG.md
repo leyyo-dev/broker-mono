@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.114 (2026-12-28)
+
+texts of CloudEventsMode
+
 ## 2.0.113 (2026-12-28)
 
 leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087); names of the core (common-2286)
