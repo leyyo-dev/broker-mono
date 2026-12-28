@@ -1,5 +1,11 @@
 import { isolated, type MessagingTarget } from '@leyyo/core';
 import type { BrokerBase, PublishInput, ReplayOptions, ReplayResult } from './base.ts';
+import type {
+  DeadLetter,
+  DeadLetterListOptions,
+  DeadLetterPage,
+  DeadLetterSelection,
+} from './dead-letters.ts';
 
 /** The relay of a publish (`isolated.relay` of `@leyyo/core`). */
 const PUBLISH = 'leyyo.broker.publish';
@@ -7,6 +13,9 @@ const PUBLISH = 'leyyo.broker.publish';
 const ENSURE_TOPICS = 'leyyo.broker.ensure-topics';
 /** The relay of `replay`. */
 const REPLAY = 'leyyo.broker.replay';
+/** The relays of `listDeadLetters` and `discardDeadLetter`. */
+const LIST_DEAD_LETTERS = 'leyyo.broker.list-dead-letters';
+const DISCARD_DEAD_LETTER = 'leyyo.broker.discard-dead-letter';
 
 /** A publish of an isolated worker, as it crosses to the main thread. */
 interface RelayedPublish {
@@ -29,6 +38,20 @@ interface RelayedReplay {
   readonly broker: string | undefined;
   readonly topic: string;
   readonly options: ReplayOptions;
+}
+
+/** A `listDeadLetters` of an isolated worker, as it crosses to the main thread. */
+interface RelayedList {
+  readonly broker: string | undefined;
+  readonly topic: string;
+  readonly options: DeadLetterListOptions;
+}
+
+/** A `discardDeadLetter` of an isolated worker, as it crosses to the main thread. */
+interface RelayedDiscard {
+  readonly broker: string | undefined;
+  readonly topic: string;
+  readonly selection: DeadLetterSelection;
 }
 
 /**
@@ -67,8 +90,27 @@ export interface BrokerRelay {
    */
   replay(broker: string | undefined, topic: string, options: ReplayOptions): Promise<ReplayResult>;
   /**
+   * Lists the dead letters of a topic on the main thread's broker of the name.
+   * @throws {BaseError} The error of `listDeadLetters` on the main thread, revived as its class.
+   */
+  listDeadLetters(
+    broker: string | undefined,
+    topic: string,
+    options: DeadLetterListOptions,
+  ): Promise<DeadLetterPage>;
+  /**
+   * Discards a dead letter on the main thread's broker of the name.
+   * @throws {BaseError} The error of `discardDeadLetter` on the main thread, revived as its class.
+   */
+  discardDeadLetter(
+    broker: string | undefined,
+    topic: string,
+    selection: DeadLetterSelection,
+  ): Promise<DeadLetter>;
+  /**
    * Registers the main thread's side (`leyyo.broker.publish`, `leyyo.broker.ensure-topics`,
-   * `leyyo.broker.replay`), running the calls on the broker `find` answers; `BrokerHost` does it at
+   * `leyyo.broker.replay`, `leyyo.broker.list-dead-letters`,
+   * `leyyo.broker.discard-dead-letter`), running the calls on the broker `find` answers; `BrokerHost` does it at
    * bootstrap and removes it at shutdown with the function answered.
    */
   serve(find: (name: string | undefined) => BrokerBase): () => void;
@@ -116,12 +158,34 @@ class BrokerRelayImpl implements BrokerRelay {
     return (await isolated.relay.call(REPLAY, call)) as ReplayResult;
   }
 
+  async listDeadLetters(
+    broker: string | undefined,
+    topic: string,
+    options: DeadLetterListOptions,
+  ): Promise<DeadLetterPage> {
+    const call: RelayedList = { broker, topic, options: { ...options } };
+    // The main thread's handler answers the `DeadLetterPage` of the broker.
+    return (await isolated.relay.call(LIST_DEAD_LETTERS, call)) as DeadLetterPage;
+  }
+
+  async discardDeadLetter(
+    broker: string | undefined,
+    topic: string,
+    selection: DeadLetterSelection,
+  ): Promise<DeadLetter> {
+    const call: RelayedDiscard = { broker, topic, selection: { ...selection } };
+    // The main thread's handler answers the `DeadLetter` of the broker.
+    return (await isolated.relay.call(DISCARD_DEAD_LETTER, call)) as DeadLetter;
+  }
+
   serve(find: (name: string | undefined) => BrokerBase): () => void {
     this._find = find;
     const removers = [
       isolated.relay.register(PUBLISH, this._publish),
       isolated.relay.register(ENSURE_TOPICS, this._ensureTopics),
       isolated.relay.register(REPLAY, this._replay),
+      isolated.relay.register(LIST_DEAD_LETTERS, this._listDeadLetters),
+      isolated.relay.register(DISCARD_DEAD_LETTER, this._discardDeadLetter),
     ];
     return () => {
       removers.forEach((remove) => {
@@ -161,6 +225,20 @@ class BrokerRelayImpl implements BrokerRelay {
     // The payload is the worker's own `RelayedReplay`.
     const call = payload as RelayedReplay;
     return this._broker(call.broker).replay(call.topic, call.options);
+  };
+
+  /** The main thread's side of `listDeadLetters`. */
+  private readonly _listDeadLetters = async (payload: unknown): Promise<DeadLetterPage> => {
+    // The payload is the worker's own `RelayedList`.
+    const call = payload as RelayedList;
+    return this._broker(call.broker).listDeadLetters(call.topic, call.options);
+  };
+
+  /** The main thread's side of `discardDeadLetter`; an abort of the worker's call never stops it. */
+  private readonly _discardDeadLetter = async (payload: unknown): Promise<DeadLetter> => {
+    // The payload is the worker's own `RelayedDiscard`.
+    const call = payload as RelayedDiscard;
+    return this._broker(call.broker).discardDeadLetter(call.topic, call.selection);
   };
 
   /** The main thread's broker of the name, as the host finds it. */

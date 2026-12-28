@@ -5,6 +5,7 @@ import {
   BrokerSetup,
   type BrokerOptions,
   type BrokerSettings,
+  type WireDeadLetters,
   type WireConsumer,
   type WireConsumerOptions,
   type WireMessage,
@@ -172,6 +173,32 @@ export class BrokerMemory extends BrokerBase<
   /** The memory keeps a message as it is: a value in a binary format goes as it is (broker-11). */
   override readonly canCarryBytes: boolean = true;
 
+  /** Every letter is there to look at, and one taken out leaves the others in their order. */
+  protected override readonly deadLetters: WireDeadLetters = {
+    read: (topic, _group, cursor, limit) => {
+      const list = this._topics.get(topic) ?? [];
+      // What a replay took is gone, as from a queue.
+      const from = Number(cursor ?? this._kept.get(topic)?.get(topic) ?? 0);
+      const letters = list
+        .slice(from, from + limit)
+        .map((message, at) => ({ position: String(from + at), message }));
+      const next = from + letters.length;
+      return Promise.resolve({ letters, ...(next < list.length ? { next: String(next) } : {}) });
+    },
+    remove: (topic, position) => {
+      const at = Number(position);
+      const removed = this._topics.get(topic)?.splice(at, 1) ?? [];
+      const offsets = [...this._groups.values()].map((g) => g.offset);
+      for (const offset of [...offsets, ...[...this._kept.values()]]) {
+        const next = offset.get(topic);
+        if (removed.length > 0 && next !== undefined && next > at) {
+          offset.set(topic, next - 1);
+        }
+      }
+      return Promise.resolve(removed.length > 0);
+    },
+  };
+
   protected send(topic: string, messages: readonly WireMessage[]): Promise<void> {
     const list = this._topics.get(topic);
     if (list === undefined) {
@@ -269,8 +296,9 @@ export class BrokerMemory extends BrokerBase<
     group.chain = group.chain.then(async () => {
       for (const topic of group.options.topics) {
         const list = this._topics.get(topic) ?? [];
-        let next = group.offset.get(topic) ?? 0;
-        while (!group.isStopped && next < list.length) {
+        while (!group.isStopped) {
+          // Read again each time: a dead letter taken out moves the ones behind it up.
+          const next = group.offset.get(topic) ?? 0;
           const message = list[next];
           if (message === undefined) {
             break;
@@ -284,8 +312,10 @@ export class BrokerMemory extends BrokerBase<
               messageId: `${topic}:${String(next)}`,
               deliveryCount,
             });
-            next++;
-            group.offset.set(topic, next);
+            const at = group.offset.get(topic) ?? 0;
+            if (list[at] === message) {
+              group.offset.set(topic, at + 1);
+            }
             group.deliveries.delete(topic);
           } catch {
             // Not handled: it comes again with the next delivery.

@@ -41,6 +41,8 @@
     "HookRequestTimeoutError": "No answer on the {{channel}} hook channel within {{timeoutMs}} ms",
     "HookReplyInvalidError": "The answer on the {{channel}} hook channel is not a hook reply",
     "BrokerEventHeldError": "The event of a message of the {{topic}} topic on the {{connection}} broker runs in another delivery; the message comes again",
-    "BrokerReplayEndedError": "The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays"
+    "BrokerReplayEndedError": "The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays",
+    "BrokerDeadLetterNotFoundError": "The {{topic}} topic on the {{connection}} broker has no dead letter {{id}}",
+    "BrokerDeadLetterAmbiguousError": "The id {{id}} fits {{count}} dead letters of the {{topic}} topic on the {{connection}} broker; name the group or the id of the letter"
   }
 }

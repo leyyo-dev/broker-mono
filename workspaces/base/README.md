@@ -188,6 +188,28 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   It reads what the driver keeps for the `.dlq` topic (the RabbitMQ and SQS queue, the Pub/Sub and
   Service Bus subscription), or the log from the start with the group `<service>.dlq-replay`
   (Kafka, NATS), so a second replay moves only what came since.
+- `broker.replay(topic, { id, group })` moves one dead letter back, wherever it stands, and the
+  others stay (broker-t646): `leyyo run broker.replay orders.order-created --id <id> [--group <group>]`.
+  `id` is the letter's own id or its `event-id`; an event that failed in several groups needs the
+  `group` (`BrokerDeadLetterAmbiguousError`, broker-t647), and an id nothing has is a
+  `BrokerDeadLetterNotFoundError`, never the oldest letter instead. Only the group it failed in
+  runs it, also without the event ledger. A letter that failed under a broadcast group goes to that
+  one instance, so it is lost to a replay by id once the instance is gone; replay those together.
+  It is sent before it is removed, so a failed send leaves it (broker-t649). Two calls in one
+  process send it once (broker-t648); two processes may both send it, and the ledger runs it once.
+- `broker.listDeadLetters(topic, { limit, cursor, group })` tells the id, group, error, attempts,
+  `event-id` and size of each letter, never its data, key or headers (broker-t651), and
+  `broker.discardDeadLetter(topic, { id, group })` removes one for good (broker-t652).
+  `broker.deadLetterSupport` (`canList`, `canSelect`) tells what the driver can do:
+
+  | Driver                              | List, select | Why                                                                          |
+  | ----------------------------------- | ------------ | ---------------------------------------------------------------------------- |
+  | NATS, memory                        | yes          | the broker shows and deletes one message by its place                        |
+  | Kafka                               | no           | nothing can be taken out of a log                                            |
+  | RabbitMQ, SQS, Pub/Sub, Service Bus | no           | a look hides the message or counts as a delivery, and enough of them drop it |
+
+  The others refuse with `leyyo.broker.dead-letters-unsupported` and touch nothing (broker-t654).
+
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
 - `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its
   share (the partitions of Kafka), at most 30 s (logged when it takes longer); a driver without
@@ -1346,20 +1368,22 @@ a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and ove
 
 The error classes the package defines.
 
-| Error                           | Status | Extends                     | Message                                                                                                                      |
-| ------------------------------- | ------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `BrokerAuthenticationError`     | 500    | `BaseError`                 | Broker {{connection}} refused the credentials or a grant ({{op}})                                                            |
-| `BrokerDataVersionInvalidError` | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version                                    |
-| `BrokerDeliveryLimitError`      | 508    | `LoopDetectedError`         | A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled                |
-| `BrokerEventHeldError`          | 409    | `ConflictError`             | The event of a message of the {{topic}} topic on the {{connection}} broker runs in another delivery; the message comes again |
-| `BrokerMessageTooLargeError`    | 413    | `ContentTooLargeError`      | Broker {{connection}} refused a message as too large ({{op}})                                                                |
-| `BrokerQuotaError`              | 429    | `TooManyRequestsError`      | Broker {{connection}} refused the call: a limit was reached ({{op}})                                                         |
-| `BrokerReplayEndedError`        | 409    | `ConflictError`             | The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays                              |
-| `BrokerTimeoutError`            | 504    | `GatewayTimeoutError`       | Broker {{connection}} did not finish the call in time ({{op}})                                                               |
-| `BrokerUnavailableError`        | 503    | `ServiceUnavailableError`   | Broker {{connection}} is unavailable ({{op}})                                                                                |
-| `BrokerValueBinaryError`        | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads                               |
-| `HookReplyInvalidError`         | 502    | `BadGatewayError`           | The answer on the {{channel}} hook channel is not a hook reply                                                               |
-| `HookRequestTimeoutError`       | 504    | `GatewayTimeoutError`       | No answer on the {{channel}} hook channel within {{timeoutMs}} ms                                                            |
+| Error                            | Status | Extends                     | Message                                                                                                                               |
+| -------------------------------- | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `BrokerAuthenticationError`      | 500    | `BaseError`                 | Broker {{connection}} refused the credentials or a grant ({{op}})                                                                     |
+| `BrokerDataVersionInvalidError`  | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has an invalid data-version                                             |
+| `BrokerDeadLetterAmbiguousError` | 409    | `ConflictError`             | The id {{id}} fits {{count}} dead letters of the {{topic}} topic on the {{connection}} broker; name the group or the id of the letter |
+| `BrokerDeadLetterNotFoundError`  | 404    | `NotFoundError`             | The {{topic}} topic on the {{connection}} broker has no dead letter {{id}}                                                            |
+| `BrokerDeliveryLimitError`       | 508    | `LoopDetectedError`         | A message of the {{topic}} topic on the {{connection}} broker came {{deliveries}} times without being handled                         |
+| `BrokerEventHeldError`           | 409    | `ConflictError`             | The event of a message of the {{topic}} topic on the {{connection}} broker runs in another delivery; the message comes again          |
+| `BrokerMessageTooLargeError`     | 413    | `ContentTooLargeError`      | Broker {{connection}} refused a message as too large ({{op}})                                                                         |
+| `BrokerQuotaError`               | 429    | `TooManyRequestsError`      | Broker {{connection}} refused the call: a limit was reached ({{op}})                                                                  |
+| `BrokerReplayEndedError`         | 409    | `ConflictError`             | The replay of the {{topic}} topic on the {{connection}} broker has ended; the dead letter stays                                       |
+| `BrokerTimeoutError`             | 504    | `GatewayTimeoutError`       | Broker {{connection}} did not finish the call in time ({{op}})                                                                        |
+| `BrokerUnavailableError`         | 503    | `ServiceUnavailableError`   | Broker {{connection}} is unavailable ({{op}})                                                                                         |
+| `BrokerValueBinaryError`         | 422    | `UnprocessableContentError` | A message of the {{topic}} topic on the {{connection}} broker has a binary value nothing reads                                        |
+| `HookReplyInvalidError`          | 502    | `BadGatewayError`           | The answer on the {{channel}} hook channel is not a hook reply                                                                        |
+| `HookRequestTimeoutError`        | 504    | `GatewayTimeoutError`       | No answer on the {{channel}} hook channel within {{timeoutMs}} ms                                                                     |
 
 ## Developer error codes
 
@@ -1368,6 +1392,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | Code                                          | Message                                                                                                                                                                                                                  |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `leyyo.broker.ambiguous-listener`             | \<groups.length> listeners read \<topic>                                                                                                                                                                                 |
+| `leyyo.broker.dead-letters-unsupported`       | The \<place.driver> driver cannot \<operation> single dead letters                                                                                                                                                       |
 | `leyyo.broker.duplicate-listener`             | The lazy listener \<fqn> is declared twice / The listener \<record.fqn> is marked @Lazy() and declared with listeners.lazy as well                                                                                       |
 | `leyyo.broker.duplicate-name`                 | A broker of this name is already attached                                                                                                                                                                                |
 | `leyyo.broker.duplicate-topic`                | \<topic> is handled by both \<cls.name>.\<other.member> and \<cls.name>.\<member>                                                                                                                                        |

@@ -150,6 +150,14 @@ this file gathers the reasons.
   kept for days (forever on some brokers) and go back to the topic on a replay.
 - A replay drops a dead letter past its deadline (acknowledged, warned about, counted as
   `expired`), since the topic's consumers would not run it.
+- One dead letter is replayed or discarded by its id (broker-642, broker-643, 2026-12-28) only where
+  the broker shows a message without taking it: `WireDeadLetters` of the driver (NATS, memory). A
+  queue that hides what it shows would delay letters by a list, and one that counts deliveries
+  would drop them, so those drivers refuse instead of trying. The replayed letter carries
+  `replay-only`, which every group but its own skips; the ledger alone would not do, since it may
+  be off. On NATS the list starts at the acknowledged floor of `<service>.dlq-replay`, as a stream
+  keeps what a replay moved; with a `concurrency` above 1 a letter moved out of order just above
+  that floor may be listed once more, and the ledger drops its copy.
 - `broker.replay(topic)` sends each dead letter to the topic before it leaves `<topic>.dlq`, so a
   stop between the two sends it twice and never loses it. It reads what the driver keeps for the
   `.dlq` topic, or the log with the group `<service>.dlq-replay` (Kafka, NATS), so a second replay

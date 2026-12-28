@@ -9,6 +9,8 @@
   "leyyo.broker.BrokerConnectionScope#process": "2.0.0",
   "leyyo.broker.BrokerConnectionScope#request": "2.0.0",
   "leyyo.broker.BrokerDataVersionInvalidError": "2.0.0",
+  "leyyo.broker.BrokerDeadLetterAmbiguousError": "2.0.0",
+  "leyyo.broker.BrokerDeadLetterNotFoundError": "2.0.0",
   "leyyo.broker.BrokerDeliveryLimitError": "2.0.0",
   "leyyo.broker.BrokerEventHeldError": "2.0.0",
   "leyyo.broker.BrokerMemoryConfig": "2.0.0",

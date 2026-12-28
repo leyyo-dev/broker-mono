@@ -22,9 +22,11 @@ import {
   type WireConsumer,
   type WireConsumerOptions,
   wireValueTool,
+  type WireDeadLetter,
+  type WireDeadLetters,
   type WireMessage,
 } from '@leyyo/broker';
-import type { NatsConnection, NodeConnectionOptions } from '@nats-io/transport-node';
+import type { MsgHdrs, NatsConnection, NodeConnectionOptions } from '@nats-io/transport-node';
 import type {
   ConsumerConfig,
   ConsumerMessages,
@@ -494,6 +496,95 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     }
   }
 
+  /**
+   * A stream answers one message by its sequence and deletes one, without its consumers: nothing
+   * is taken, and a deleted letter never reaches the group of a replay. The group's
+   * acknowledged floor tells what a replay moved already.
+   */
+  protected override readonly deadLetters: WireDeadLetters = {
+    read: async (topic, group, cursor, limit) => {
+      const { jsm } = this._ready();
+      const stream = BrokerNats.streamOf(topic);
+      let sequence = cursor === undefined ? await this._firstKept(stream, group) : Number(cursor);
+      const letters: WireDeadLetter[] = [];
+      while (letters.length < limit) {
+        // The first message at the sequence or after it: the deleted ones are passed over.
+        const query = { seq: sequence, next_by_subj: topic };
+        const stored = await jsm.streams.getMessage(stream, query).catch((e: unknown) => {
+          if (e instanceof Error && e.name === 'StreamNotFoundError') {
+            // Nothing failed on the topic yet.
+            return null;
+          }
+          throw e;
+        });
+        if (stored === null) {
+          return { letters };
+        }
+        const { key, headers } = this._headersOf(stored.header);
+        letters.push({
+          position: String(stored.seq),
+          message: {
+            ...(key === undefined ? {} : { key }),
+            value: wireValueTool.read(stored.data),
+            headers,
+          },
+          storedAt: stored.time.toISOString(),
+        });
+        sequence = stored.seq + 1;
+      }
+      return { letters, next: String(sequence) };
+    },
+    remove: (topic, position) =>
+      this._ready().jsm.streams.deleteMessage(BrokerNats.streamOf(topic), Number(position)),
+  };
+
+  /** The first sequence the group did not acknowledge; the first one of all without the group. */
+  private async _firstKept(stream: string, group: string): Promise<number> {
+    const info = await this._ready()
+      .jsm.consumers.info(stream, this._durableOf(group))
+      .catch((e: unknown) => {
+        if (
+          e instanceof Error &&
+          (e.name === 'ConsumerNotFoundError' || e.name === 'StreamNotFoundError')
+        ) {
+          return undefined;
+        }
+        throw e;
+      });
+    return (info?.ack_floor.stream_seq ?? 0) + 1;
+  }
+
+  /** The durable name of a group: a dot is not allowed in it. */
+  private _durableOf(group: string): string {
+    return group.replaceAll('.', '_');
+  }
+
+  /** The headers of a message, with the key and the id the driver wrote taken out. */
+  private _headersOf(from: MsgHdrs | undefined): {
+    readonly headers: Record<string, string>;
+    readonly key?: string;
+    readonly messageId?: string;
+  } {
+    const headers: Record<string, string> = {};
+    let key: string | undefined;
+    let messageId: string | undefined;
+    for (const name of from?.keys() ?? []) {
+      const value = from?.get(name) ?? '';
+      if (name === BROKER_KEY_HEADER) {
+        key = value;
+      } else if (name === ID_HEADER) {
+        messageId = value;
+      } else {
+        headers[name] = value;
+      }
+    }
+    return {
+      headers,
+      ...(key === undefined ? {} : { key }),
+      ...(messageId === undefined ? {} : { messageId }),
+    };
+  }
+
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { jsm } = this._ready();
     const { nanos } = await natsLibrary.transport();
@@ -708,7 +799,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
       max_deliver: -1,
       ...(options.isBroadcast
         ? { inactive_threshold: nanos(BROADCAST_INACTIVE_MS) }
-        : { durable_name: options.group.replaceAll('.', '_') }),
+        : { durable_name: this._durableOf(options.group) }),
     };
     const name = await this._ensureConsumer(stream, settings);
     const consumer = await js.consumers.get(stream, name);
@@ -811,19 +902,7 @@ export class BrokerNats extends BrokerBase<NatsClient, BrokerNatsOptions> {
     ackWaitMs: number,
     lease: AbortController = new AbortController(),
   ): Promise<void> {
-    const headers: Record<string, string> = {};
-    let key: string | undefined;
-    let messageId: string | undefined;
-    for (const name of message.headers?.keys() ?? []) {
-      const value = message.headers?.get(name) ?? '';
-      if (name === BROKER_KEY_HEADER) {
-        key = value;
-      } else if (name === ID_HEADER) {
-        messageId = value;
-      } else {
-        headers[name] = value;
-      }
-    }
+    const { headers, key, messageId } = this._headersOf(message.headers);
     // Retries in the process may outlast the server's wait; progress signals keep the message.
     const working = this._keepWorking(message, ackWaitMs, topic, options, lease);
     try {

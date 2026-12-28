@@ -352,6 +352,64 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
     });
   });
 
+  describe(`single dead letters`, () => {
+    test(`[broker-t654] the driver lists, replays by id and discards single dead letters, or refuses without touching one`, async () => {
+      const name = topic('picked');
+      used.push(name);
+      let isBroken = true;
+      const handled: unknown[] = [];
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('picked'),
+        fromBeginning: true,
+        retries: 0,
+        handler: (m) => {
+          if (isBroken) {
+            return Promise.reject(new Error('broken'));
+          }
+          handled.push(m.data);
+          return Promise.resolve();
+        },
+      });
+      if (!broker.deadLetterSupport.canSelect) {
+        await assert.rejects(broker.replay(name, { id: 'x' }), DeveloperError);
+        await assert.rejects(broker.discardDeadLetter(name, { id: 'x' }), DeveloperError);
+        if (!broker.deadLetterSupport.canList) {
+          await assert.rejects(broker.listDeadLetters(name), DeveloperError);
+        }
+        await sub.stop();
+        return;
+      }
+      for (const data of [1, 2, 3, 4]) {
+        await broker.publish(name, { data, headers: { 'event-id': `${name}-${String(data)}` } });
+      }
+      await testTool.until(async () => (await broker.listDeadLetters(name)).items.length === 4, {
+        timeoutMs: waitMs,
+        intervalMs: 100,
+      });
+      isBroken = false;
+      // A list took nothing: the third goes back, the second is discarded, the rest stays.
+      assert.equal((await broker.replay(name, { id: `${name}-3` })).moved, 1);
+      await testTool.until(() => handled.length === 1, { timeoutMs: waitMs, intervalMs: 50 });
+      await broker.discardDeadLetter(name, { id: `${name}-2` });
+      const left = await broker.listDeadLetters(name);
+      testMatch.same(
+        left.items.map((i) => i.eventId),
+        [`${name}-1`, `${name}-4`],
+      );
+      let moved = 0;
+      const until = Date.now() + waitMs;
+      while (moved < 2 && Date.now() < until) {
+        moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 1000) })).moved;
+      }
+      await testTool.until(() => handled.length === 3, { timeoutMs: waitMs, intervalMs: 50 });
+      testMatch.same(handled, [3, 1, 4]);
+      // What the replay moved is not listed again.
+      testMatch.same((await broker.listDeadLetters(name)).items, []);
+      await sub.stop();
+    });
+  });
+
   describe(`deadline of a message`, () => {
     test(`[broker-t474] a message within its deadline runs with the time left, and the deadline of the publishing call is not sent`, async () => {
       const name = topic('order-timed');

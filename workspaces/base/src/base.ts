@@ -41,6 +41,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 import type { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 import type { BrokerQuotaError } from './errors/broker-quota.error.ts';
+import {
+  deadLetterPicker,
+  type DeadLetter,
+  type DeadLetterListOptions,
+  type DeadLetterPage,
+  type DeadLetterPlace,
+  type DeadLetterSelection,
+  type DeadLetterSupport,
+  type WireDeadLetter,
+  type WireDeadLetters,
+} from './dead-letters.ts';
+import { BrokerDeadLetterNotFoundError } from './errors/broker-dead-letter-not-found.error.ts';
 import { BrokerReplayEndedError } from './errors/broker-replay-ended.error.ts';
 import { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
 import { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
@@ -321,6 +333,8 @@ const EVENT_ID_HEADER = 'event-id';
 const REPLAY_GROUP_HEADER = 'replay-group';
 /** The id of a replayed dead letter: its event for the ledger of `REPLAY_GROUP_HEADER`. */
 const REPLAY_ID_HEADER = 'replay-id';
+/** Set on a dead letter replayed by its id: every other group than `REPLAY_GROUP_HEADER` skips it. */
+const REPLAY_ONLY_HEADER = 'replay-only';
 /** The content type of a CloudEvent in structured mode. */
 const STRUCTURED_TYPE = 'application/cloudevents+json';
 /** How long a settled event is remembered without `eventWindowMs`: 24 hours. */
@@ -594,6 +608,13 @@ export interface ReplayOptions {
   readonly limit?: number;
   /** The replay ends when no dead letter came for this long; 5 seconds by default. */
   readonly idleMs?: number;
+  /**
+   * Only this dead letter: its own id (`DeadLetter.id`), or the id of its event when one letter
+   * fits it. Needs a driver that can select (`deadLetterSupport`); without `limit` and `idleMs`.
+   */
+  readonly id?: string;
+  /** With `id`: the consumer group the letter failed in, when its event failed in several. */
+  readonly group?: string;
 }
 
 /** What a replay did. */
@@ -678,6 +699,7 @@ export const RESERVED_HEADERS: readonly string[] = Object.freeze([
   'dlq-id',
   REPLAY_GROUP_HEADER,
   REPLAY_ID_HEADER,
+  REPLAY_ONLY_HEADER,
   // Written from `deadline` of the publish (`callDeadline.messageHeader`, `Deadline`).
   callDeadline.messageHeader.toLowerCase(),
 ]);
@@ -1537,8 +1559,17 @@ export abstract class BrokerBase<
    * once the cause of the failures is fixed; never by a service while it serves. In an isolated
    * worker it runs on the main thread's broker of the same name (`leyyo.broker.replay`), which
    * answers its result or its error; an abort of the worker's call never stops it there.
+   *
+   * With `id` only that letter goes back, wherever it stands, and only the group it failed in runs
+   * it; the others stay as they are. It is sent before it is removed, so a send that fails leaves
+   * it for another try. Calls for the letters of one topic run one after the other: a second call
+   * for the same letter finds it gone.
    * @throws {DeveloperError} `leyyo.broker.invalid-topic` for a `.dlq` topic or an invalid one,
-   * `leyyo.broker.invalid-options` for a limit or wait that is not a positive integer.
+   * `leyyo.broker.invalid-options` for a limit or wait that is not a positive integer or options
+   * that do not go together, `leyyo.broker.dead-letters-unsupported` for an `id` on a driver that
+   * cannot select.
+   * @throws {BrokerDeadLetterNotFoundError} When no letter has the `id`.
+   * @throws {BrokerDeadLetterAmbiguousError} When several letters fit it.
    * @throws {BrokerUnavailableError} When the broker does not take them.
    */
   async replay(topic: string, options: ReplayOptions = {}): Promise<ReplayResult> {
@@ -1547,6 +1578,9 @@ export abstract class BrokerBase<
       return brokerRelay.replay(this.name, topic, options);
     }
     this._checkTopic(topic, false, true);
+    if (options.id !== undefined || options.group !== undefined) {
+      return this._replayOne(topic, options);
+    }
     const limit = options.limit ?? Number.POSITIVE_INFINITY;
     const idleMs = options.idleMs ?? REPLAY_IDLE_MS;
     for (const [option, value] of [
@@ -1569,7 +1603,7 @@ export abstract class BrokerBase<
       }
     }
     const dlq = topic + DLQ;
-    const owner = systemInfo.serviceName ?? 'service';
+    const replayGroup = this._replayGroup();
     let moved = 0;
     // The dead letters past their deadline: dropped, as a consumer of the topic would drop them.
     let expired = 0;
@@ -1593,7 +1627,7 @@ export abstract class BrokerBase<
       async (callSignal) => {
         await this._ensure([topic, dlq]);
         return this.consume({
-          group: `${owner}.dlq-replay`,
+          group: replayGroup,
           topics: [dlq],
           fromBeginning: true,
           isBroadcast: false,
@@ -1623,7 +1657,7 @@ export abstract class BrokerBase<
               // On the topic it would not be run: acknowledged here, it leaves the dead letters.
               idle();
               expired++;
-              this._expired(dlq, `${owner}.dlq-replay`, wire, 0, undefined);
+              this._expired(dlq, replayGroup, wire, 0, undefined);
               return;
             }
             moved++;
@@ -1684,6 +1718,198 @@ export abstract class BrokerBase<
     return { topic, moved: Math.min(moved, limit), expired };
   }
 
+  /** What the driver can do with single dead letters. */
+  get deadLetterSupport(): DeadLetterSupport {
+    return {
+      canList: this.deadLetters !== undefined,
+      canSelect: this.deadLetters?.remove !== undefined,
+    };
+  }
+
+  /**
+   * The dead letters of `<topic>.dlq`, oldest first, without consuming or hiding one: the id,
+   * group, error and size of each, never its data, key or headers. The ones `replay` moved back
+   * are left out. In an isolated worker it runs on the main thread's broker of the same name.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-options` for a
+   * limit that is not 1 to 100, and `leyyo.broker.dead-letters-unsupported` for a driver that
+   * cannot show a message without taking it.
+   * @throws {BrokerUnavailableError} When the broker does not answer.
+   */
+  async listDeadLetters(
+    topic: string,
+    options: DeadLetterListOptions = {},
+  ): Promise<DeadLetterPage> {
+    if (brokerRelay.isActive) {
+      return brokerRelay.listDeadLetters(this.name, topic, options);
+    }
+    this._checkTopic(topic, false, true);
+    const limit = options.limit ?? deadLetterPicker.maxPage;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > deadLetterPicker.maxPage) {
+      throw this._invalidSelection(
+        'limit',
+        `limit of a list of dead letters is a whole number from 1 to ${String(deadLetterPicker.maxPage)}`,
+        `Give limit as 1 to ${String(deadLetterPicker.maxPage)}, and read on with the cursor of the page before.`,
+      );
+    }
+    const place = this._placeOf(topic);
+    const { deadLetters } = this;
+    if (deadLetters === undefined) {
+      throw deadLetterPicker.unsupported(place, 'list');
+    }
+    const page = await this._run('dead-letters', () =>
+      deadLetters.read(topic + DLQ, this._replayGroup(), options.cursor, limit),
+    );
+    const items = page.letters.map((l) => deadLetterPicker.describe(topic, l));
+    return {
+      items: options.group === undefined ? items : items.filter((i) => i.group === options.group),
+      ...(page.next === undefined ? {} : { cursor: page.next }),
+    };
+  }
+
+  /**
+   * Removes one dead letter for good, and answers what it was; the others stay as they are. In an
+   * isolated worker it runs on the main thread's broker of the same name.
+   * @throws {DeveloperError} `leyyo.broker.invalid-topic`, `leyyo.broker.invalid-options` without
+   * an id, and `leyyo.broker.dead-letters-unsupported` for a driver that cannot select.
+   * @throws {BrokerDeadLetterNotFoundError} When no letter has the id.
+   * @throws {BrokerDeadLetterAmbiguousError} When several letters fit it.
+   */
+  async discardDeadLetter(topic: string, selection: DeadLetterSelection): Promise<DeadLetter> {
+    if (brokerRelay.isActive) {
+      return brokerRelay.discardDeadLetter(this.name, topic, selection);
+    }
+    this._checkTopic(topic, false, true);
+    return this._withLetter(topic, selection, async (letter, remove) => {
+      if (!(await remove())) {
+        // Another process took it between the look and the removal.
+        throw new BrokerDeadLetterNotFoundError({ ...this._placeOf(topic), ...selection });
+      }
+      const found = deadLetterPicker.describe(topic, letter);
+      log.info('a dead letter was discarded', {
+        broker: this.name,
+        driver: this.tech,
+        topic,
+        letterId: found.id,
+        group: found.group,
+      });
+      return found;
+    });
+  }
+
+  /** `replay` with an `id`. */
+  private async _replayOne(topic: string, options: ReplayOptions): Promise<ReplayResult> {
+    const { id, group } = options;
+    if (id === undefined || options.limit !== undefined || options.idleMs !== undefined) {
+      throw this._invalidSelection(
+        id === undefined ? 'group' : 'id',
+        'A replay takes a limit and idleMs, or an id with its group',
+        "Replay one letter with replay(topic, { id: '...', group: '...' }), or many with replay(topic, { limit: 100 }).",
+      );
+    }
+    return this._withLetter(
+      topic,
+      { id, ...(group === undefined ? {} : { group }) },
+      async (letter, remove) => {
+        const { message } = letter;
+        const isLate = this._isLate(message.headers);
+        if (isLate) {
+          // On the topic it would not be run, as in a replay of all.
+          this._expired(topic + DLQ, this._replayGroup(), message, 0, undefined);
+        } else {
+          await this._run('replay', async () => {
+            await this._ensure([topic]);
+            await this.send(topic, [
+              {
+                ...(message.key === undefined ? {} : { key: message.key }),
+                value: message.value,
+                headers: { ...this._replayHeaders(message.headers), [REPLAY_ONLY_HEADER]: '1' },
+              },
+            ]);
+          });
+        }
+        await remove();
+        log.info('a dead letter was replayed', {
+          broker: this.name,
+          driver: this.tech,
+          topic,
+          letterId: message.headers['dlq-id'],
+          group: message.headers['dlq-group'],
+          isExpired: isLate,
+        });
+        return { topic, moved: isLate ? 0 : 1, expired: isLate ? 1 : 0 };
+      },
+    );
+  }
+
+  /**
+   * Runs `work` with the one letter a selection fits. One at a time per topic, so of two calls for
+   * the same letter the second finds it gone instead of sending it twice.
+   */
+  private async _withLetter<T>(
+    topic: string,
+    selection: DeadLetterSelection,
+    work: (letter: WireDeadLetter, remove: () => Promise<boolean>) => Promise<T>,
+  ): Promise<T> {
+    if (typeof selection.id !== 'string' || selection.id === '' || selection.group === '') {
+      throw this._invalidSelection(
+        selection.group === '' ? 'group' : 'id',
+        'A dead letter is selected by its id, with its group when several letters fit',
+        "Give the id of listDeadLetters(topic), e.g. { id: letter.id }, or the event-id with { group: 'billing-service.invoices' }.",
+      );
+    }
+    const place = this._placeOf(topic);
+    const { deadLetters } = this;
+    if (deadLetters?.remove === undefined) {
+      throw deadLetterPicker.unsupported(place, 'select');
+    }
+    const dlq = topic + DLQ;
+    const before = this._selecting.get(dlq) ?? Promise.resolve();
+    const run = before.then(async () => {
+      const letter = await deadLetterPicker.pick(place, selection, (cursor) =>
+        this._run('dead-letters', () =>
+          deadLetters.read(dlq, this._replayGroup(), cursor, deadLetterPicker.maxPage),
+        ),
+      );
+      return work(letter, () =>
+        this._run(
+          'dead-letters',
+          async () => (await deadLetters.remove?.(dlq, letter.position)) === true,
+        ),
+      );
+    });
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this._selecting.set(dlq, settled);
+    try {
+      return await run;
+    } finally {
+      if (this._selecting.get(dlq) === settled) {
+        this._selecting.delete(dlq);
+      }
+    }
+  }
+
+  private _placeOf(topic: string): DeadLetterPlace {
+    return { connection: this.name, driver: this.tech, topic };
+  }
+
+  /** The group a replay reads the dead letters with. */
+  private _replayGroup(): string {
+    return `${systemInfo.serviceName ?? 'service'}.dlq-replay`;
+  }
+
+  private _invalidSelection(option: string, message: string, fix: string): DeveloperError {
+    return new DeveloperError('leyyo.broker.invalid-options', message, {
+      connection: this.name,
+      driver: this.tech,
+      option,
+      hint: 'A single dead letter is named by its id; nothing falls back to the oldest one.',
+      fix,
+    });
+  }
+
   /**
    * Creates topics that are missing; for setup commands and tests. In an isolated worker it runs
    * on the main thread's broker of the same name (`leyyo.broker.ensure-topics`).
@@ -1713,6 +1939,15 @@ export abstract class BrokerBase<
    */
   protected readonly cloudEventsPrefix: string = 'ce-';
   protected readonly canAssignPartitions: boolean = false;
+
+  /**
+   * How the driver reads single dead letters; left out by one whose broker cannot show a message
+   * without taking it.
+   */
+  protected readonly deadLetters?: WireDeadLetters;
+
+  /** The end of the last call for a single dead letter, per `.dlq` topic (`_withLetter`). */
+  private readonly _selecting = new Map<string, Promise<void>>();
 
   /**
    * Whether the driver carries a value of bytes (`WireMessage.value`) as it is, both ways; a driver
@@ -3033,6 +3268,15 @@ export abstract class BrokerBase<
     stopping: AbortSignal,
     how: ConsumeMode,
   ): Promise<ConsumeResult | KeptDeadLetter | RetryLater> {
+    if (
+      wire.headers[REPLAY_ONLY_HEADER] !== undefined &&
+      wire.headers[REPLAY_GROUP_HEADER] !== group &&
+      !topic.endsWith(DLQ)
+    ) {
+      // Replayed by its id for the group it failed in: no handler ran, so nothing is counted.
+      log.debug('a dead letter replayed for another group is skipped', { topic, group });
+      return 'ok';
+    }
     const eventId = this._eventIdOf(wire, group);
     let claim: string | undefined;
     if (eventId !== undefined) {
@@ -3994,7 +4238,10 @@ export abstract class BrokerBase<
     const kept = Object.fromEntries(
       Object.entries(this._storedHeaders(headers)).filter(
         ([name]) =>
-          !name.startsWith('dlq-') && name !== REPLAY_GROUP_HEADER && name !== REPLAY_ID_HEADER,
+          !name.startsWith('dlq-') &&
+          name !== REPLAY_GROUP_HEADER &&
+          name !== REPLAY_ID_HEADER &&
+          name !== REPLAY_ONLY_HEADER,
       ),
     );
     const group = headers['dlq-group'];

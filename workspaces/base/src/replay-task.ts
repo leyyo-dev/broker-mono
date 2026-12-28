@@ -14,7 +14,8 @@ interface ReplayRequest {
 /**
  * The task `leyyo run broker.replay <topic>... [--broker <name>] [--limit <n>] [--idle-ms <ms>]`:
  * moves the dead letters of each topic back to it (`BrokerBase.replay`), on the broker of the
- * name (`main` by default), once the cause of the failures is fixed.
+ * name (`main` by default), once the cause of the failures is fixed. With `--id <id>` (and
+ * `--group <group>`) only that dead letter of the one topic named.
  */
 export interface BrokerReplayTask {
   /**
@@ -43,6 +44,8 @@ class BrokerReplayTaskImpl implements BrokerReplayTask {
     let broker: string | undefined;
     let limit: number | undefined;
     let idleMs: number | undefined;
+    let id: string | undefined;
+    let group: string | undefined;
     for (let at = 0; at < args.length; at++) {
       const arg = args[at] ?? '';
       const [flag, inline] = arg.startsWith('--') ? arg.split('=', 2) : [arg, undefined];
@@ -57,6 +60,10 @@ class BrokerReplayTaskImpl implements BrokerReplayTask {
         broker = this._text(value(), arg);
       } else if (flag === '--limit') {
         limit = this._number(value(), arg);
+      } else if (flag === '--id') {
+        id = this._text(value(), arg);
+      } else if (flag === '--group') {
+        group = this._text(value(), arg);
       } else if (flag === '--idle-ms') {
         idleMs = this._number(value(), arg);
       } else if (arg !== '' && !arg.startsWith('--')) {
@@ -68,12 +75,21 @@ class BrokerReplayTaskImpl implements BrokerReplayTask {
     if (topics.length === 0) {
       throw this._invalid('');
     }
+    // One letter: never read as "the oldest of each topic" or "up to the limit".
+    if (group !== undefined && id === undefined) {
+      throw this._invalid('--group without --id');
+    }
+    if (id !== undefined && (topics.length > 1 || limit !== undefined || idleMs !== undefined)) {
+      throw this._invalid('--id with several topics, --limit or --idle-ms');
+    }
     return {
       topics,
       broker,
       options: {
         ...(limit === undefined ? {} : { limit }),
         ...(idleMs === undefined ? {} : { idleMs }),
+        ...(id === undefined ? {} : { id }),
+        ...(group === undefined ? {} : { group }),
       },
     };
   }
@@ -101,7 +117,7 @@ class BrokerReplayTaskImpl implements BrokerReplayTask {
         : `broker.replay does not take ${arg}`,
       {
         argument: arg,
-        hint: 'broker.replay takes topics (orders.order-created, not its .dlq), --broker <name> (main by default), --limit <n> and --idle-ms <ms> (positive integers).',
+        hint: 'broker.replay takes topics (orders.order-created, not its .dlq), --broker <name> (main by default), --limit <n> and --idle-ms <ms> (positive integers), or one topic with --id <id of the letter or its event> and --group <group it failed in>.',
         fix: 'Run leyyo run broker.replay orders.order-created --limit 100, after the cause of the failures is fixed.',
       },
     );

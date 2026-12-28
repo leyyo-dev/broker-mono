@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.116 (2026-12-28)
+
+one dead letter is listed, replayed or discarded by its id, on a driver whose broker shows a message without taking it (broker-642, broker-643)
+
 ## 2.0.115 (2026-12-28)
 
 a failed open is an error of the broker with every driver, the library's error its cause (broker-644)

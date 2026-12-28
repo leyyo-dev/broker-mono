@@ -3,6 +3,16 @@ import './literals.ts';
 
 export { brokerEvent, type BrokerEvent } from './broker-event.ts';
 export type { BrokerEventLedger } from './event-ledger.ts';
+export type {
+  DeadLetter,
+  DeadLetterListOptions,
+  DeadLetterPage,
+  DeadLetterSelection,
+  DeadLetterSupport,
+  WireDeadLetter,
+  WireDeadLetterPage,
+  WireDeadLetters,
+} from './dead-letters.ts';
 export { brokerEventLedgers, type BrokerEventLedgers } from './event-ledgers.ts';
 export {
   BROKER_DEFAULT_NAME,
@@ -35,6 +45,8 @@ export {
 } from './broker-connection-scope.ts';
 export { BrokerAuthenticationError } from './errors/broker-authentication.error.ts';
 export { BrokerDataVersionInvalidError } from './errors/broker-data-version-invalid.error.ts';
+export { BrokerDeadLetterAmbiguousError } from './errors/broker-dead-letter-ambiguous.error.ts';
+export { BrokerDeadLetterNotFoundError } from './errors/broker-dead-letter-not-found.error.ts';
 export { BrokerDeliveryLimitError } from './errors/broker-delivery-limit.error.ts';
 export { BrokerMessageTooLargeError } from './errors/broker-message-too-large.error.ts';
 export { BrokerQuotaError } from './errors/broker-quota.error.ts';

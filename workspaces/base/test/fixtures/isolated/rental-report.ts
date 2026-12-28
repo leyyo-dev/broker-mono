@@ -107,6 +107,15 @@ export class RentalReport {
   }
 
   /** Moves the dead letters of a topic back on the main thread's broker `main`. */
+  /** Lists, discards the first letter and replays the second by its id. */
+  async pickLetters(topic: string): Promise<{ left: number; moved: number }> {
+    const broker = brokers.get();
+    const [first, second] = (await broker.listDeadLetters(topic)).items;
+    await broker.discardDeadLetter(topic, { id: first?.id ?? '' });
+    const { moved } = await broker.replay(topic, { id: second?.id ?? '' });
+    return { left: (await broker.listDeadLetters(topic)).items.length, moved };
+  }
+
   async replay(topic: string, limit: number): Promise<ReplayResult> {
     return brokers.get().replay(topic, { limit, idleMs: 50 });
   }

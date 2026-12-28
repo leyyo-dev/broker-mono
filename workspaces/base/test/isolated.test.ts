@@ -206,6 +206,38 @@ describe('isolated workers', { timeout: 30_000 }, () => {
     assert.equal(isolated.relay.has('leyyo.broker.replay'), false);
   });
 
+  test('[broker-t653] a worker lists, discards and replays single dead letters on the main thread broker', async () => {
+    const main = await openMemory('main', { retries: 0 });
+    const host = new BrokerHost();
+    await host.connect();
+    let isBroken = true;
+    const handled: unknown[] = [];
+    await main.subscribe({
+      topics: 'rentals.bike-rented',
+      purpose: 'isolated-letters',
+      handler: (message) => {
+        if (isBroken) {
+          return Promise.reject(new DeveloperError('test-broken', 'broken on purpose'));
+        }
+        handled.push(message.data);
+        return Promise.resolve();
+      },
+    });
+    for (const data of [1, 2, 3]) {
+      await main.publish('rentals.bike-rented', { data });
+    }
+    await main.drain();
+    isBroken = false;
+    assert.deepEqual(await report.run('pickLetters', ['rentals.bike-rented'], OPTIONS), {
+      left: 1,
+      moved: 1,
+    });
+    await testTool.until(() => handled.length === 1);
+    assert.deepEqual(handled, [2]);
+    await host.close();
+    assert.equal(isolated.relay.has('leyyo.broker.discard-dead-letter'), false);
+  });
+
   test('[broker-t377] an abort of the worker call never stops a publish the main thread began: the message still goes out', async () => {
     const main = RefusingBroker.refusing().configure({}).attach();
     await main.connect();
