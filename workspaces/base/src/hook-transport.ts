@@ -13,6 +13,7 @@ import type { BrokerBase, BrokerMessage, Subscription } from './base.ts';
 import { HookReplyInvalidError } from './errors/hook-reply-invalid.error.ts';
 import { HookRequestTimeoutError } from './errors/hook-request-timeout.error.ts';
 import { brokerRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** What `brokerHookTransport` takes besides its broker. */
 export interface BrokerHookTransportOptions {
@@ -76,8 +77,8 @@ const replyTopicOf = (channel: string): string => `${topicOf(channel)}.reply`;
 /** The purpose of the consumers of a hook channel: `hook-<channel>`. */
 const purposeOf = (channel: string): string => `hook-${dashed(channel)}`;
 
-const transportLog = logger.named('leyyo.broker.BrokerHookTransport');
-const replierLog = logger.named('leyyo.broker.BrokerHookReplier');
+const transportLog = logger.named(FQN.of('BrokerHookTransport'));
+const replierLog = logger.named(FQN.of('BrokerHookReplier'));
 
 /** At most this many events wait for the broker to open; the oldest are dropped beyond it. */
 const MAX_HELD = 1_000;

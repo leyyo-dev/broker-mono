@@ -8,9 +8,10 @@ import {
 } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import { gcpCredentials, type GcpCredentialsOptions } from '@leyyo/cloud-gcp';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerGcpConfig`, its token in `.configure(...)`. */
-export const BROKER_GCP_CONFIG = 'leyyo.broker.gcp.BrokerGcpConfig';
+export const BROKER_GCP_CONFIG = FQN.of('BrokerGcpConfig');
 
 /**
  * The options of a Google Cloud Pub/Sub broker: the project and the credentials of

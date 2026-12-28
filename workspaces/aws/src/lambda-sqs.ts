@@ -1,8 +1,9 @@
 import { backgroundWork, DeveloperError, lifecycle, logger } from '@leyyo/core';
 import { listeners, type RetryMode, type WireMessage } from '@leyyo/broker';
 import { snsEnvelope } from './sns-envelope.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.broker.aws.LambdaSqs');
+const log = logger.named(FQN.of('LambdaSqs'));
 
 /** One SQS message of a Lambda event, as far as Leyyo reads it. */
 export interface SqsLambdaRecord {

@@ -7,8 +7,9 @@ import {
   wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.broker.gcp.FunctionsPubsub');
+const log = logger.named(FQN.of('FunctionsPubsub'));
 
 /** The message of a Pub/Sub push, as far as Leyyo reads it. */
 export interface PubsubPushMessage {

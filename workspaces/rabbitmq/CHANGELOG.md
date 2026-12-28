@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.48 (2026-12-28)
+
+the leyyo files stand in src/leyyo/ and names are FQN.of (fil.2); the system files are the ones every repository shares (tol.3.1); every lint rule of leyyo is on
+
 ## 2.0.47 (2026-12-25)
 
 broker: a lost or late message is never acknowledged, retries and schema lookups keep their order; outgoing calls end with the message's time

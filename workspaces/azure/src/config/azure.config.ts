@@ -9,9 +9,10 @@ import {
 import type { BrokerOptions } from '@leyyo/broker';
 import type { TokenCredential } from '@azure/service-bus';
 import { azureCredentials, type AzureCredentialsOptions } from '@leyyo/cloud-azure';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerAzureConfig`, its token in `.configure(...)`. */
-export const BROKER_AZURE_CONFIG = 'leyyo.broker.azure.BrokerAzureConfig';
+export const BROKER_AZURE_CONFIG = FQN.of('BrokerAzureConfig');
 
 /**
  * The options of an Azure Service Bus broker, as its config carries them: a connection string, or

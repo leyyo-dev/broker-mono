@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { BrokerInboxRecords, type BrokerInboxRecordsOptions } from './broker-inbox-records.ts';
 export {

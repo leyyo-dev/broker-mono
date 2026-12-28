@@ -1,5 +1,5 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * The exception that lets `BrokerMemory` run outside `development` and `test` (`BROKER_MEMORY_*`).

@@ -31,6 +31,7 @@ import type { SchemaId } from './schema-id.ts';
 import type { SchemaRegistryApi, StoredSchema, WireSchema } from './schema-registry-api.ts';
 import { schemaRegistryMetrics } from './schema-registry-metrics.ts';
 import type { MappedEvent } from './unmapped-field.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * The header that carries the id of the schema of a message (`Schema-Id`, written in lowercase
@@ -52,7 +53,7 @@ const FOREIGN_TTL_MS = 300_000;
 /** A schema every registry reads, looked up to learn whether it lets the service ask a subject. */
 const WITNESS: WireSchema = { schemaType: 'AVRO', schema: '"string"' };
 
-const log = logger.named('leyyo.broker.schema.SchemaRegistryCheck');
+const log = logger.named(FQN.of('SchemaRegistryCheck'));
 
 /** An event whose schema the registry keeps: a topic and a data version with the type of its payload. */
 export interface SchemaRegistryEvent {

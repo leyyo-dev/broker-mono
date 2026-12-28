@@ -8,6 +8,7 @@ import {
   type StoreValue,
 } from '@leyyo/record';
 import type { BrokerEventLedger } from '@leyyo/broker';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The namespace of the collection: the table is `{prefix}broker_{collection}`. */
 export const BROKER_RECORDS_NAMESPACE = 'broker';
@@ -98,7 +99,7 @@ const DEFAULT_EXPIRE_EVERY_MS = 600_000;
 /** The start of a claim, as the ledgers of `@leyyo/broker` write theirs. */
 const HELD = 'held:';
 
-const log = logger.named('leyyo.broker.records.RecordsEventLedger');
+const log = logger.named(FQN.of('RecordsEventLedger'));
 
 /**
  * Every step is one write that the store decides: a claim is an insert of the event's key (of many

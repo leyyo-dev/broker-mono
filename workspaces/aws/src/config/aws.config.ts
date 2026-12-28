@@ -8,9 +8,10 @@ import {
 } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
 import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerAwsConfig`, its token in `.configure(...)`. */
-export const BROKER_AWS_CONFIG = 'leyyo.broker.aws.BrokerAwsConfig';
+export const BROKER_AWS_CONFIG = FQN.of('BrokerAwsConfig');
 
 /**
  * The options of an AWS broker: the region and the credentials of `@leyyo/cloud-aws` (keys,

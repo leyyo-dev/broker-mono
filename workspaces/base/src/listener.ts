@@ -42,8 +42,9 @@ import {
 import { DeliveryModeItems, type DeliveryMode } from './delivery-mode.ts';
 import { BrokerUnavailableError } from './errors/broker-unavailable.error.ts';
 import { brokers } from './pool.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.broker.ListenerPool');
+const log = logger.named(FQN.of('ListenerPool'));
 
 /** A listener of an optional broker that is down, subscribed once the broker is back. */
 interface WaitingListener {
@@ -138,7 +139,7 @@ export interface LazyListenerOptions extends ListenerOptions {
 }
 
 /** The message a listener method handles: `ctx.get(EVENT_MESSAGE)` for its key and headers. */
-export const EVENT_MESSAGE = token<BrokerMessage>('leyyo.broker.EventMessage');
+export const EVENT_MESSAGE = token<BrokerMessage>(FQN.of('EventMessage'));
 
 declare module '@leyyo/core' {
   interface StereotypeMap {
@@ -155,17 +156,17 @@ if (!stereotypes.has('listener')) {
   });
 }
 
-const listenerDef = builtin('leyyo.broker.Listener', () =>
+const listenerDef = builtin(FQN.of('Listener'), () =>
   defineHost<ListenerOptions | undefined>({
-    fqn: 'leyyo.broker.Listener',
+    fqn: FQN.of('Listener'),
     context: 'event',
     stereotype: 'listener',
   }),
 );
 
-const onEventDef = builtin('leyyo.broker.OnEvent', () =>
+const onEventDef = builtin(FQN.of('OnEvent'), () =>
   defineEndpoint<readonly MessagingTarget[]>({
-    fqn: 'leyyo.broker.OnEvent',
+    fqn: FQN.of('OnEvent'),
     context: 'event',
     validate: (topics) => {
       if (topics.length === 0) {

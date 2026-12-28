@@ -1327,12 +1327,15 @@ The hub subscribes again with the whole list of a mode when its needs change.
 
 ## Environment variables
 
-| Key                   | Type                                           | Default    | Secret | Aliases |
-| --------------------- | ---------------------------------------------- | ---------- | ------ | ------- |
-| `BROKER_EAGER`        | boolean \| undefined                           | (optional) |        |         |
-| `BROKER_LISTENERS`    | boolean \| undefined                           | (optional) |        |         |
-| `BROKER_EVENT_LEDGER` | text \| undefined                              | (optional) |        |         |
-| `BROKER_CLOUD_EVENTS` | `off` \| `binary` \| `structured` \| undefined | (optional) |        |         |
+| Key                    | Type                                           | Default    | Secret | Aliases |
+| ---------------------- | ---------------------------------------------- | ---------- | ------ | ------- |
+| `BROKER_EAGER`         | boolean \| undefined                           | (optional) |        |         |
+| `BROKER_LISTENERS`     | boolean \| undefined                           | (optional) |        |         |
+| `BROKER_EVENT_LEDGER`  | text \| undefined                              | (optional) |        |         |
+| `BROKER_CLOUD_EVENTS`  | `off` \| `binary` \| `structured` \| undefined | (optional) |        |         |
+| `BROKER_MEMORY_REASON` | string \| undefined                            | (optional) |        |         |
+
+`BrokerMemoryConfig` is read only when something asks for it (on demand).
 
 `BrokerConfig` (`BROKER_CONFIG`), for every broker of the process; each wins over the same key of
 a driver's config (`BROKER_{DRIVER}_EAGER`, `BROKER_{DRIVER}_LISTENERS`) and over `.configure(...)`.
@@ -1387,6 +1390,7 @@ The codes of the `DeveloperError`s the package throws: a mistake in the code or 
 | `leyyo.broker.lazy-not-a-listener`            | The lazy listener \<fqn> is not a class of @Listener / The isolated listener \<fqn> is not a class of @Listener                                                                                                          |
 | `leyyo.broker.lazy-topics-mismatch`           | The class of the lazy listener \<fqn> handles no \<message.topic> / The topics of the lazy listener \<fqn> differ from the @OnEvent methods of its class / The class of the isolated listener \<fqn> handles no \<topic> |
 | `leyyo.broker.lazy-without-unit`              | The lazy listener \<listener> is the entry of no unit                                                                                                                                                                    |
+| `leyyo.broker.memory.refused`                 | The broker \<name> would keep its messages in memory in \<environment>                                                                                                                                                   |
 | `leyyo.broker.memory.unknown-topic`           | The topic was never created                                                                                                                                                                                              |
 | `leyyo.broker.missing-options`                | A broker setup needs .configure(...) before .attach()                                                                                                                                                                    |
 | `leyyo.broker.no-publish`                     | @Producer \<cls.name> has no @Publish methods                                                                                                                                                                            |

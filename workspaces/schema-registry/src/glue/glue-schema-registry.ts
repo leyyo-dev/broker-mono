@@ -2,11 +2,11 @@ import { config } from '@leyyo/core';
 import type { SchemaRegistryApi } from '../schema-registry-api.ts';
 import { SchemaRegistrySetup } from '../schema-registry-setup.ts';
 import { GlueRegistryClient } from './glue-registry-client.ts';
-import type { GLUE_SCHEMA_REGISTRY_CONFIG } from './glue-schema-registry.config.ts';
+import type { GLUE_SCHEMA_REGISTRY_CONFIG } from '../config/glue-schema-registry.config.ts';
 import {
   GlueSchemaRegistryConfig,
   type GlueSchemaRegistryOptions,
-} from './glue-schema-registry.config.ts';
+} from '../config/glue-schema-registry.config.ts';
 
 /**
  * The setup of the schema registry of a broker on AWS Glue:

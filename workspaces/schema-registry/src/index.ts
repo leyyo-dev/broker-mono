@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 import './literals.ts';
 
 export { BrokerSchemaRegistry } from './broker-schema-registry.ts';

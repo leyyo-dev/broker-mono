@@ -1,5 +1,5 @@
 import { ErrorDef, GatewayTimeoutError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 import { BROKER_INTERNAL_PARAMS } from './internal-params.ts';
 
 /** A hook request of `brokerHookTransport` got no answer in time; nobody may be listening. */

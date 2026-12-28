@@ -7,9 +7,10 @@ import {
   type TransportInsecure,
 } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerRabbitmqConfig`, its token in `.configure(...)`. */
-export const BROKER_RABBITMQ_CONFIG = 'leyyo.broker.rabbitmq.BrokerRabbitmqConfig';
+export const BROKER_RABBITMQ_CONFIG = FQN.of('BrokerRabbitmqConfig');
 
 /** The options of a RabbitMQ broker. TLS and the timeouts of the connection go to `.native(...)`. */
 export interface BrokerRabbitmqOptions extends BrokerOptions {

@@ -1,8 +1,9 @@
 import { Config, Field } from '@leyyo/core';
 import type { CloudEventsMode } from '../cloud-events-mode.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerConfig`. */
-export const BROKER_CONFIG = 'leyyo.broker.BrokerConfig';
+export const BROKER_CONFIG = FQN.of('BrokerConfig');
 
 /**
  * The settings of every broker of the process, `BROKER_*`: operations force an open or hold the

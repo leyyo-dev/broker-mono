@@ -7,10 +7,11 @@ import { ConsumerStatusItems } from './consumer-status.ts';
 import { CloudEventsModeItems } from './cloud-events-mode.ts';
 import { DeliveryModeItems } from './delivery-mode.ts';
 import { RetryModeItems } from './retry-mode.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-defineLiteral(BrokerConnectionScopeItems, 'leyyo.broker.BrokerConnectionScope');
-defineLiteral(ConsumeResultItems, 'leyyo.broker.ConsumeResult');
-defineLiteral(ConsumerStatusItems, 'leyyo.broker.ConsumerStatus');
-defineLiteral(CloudEventsModeItems, 'leyyo.broker.CloudEventsMode');
-defineLiteral(DeliveryModeItems, 'leyyo.broker.DeliveryMode');
-defineLiteral(RetryModeItems, 'leyyo.broker.RetryMode');
+defineLiteral(BrokerConnectionScopeItems, FQN.of('BrokerConnectionScope'));
+defineLiteral(ConsumeResultItems, FQN.of('ConsumeResult'));
+defineLiteral(ConsumerStatusItems, FQN.of('ConsumerStatus'));
+defineLiteral(CloudEventsModeItems, FQN.of('CloudEventsMode'));
+defineLiteral(DeliveryModeItems, FQN.of('DeliveryMode'));
+defineLiteral(RetryModeItems, FQN.of('RetryMode'));

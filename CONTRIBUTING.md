@@ -151,7 +151,7 @@ instance?)` replaces the service and, for a broadcast, the instance (the pod's `
   header and the first five bytes of a JSON value, and leave a binary one as it is; the base
   and the other drivers know nothing of it; the driver names the header itself, since it does
   not depend on `@leyyo/broker-schema-registry` (which depends on the driver only in its tests).
-- Every package registers itself with `packageGuard` in `src/guard.ts`, the first import of its
+- Every package registers itself with `packageGuard` in `src/leyyo/guard.ts`, the first import of its
   `index.ts`.
 
 ## Rules shared by the messaging areas

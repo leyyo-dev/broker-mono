@@ -10,10 +10,11 @@ import { awsCredentials, type AwsCredentialsOptions } from '@leyyo/cloud-aws';
 import {
   SchemaRegistryCheckConfig,
   type SchemaRegistryCheckOptions,
-} from '../config/schema-registry-check.config.ts';
+} from './schema-registry-check.config.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `GlueSchemaRegistryConfig`, its token in `.configure(...)`. */
-export const GLUE_SCHEMA_REGISTRY_CONFIG = 'leyyo.broker.schema.GlueSchemaRegistryConfig';
+export const GLUE_SCHEMA_REGISTRY_CONFIG = FQN.of('GlueSchemaRegistryConfig');
 
 /**
  * The options of the schema registry of a broker on AWS Glue: the region and the credentials of

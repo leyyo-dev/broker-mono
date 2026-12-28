@@ -1,4 +1,4 @@
-import '../guard.ts';
+import '../leyyo/guard.ts';
 import '../literals.ts';
 
 export { GlueSchemaRegistry } from './glue-schema-registry.ts';
@@ -6,4 +6,4 @@ export {
   GLUE_SCHEMA_REGISTRY_CONFIG,
   GlueSchemaRegistryConfig,
   type GlueSchemaRegistryOptions,
-} from './glue-schema-registry.config.ts';
+} from '../config/glue-schema-registry.config.ts';

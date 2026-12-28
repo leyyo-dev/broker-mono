@@ -15,7 +15,7 @@ import type {
 } from '../schema-registry-api.ts';
 import { schemaRegistryMetrics } from '../schema-registry-metrics.ts';
 import { draft7Schema } from './draft7-schema.ts';
-import type { GlueSchemaRegistryOptions } from './glue-schema-registry.config.ts';
+import type { GlueSchemaRegistryOptions } from '../config/glue-schema-registry.config.ts';
 import { glueSdk } from './glue-sdk.ts';
 
 /** The registry Glue gives every account. */

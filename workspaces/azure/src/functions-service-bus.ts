@@ -7,8 +7,9 @@ import {
   wireValueTool,
   type WireMessage,
 } from '@leyyo/broker';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.broker.azure.FunctionsServiceBus');
+const log = logger.named(FQN.of('FunctionsServiceBus'));
 
 /** The part of the invocation context of Azure Functions that the handler reads. */
 export interface ServiceBusFunctionContext {

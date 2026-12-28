@@ -24,8 +24,9 @@ import { brokerPayloadChecks } from './payload-check.ts';
 import { brokers } from './pool.ts';
 import { producers } from './producer.ts';
 import { brokerRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.broker.BrokerHost');
+const log = logger.named(FQN.of('BrokerHost'));
 const DEFAULT_SHUTDOWN_MS = 10_000;
 /** The pool's watch of `@leyyo/core`: told of every attach, and keeps the late work of the start. */
 const watch = brokers.$leyyo.watch;

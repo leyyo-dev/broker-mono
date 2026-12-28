@@ -7,9 +7,10 @@ import {
   type TransportInsecure,
 } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerNatsConfig`, its token in `.configure(...)`. */
-export const BROKER_NATS_CONFIG = 'leyyo.broker.nats.BrokerNatsConfig';
+export const BROKER_NATS_CONFIG = FQN.of('BrokerNatsConfig');
 
 /**
  * The options of a NATS broker. TLS, credentials files and the timeouts of the connection go to

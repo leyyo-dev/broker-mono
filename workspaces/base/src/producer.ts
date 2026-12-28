@@ -22,6 +22,7 @@ import { checkedInputs } from './checked-inputs.ts';
 import type { BrokerPublishedEvent } from './payload-check.ts';
 import { brokers } from './pool.ts';
 import { brokerRelay } from './relay.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of `@Producer`. */
 export interface ProducerOptions {
@@ -65,17 +66,17 @@ if (!stereotypes.has('producer')) {
   });
 }
 
-const producerDef = builtin('leyyo.broker.Producer', () =>
+const producerDef = builtin(FQN.of('Producer'), () =>
   defineHost<ProducerOptions | undefined>({
-    fqn: 'leyyo.broker.Producer',
+    fqn: FQN.of('Producer'),
     context: 'event-publisher',
     stereotype: 'producer',
   }),
 );
 
-const publishDef = builtin('leyyo.broker.Publish', () =>
+const publishDef = builtin(FQN.of('Publish'), () =>
   defineEndpoint<PublishSpec>({
-    fqn: 'leyyo.broker.Publish',
+    fqn: FQN.of('Publish'),
     context: 'event-publisher',
     validate: ({ dataVersion }) => {
       if (dataVersion !== undefined && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
@@ -108,7 +109,7 @@ const publishDef = builtin('leyyo.broker.Publish', () =>
  * ```
  */
 export const Producer = producerDef.factory(
-  (options?: ProducerOptions): UniversalDecorator =>
+  (options?: ProducerOptions): UniversalDecorator<'class'> =>
     (value, context) => {
       producerDef.decorate(options)(value, context);
       context.addInitializer(function (this: unknown) {

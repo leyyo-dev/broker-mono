@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 import './literals.ts';
 
 export { brokerEvent, type BrokerEvent } from './broker-event.ts';

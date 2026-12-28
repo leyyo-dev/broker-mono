@@ -1,4 +1,5 @@
 import { logger } from '@leyyo/core';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * What a broker keeps per topic (a topic it created, an ARN, a publisher, a sender), with a bound
@@ -24,7 +25,7 @@ export interface BrokerTopicCache<V> {
   clear(): V[];
 }
 
-const log = logger.named('leyyo.broker.TopicCache');
+const log = logger.named(FQN.of('TopicCache'));
 
 /** A `BrokerTopicCache` on a `Map`, which keeps its keys in the order they were set. */
 export class TopicCacheImpl<V> implements BrokerTopicCache<V> {

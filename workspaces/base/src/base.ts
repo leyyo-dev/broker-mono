@@ -68,6 +68,7 @@ import { brokerPayloadChecks, type BrokerPayloadBinary } from './payload-check.t
 import { brokerRelay } from './relay.ts';
 import { RetryModeItems, type RetryMode } from './retry-mode.ts';
 import { TopicCacheImpl, type BrokerTopicCache } from './topic-cache.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The error classes a driver maps an error of its library to (`BrokerBase.errorClassOf`). */
 export type BrokerErrorClass =
@@ -747,7 +748,7 @@ const REPLAY_ASSIGN_MS = 60_000;
 /** Topics of Leyyo itself (the hook transport); an application never names one. */
 const LEYYO_TOPIC = 'leyyo.';
 
-const log = logger.named('leyyo.broker.BrokerBase');
+const log = logger.named(FQN.of('BrokerBase'));
 
 /** What `bounded` races a call with. */
 const LATE = Symbol('late');

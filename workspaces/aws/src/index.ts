@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { BROKER_AWS_CONFIG, BrokerAwsConfig, type BrokerAwsOptions } from './config/aws.config.ts';
 export { BrokerAws, BrokerAwsSetup, type AwsSnsClient, type BrokerAwsNative } from './aws.ts';

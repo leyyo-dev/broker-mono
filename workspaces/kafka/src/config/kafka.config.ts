@@ -6,9 +6,10 @@ import {
   type TransportInsecure,
 } from '@leyyo/core';
 import type { BrokerOptions } from '@leyyo/broker';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerKafkaConfig`, its token in `.configure(...)`. */
-export const BROKER_KAFKA_CONFIG = 'leyyo.broker.kafka.BrokerKafkaConfig';
+export const BROKER_KAFKA_CONFIG = FQN.of('BrokerKafkaConfig');
 
 /**
  * The options of a Kafka broker. SASL, TLS objects and the timeouts of the client go to

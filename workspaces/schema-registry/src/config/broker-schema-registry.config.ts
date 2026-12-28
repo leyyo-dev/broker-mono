@@ -10,9 +10,10 @@ import {
   SchemaRegistryCheckConfig,
   type SchemaRegistryCheckOptions,
 } from './schema-registry-check.config.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The FQN of `BrokerSchemaRegistryConfig`, its token in `.configure(...)`. */
-export const BROKER_SCHEMA_REGISTRY_CONFIG = 'leyyo.broker.schema.BrokerSchemaRegistryConfig';
+export const BROKER_SCHEMA_REGISTRY_CONFIG = FQN.of('BrokerSchemaRegistryConfig');
 
 /** The options of the schema registry of a broker that serves the API of Confluent. */
 export interface BrokerSchemaRegistryOptions extends SchemaRegistryCheckOptions {
