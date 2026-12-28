@@ -20,10 +20,12 @@ import {
   type WireConsumer,
   type WireConsumerOptions,
   wireValueTool,
+  type WireDeadLetters,
   type WireMessage,
 } from '@leyyo/broker';
 import type { KafkaJS } from '@confluentinc/kafka-javascript';
 import { BrokerKafkaConfig, type BrokerKafkaOptions } from './config/kafka.config.ts';
+import { letterReader } from './letter-reader.ts';
 import { PartitionReader, type ReaderPartition } from './partition-reader.ts';
 import { schemaIdFrame } from './schema-id-frame.ts';
 
@@ -432,6 +434,41 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
     return typeof name === 'string' && TIMEOUT_NAMES.has(name) ? BrokerTimeoutError : undefined;
   }
 
+  /**
+   * A log shows its messages to a reader of its own; nothing can be taken out of it, so a letter is
+   * never selected. The committed offsets of the replay's group tell what it moved already.
+   */
+  protected override readonly deadLetters: WireDeadLetters = {
+    read: async (topic, group, cursor, limit) => {
+      const { kafka, admin } = this._ready();
+      if (!(await admin.listTopics()).includes(topic)) {
+        // Nothing failed on the topic yet.
+        return { letters: [] };
+      }
+      const [partitions, committed] = await Promise.all([
+        admin.fetchTopicOffsets(topic),
+        this._committedOf({ group, topics: [topic] }),
+      ]);
+      const asked = cursor === undefined ? undefined : letterReader.parse(cursor);
+      return letterReader.read({
+        kafka,
+        admin,
+        topic,
+        group,
+        limit,
+        spans: new Map(
+          partitions.map((p) => {
+            const moved = committed.get(`${topic}:${String(p.partition)}`) ?? -1;
+            // Never before what the log still keeps.
+            const from = Math.max(Number(p.low), moved, asked?.get(p.partition) ?? 0);
+            return [p.partition, { from, end: Number(p.high) }];
+          }),
+        ),
+        headerTextOf: (v) => BrokerKafka.headerTextOf(v),
+      });
+    },
+  };
+
   protected async createTopics(topics: readonly string[]): Promise<void> {
     const { admin } = this._ready();
     const existing = new Set(await admin.listTopics());
@@ -705,7 +742,9 @@ export class BrokerKafka extends BrokerBase<KafkaClient, BrokerKafkaOptions> {
   }
 
   /** The committed offset of every partition of the consumer's group, by `topic:partition`. */
-  private async _committedOf(options: WireConsumerOptions): Promise<Map<string, number>> {
+  private async _committedOf(
+    options: Pick<WireConsumerOptions, 'group' | 'topics'>,
+  ): Promise<Map<string, number>> {
     const offsets = await this._ready().admin.fetchOffsets({
       groupId: options.group,
       topics: [...options.topics],

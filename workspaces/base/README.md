@@ -202,13 +202,17 @@ stopped while its handler ran; the message comes again`; broker-t284). The stop 
   `broker.discardDeadLetter(topic, { id, group })` removes one for good (broker-t652).
   `broker.deadLetterSupport` (`canList`, `canSelect`) tells what the driver can do:
 
-  | Driver                              | List, select | Why                                                                          |
-  | ----------------------------------- | ------------ | ---------------------------------------------------------------------------- |
-  | NATS, memory                        | yes          | the broker shows and deletes one message by its place                        |
-  | Kafka                               | no           | nothing can be taken out of a log                                            |
-  | RabbitMQ, SQS, Pub/Sub, Service Bus | no           | a look hides the message or counts as a delivery, and enough of them drop it |
+  | Driver                              | List | Select | Why                                                                                  |
+  | ----------------------------------- | ---- | ------ | ------------------------------------------------------------------------------------ |
+  | NATS, memory                        | yes  | yes    | the broker shows and deletes one message by its place                                |
+  | Kafka                               | yes  | no     | a reader of its own reads the log without committing; nothing can be taken out of it |
+  | RabbitMQ, SQS, Pub/Sub, Service Bus | no   | no     | a look hides the message or counts as a delivery, and enough of them drop it         |
 
   The others refuse with `leyyo.broker.dead-letters-unsupported` and touch nothing (broker-t654).
+  On Kafka a page takes a few seconds, as its reader joins a group of its own
+  (`<service>.dlq-replay.list-<id>`, deleted afterwards): with ACLs the service needs to read and
+  delete groups of the prefix `<service>.dlq-replay`. The oldest come first within a page, not
+  across the pages of several partitions (broker-t656).
 
 - `isBroadcast: true` gives every instance its own group, so every instance gets every message.
 - `waitsForAssignment: true` makes `subscribe` answer once the driver assigned the consumer its

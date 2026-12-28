@@ -153,7 +153,9 @@ this file gathers the reasons.
 - One dead letter is replayed or discarded by its id (broker-642, broker-643, 2026-12-28) only where
   the broker shows a message without taking it: `WireDeadLetters` of the driver (NATS, memory). A
   queue that hides what it shows would delay letters by a list, and one that counts deliveries
-  would drop them, so those drivers refuse instead of trying. The replayed letter carries
+  would drop them, so those drivers refuse instead of trying. Kafka only lists (broker-655): a
+  consumer in a group of its own, placed at the committed offsets of the replay's group, reads up
+  to the ends taken before and commits nothing. The replayed letter carries
   `replay-only`, which every group but its own skips; the ledger alone would not do, since it may
   be off. On NATS the list starts at the acknowledged floor of `<service>.dlq-replay`, as a stream
   keeps what a replay moved; with a `concurrency` above 1 a letter moved out of order just above

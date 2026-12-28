@@ -1751,6 +1751,13 @@ export abstract class BrokerBase<
         `Give limit as 1 to ${String(deadLetterPicker.maxPage)}, and read on with the cursor of the page before.`,
       );
     }
+    if (options.cursor !== undefined && !/^\d+(?:[:,]\d+)*$/.test(options.cursor)) {
+      throw this._invalidSelection(
+        'cursor',
+        'cursor of a list of dead letters is the one of the page before',
+        'Pass on page.cursor as it came, or leave it out for the first page.',
+      );
+    }
     const place = this._placeOf(topic);
     const { deadLetters } = this;
     if (deadLetters === undefined) {

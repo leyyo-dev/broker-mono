@@ -189,6 +189,10 @@ describe('single dead letters', () => {
       await codeOf(broker.listDeadLetters(TOPIC, { limit: 101 })),
       'leyyo.broker.invalid-options',
     );
+    assert.equal(
+      await codeOf(broker.listDeadLetters(TOPIC, { cursor: 'x' })),
+      'leyyo.broker.invalid-options',
+    );
   });
 
   test('[broker-t652] a discarded letter is gone for good, and the others are replayed as before', async () => {

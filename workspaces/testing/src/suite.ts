@@ -410,6 +410,57 @@ export function brokerSuite(_file: number, create: BrokerSuiteFactory, waitMs = 
     });
   });
 
+  describe(`a list of dead letters`, () => {
+    test(`[broker-t656] a list goes on by its cursor, takes nothing from a replay, and leaves out what a replay moved`, async () => {
+      if (!broker.deadLetterSupport.canList) {
+        return;
+      }
+      const name = topic('listed');
+      used.push(name);
+      testMatch.same(await broker.listDeadLetters(name), { items: [] });
+      let isBroken = true;
+      let handled = 0;
+      const sub = await broker.subscribe({
+        topics: name,
+        purpose: purpose('listed'),
+        fromBeginning: true,
+        retries: 0,
+        handler: () => {
+          if (isBroken) {
+            return Promise.reject(new Error('broken'));
+          }
+          handled++;
+          return Promise.resolve();
+        },
+      });
+      const ids = [1, 2, 3].map((i) => `${name}-${String(i)}`);
+      for (const id of ids) {
+        await broker.publish(name, { key: id, data: 1, headers: { 'event-id': id } });
+      }
+      await testTool.until(async () => (await broker.listDeadLetters(name)).items.length === 3, {
+        timeoutMs: waitMs,
+        intervalMs: 200,
+      });
+      const first = await broker.listDeadLetters(name, { limit: 2 });
+      assert.equal(first.items.length, 2);
+      const second = await broker.listDeadLetters(name, {
+        limit: 2,
+        ...(first.cursor === undefined ? {} : { cursor: first.cursor }),
+      });
+      testMatch.same([...first.items, ...second.items].map((i) => i.eventId).sort(), ids);
+      isBroken = false;
+      let moved = 0;
+      const until = Date.now() + waitMs;
+      while (moved < 3 && Date.now() < until) {
+        moved += (await broker.replay(name, { idleMs: Math.min(waitMs, 3000) })).moved;
+      }
+      assert.equal(moved, 3);
+      await testTool.until(() => handled === 3, { timeoutMs: waitMs, intervalMs: 50 });
+      testMatch.same((await broker.listDeadLetters(name)).items, []);
+      await sub.stop();
+    });
+  });
+
   describe(`deadline of a message`, () => {
     test(`[broker-t474] a message within its deadline runs with the time left, and the deadline of the publishing call is not sent`, async () => {
       const name = topic('order-timed');

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.23 (2026-12-28)
+
+Kafka lists its dead letters with a reader of its own that commits nothing (broker-655)
+
 ## 2.0.22 (2026-12-28)
 
 one dead letter is listed, replayed or discarded by its id, on a driver whose broker shows a message without taking it (broker-642, broker-643)
