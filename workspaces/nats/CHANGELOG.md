@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.50 (2026-12-28)
+
+raise the floors of the leyyo ranges to the versions the code needs
+
 ## 2.0.49 (2026-12-28)
 
 one dead letter is listed, replayed or discarded by its id, on a driver whose broker shows a message without taking it (broker-642, broker-643)
