@@ -212,7 +212,7 @@ this file gathers the reasons.
   `BrokerDeliveryLimitError`, `BrokerDataVersionInvalidError`,
   `BrokerReplayEndedError`, and the
   hook transport's `HookReplyInvalidError` and `HookRequestTimeoutError`. Each driver maps its
-  library's errors in `errorClassOf`.
+  library's errors in `errorClassOf`. A failed open is mapped the same way (broker-t645).
 - `callTimeoutMs` (120000, `0` off) bounds every call of the broker (`dsr.10.3`): a ceiling that
   only ends a call that would wait forever. A call past it fails with `BrokerTimeoutError` and
   leaves the connection up; a consumer that starts after its call timed out is stopped.

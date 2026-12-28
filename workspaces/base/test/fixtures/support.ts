@@ -122,12 +122,17 @@ export class RefusingBroker extends BrokerMemory {
 
   /** Opens begun, counted before they wait for `openGate`. */
   opensBegun = 0;
+  /** What the library throws at the open. */
+  failOpen: Error | undefined;
 
   /** Checks its signal after the gate, as a driver does after loading its SDK. */
   protected override async open(signal?: AbortSignal): Promise<void> {
     this.opensBegun++;
     await this.openGate;
     signal?.throwIfAborted();
+    if (this.failOpen !== undefined) {
+      throw this.failOpen;
+    }
     await super.open();
   }
 

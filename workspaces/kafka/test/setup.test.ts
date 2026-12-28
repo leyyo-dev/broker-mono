@@ -501,7 +501,7 @@ describe('what cannot crash or leak', () => {
       const broker = BrokerKafka.create('half-open')
         .configure({ brokers: ['localhost:1'] })
         .attach();
-      await assert.rejects(broker.connect());
+      await assert.rejects(broker.connect(), BrokerUnavailableError);
       assert.equal(broker.isConnected, false);
       testMatch.same(calls, [
         'producer.connect',
@@ -811,7 +811,7 @@ describe('idempotent producer and concurrent partitions', () => {
         .configure({ brokers: ['localhost:1'] })
         .native({ retry: { retries: 8 } })
         .attach();
-      await assert.rejects(broker.connect());
+      await assert.rejects(broker.connect(), BrokerUnavailableError);
       testMatch.like(given, [{ kafkaJS: { idempotent: true, acks: -1, maxInFlightRequests: 5 } }]);
     } finally {
       producer.mockRestore();

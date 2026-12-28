@@ -138,7 +138,7 @@ describe('opening', () => {
       .native({ connectionTimeout: 300 })
       .attach();
     const startedAt = Date.now();
-    await assert.rejects(broker.connect());
+    await assert.rejects(broker.connect(), BrokerUnavailableError);
     assert.ok(Date.now() - startedAt < 3000);
     assert.equal(broker.isConnected, false);
   }, 10_000);

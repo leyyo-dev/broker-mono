@@ -238,6 +238,25 @@ describe('the time limit of a call and the health check', () => {
     await assert.rejects(broker.ping(), BrokerUnavailableError);
   });
 
+  test('[broker-t645] an error of the library at the open is the error of the area, with it as the cause; a developer error stays', async () => {
+    const broker = RefusingBroker.refusing('refused-open').configure({}).attach();
+    const reset = new Error('connection reset');
+    broker.failOpen = reset;
+    const error = await testTool.rejectionOf(broker.connect());
+    assert.ok(error instanceof BrokerUnavailableError);
+    assert.equal(error.$causes[0], reset);
+    testMatch.like(error.params, { connection: 'refused-open', op: 'connect' });
+    broker.failOpen = Object.assign(new Error('denied'), { code: 'auth' });
+    await assert.rejects(broker.connect(), BrokerAuthenticationError);
+    const own = new DeveloperError('leyyo.test.setup', 'A wrong setup', { hint: 'h', fix: 'f' });
+    broker.failOpen = own;
+    assert.equal(await testTool.rejectionOf(broker.connect()), own);
+    broker.failOpen = undefined;
+    await broker.connect();
+    assert.equal(broker.isConnected, true);
+    await broker.close();
+  });
+
   test('[broker-t136] an open past callTimeoutMs fails with BrokerTimeoutError; the open that ends later leaves the broker open', async () => {
     const broker = RefusingBroker.refusing('slow-open').configure({ callTimeoutMs: 20 }).attach();
     let open: () => void = () => undefined;

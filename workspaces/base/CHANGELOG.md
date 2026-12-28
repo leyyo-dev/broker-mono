@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.115 (2026-12-28)
+
+a failed open is an error of the broker with every driver, the library's error its cause (broker-644)
+
 ## 2.0.114 (2026-12-28)
 
 texts of CloudEventsMode

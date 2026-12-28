@@ -1265,7 +1265,9 @@ export abstract class BrokerBase<
    * data source.
    * @param signal aborts the open (the deadline of a shared first open, `CONNECTIONS_OPEN_TIMEOUT_MS`
    * of `@leyyo/core`): the driver gets it, and a connection that opens anyway is closed.
-   * @throws {BaseError} what the driver's `open` throws (`ConfigLoadError`, `DeveloperError`, ...).
+   * @throws {BrokerUnavailableError}, {BrokerAuthenticationError}, {BrokerTimeoutError} for an error of
+   * the driver's library, its cause, as the driver maps it (`errorClassOf`).
+   * @throws {BaseError} an error of leyyo as it is (`ConfigLoadError`, `DeveloperError`, ...).
    */
   async connect(signal?: AbortSignal): Promise<void> {
     if (this.isConnected) {
@@ -1858,7 +1860,15 @@ export abstract class BrokerBase<
    * a late open must not leave a connection behind.
    */
   private async _brokerOpen(epoch: number, signal: AbortSignal): Promise<void> {
-    await this.open(signal);
+    try {
+      await this.open(signal);
+    } catch (e) {
+      // An aborted open ends with the reason of its abort, as the caller gave it.
+      if (signal.aborted && e === signal.reason) {
+        throw e;
+      }
+      throw this.mapError(e, 'connect');
+    }
     if (epoch !== this._brokerEpoch) {
       await this.disconnect();
       throw new BrokerUnavailableError({ connection: this.name, driver: this.tech, op: 'connect' });

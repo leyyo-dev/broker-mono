@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.48 (2026-12-28)
+
+a failed open is an error of the broker with every driver, the library's error its cause (broker-644)
+
 ## 2.0.47 (2026-12-28)
 
 leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087); names of the core (common-2286)

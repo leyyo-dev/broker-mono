@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-records",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "The inbox of the Leyyo broker's consumers on the system records of @leyyo/record: an event ledger in one collection of any record store, claimed by an insert, measured by the store's clock",
   "keywords": [
     "leyyo",
@@ -58,19 +58,19 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^2.0.102",
-    "@leyyo/core": "^2.0.321",
-    "@leyyo/record": "^0.1.27"
+    "@leyyo/core": "^2.0.322",
+    "@leyyo/record": "^0.1.30"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
     "@leyyo/broker-testing": "*",
-    "@leyyo/core": "^2.0.321",
-    "@leyyo/record": "^0.1.27",
-    "@leyyo/record-mysql": "^0.1.16",
-    "@leyyo/record-postgres": "^0.1.14",
-    "@leyyo/sql": "^2.0.33",
-    "@leyyo/sql-mysql": "^2.0.20",
-    "@leyyo/sql-postgres": "^2.0.23",
-    "@leyyo/test": "^2.0.40"
+    "@leyyo/core": "^2.0.322",
+    "@leyyo/record": "^0.1.30",
+    "@leyyo/record-mysql": "^0.1.19",
+    "@leyyo/record-postgres": "^0.1.17",
+    "@leyyo/sql": "^2.0.63",
+    "@leyyo/sql-mysql": "^2.0.39",
+    "@leyyo/sql-postgres": "^2.0.45",
+    "@leyyo/test": "^2.0.52"
   }
 }
