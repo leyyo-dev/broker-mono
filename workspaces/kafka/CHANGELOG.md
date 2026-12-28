@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.57 (2026-12-28)
+
+raise the floors of the leyyo ranges to the versions the code needs
+
 ## 2.0.56 (2026-12-28)
 
 Kafka lists its dead letters with a reader of its own that commits nothing (broker-655)
