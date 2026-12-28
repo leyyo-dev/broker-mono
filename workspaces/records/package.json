@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-records",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "The inbox of the Leyyo broker's consumers on the system records of @leyyo/record: an event ledger in one collection of any record store, claimed by an insert, measured by the store's clock",
   "keywords": [
     "leyyo",
@@ -41,7 +41,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -58,13 +58,13 @@
   },
   "peerDependencies": {
     "@leyyo/broker": "^2.0.102",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/record": "^0.1.27"
   },
   "devDependencies": {
     "@leyyo/broker": "*",
     "@leyyo/broker-testing": "*",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/record": "^0.1.27",
     "@leyyo/record-mysql": "^0.1.16",
     "@leyyo/record-postgres": "^0.1.14",

@@ -1,6 +1,6 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { errorTexts } from '@leyyo/core';
+import { errorI18n } from '@leyyo/core';
 import {
   BrokerAuthenticationError,
   BrokerDataVersionInvalidError,
@@ -58,7 +58,7 @@ describe('en texts', () => {
     const json = error.toPublicJSON();
     assert.deepEqual(json.params, { op: 'publish' });
     assert.equal(json.message, 'Broker refused a message as too large (publish)');
-    assert.equal(errorTexts.localize(error), json.message);
+    assert.equal(errorI18n.localize(error), json.message);
   });
 
   test('[broker-t591] every error class of the package keeps the connection, driver, topic, group and channel out of an answer', () => {
@@ -87,7 +87,7 @@ describe('en texts', () => {
       const error = new cls(params);
       assert.deepEqual(error.toPublicJSON().params, { op: 'publish' }, cls.name);
       assert.equal(error.params['topic'], 'orders.order-created', cls.name);
-      const message = errorTexts.localize(error);
+      const message = errorI18n.localize(error);
       for (const value of [
         'main',
         'kafka',

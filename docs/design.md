@@ -428,7 +428,7 @@ Each driver's README has its options, its mapping and its errors. The choices:
     MQTT leyyo/mqtt-mono; leyyo/pubsub-mono handed the clouds over on 2026-11-07, since they keep
     and acknowledge messages.
 20. **A `@Lazy()` listener keeps its declaration on its class** (2026-11-27, common-1475): its
-    record, written by `leyyo gen` from the class, is read at start instead of the class, so the
+    record, written by `leyyo extract` from the class, is read at start instead of the class, so the
     listener is declared once, where an eager one is, and subscribed like a `listeners.lazy` one.
     A record that no longer fits its class is a warning, not a failure, and a message of a topic
     the class dropped goes to the dead letters, so nothing is acknowledged unhandled; a class with

@@ -69,7 +69,7 @@ interface CompiledListener {
 
 /**
  * A lazy listener, its class loaded on its first message: declared with `listeners.lazy`, or a
- * class of `@Lazy()` known from its record (`src/leyyo.lazy.gen.ts` of `leyyo gen`).
+ * class of `@Lazy()` known from its record (`src/leyyo/gen/lazy.ts` of `leyyo extract`).
  */
 interface LazyListener {
   readonly options: LazyListenerOptions;
@@ -182,7 +182,7 @@ const onEventDef = builtin(FQN.of('OnEvent'), () =>
 /**
  * A class whose `@OnEvent` methods handle the events of a broker, the event side of a controller.
  * Its methods share one consumer group; listeners are injectable. Marked `@Lazy()` as well, it is
- * subscribed at start from its record (`leyyo gen`) and its file loads on its first message.
+ * subscribed at start from its record (`leyyo extract`) and its file loads on its first message.
  * ```ts
  * @Listener({ purpose: 'billing' })
  * export class OrderListener {
@@ -258,7 +258,7 @@ export interface ListenerPool {
    * scope.
    *
    * A class of `@Lazy()` with a record (`lazyRecords.of('listener')`, registered by
-   * `src/leyyo.lazy.gen.ts`) subscribes from the record, importing nothing, and loads on its first
+   * `src/leyyo/gen/lazy.ts`) subscribes from the record, importing nothing, and loads on its first
    * message; its class is compared with the record then (`lazyRecords.verify`: a stale record is a
    * developer warning, and a message of a recorded topic its class no longer handles fails, to the
    * dead letters). One already loaded at start (`LEYYO_LAZY=off`, or imported by other code) is
@@ -275,7 +275,7 @@ export interface ListenerPool {
    * and the dead letters like any failure, and the next message loads again; the consumer never
    * stops for it. A class mounted with `@Listener` alone stays eager. Called before the
    * application starts (where the units are defined). A class marked `@Lazy()` needs no call: its
-   * record (`leyyo gen`) declares it, with the options on its class (`prepare`).
+   * record (`leyyo extract`) declares it, with the options on its class (`prepare`).
    * ```ts
    * listeners.lazy('velo.reports.ReportListener', { topics: ['orders.order-created'], purpose: 'reports' });
    * ```
@@ -462,7 +462,7 @@ class ListenerPoolImpl implements ListenerPool {
           {
             listener: record.fqn,
             file: record.file,
-            hint: 'A listener is known by its FQN and has one consumer, so it has one declaration: the record leyyo gen wrote of its @Lazy() class, or listeners.lazy.',
+            hint: 'A listener is known by its FQN and has one consumer, so it has one declaration: the record leyyo extract wrote of its @Lazy() class, or listeners.lazy.',
             fix: `Keep @Lazy() on the class and remove listeners.lazy('${record.fqn}', { ... }), or the other way round.`,
           },
         );
@@ -821,8 +821,8 @@ class ListenerPoolImpl implements ListenerPool {
               {
                 listener: fqn,
                 topic: message.topic,
-                hint: 'The listener subscribed at start to the topics of its record; its class, loaded since, has no @OnEvent method of this one, so leyyo gen was not run after the class changed.',
-                fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the messages in the dead letters can be replayed then.',
+                hint: 'The listener subscribed at start to the topics of its record; its class, loaded since, has no @OnEvent method of this one, so leyyo extract was not run after the class changed.',
+                fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again; the messages in the dead letters can be replayed then.',
               },
             );
           }
@@ -946,7 +946,7 @@ class ListenerPoolImpl implements ListenerPool {
 
   /**
    * A lazy listener from the record of its `@Lazy()` class: the options of its `@Listener` and the
-   * topics of its `@OnEvent` methods, as `leyyo gen` read them.
+   * topics of its `@OnEvent` methods, as `leyyo extract` read them.
    * @throws {DeveloperError} `leyyo.broker.no-topics` for a record without a topic.
    */
   private _fromRecord(record: LazyRecord): LazyListener {
@@ -961,7 +961,7 @@ class ListenerPoolImpl implements ListenerPool {
           listener: record.fqn,
           file: record.file,
           hint: 'A lazy listener is subscribed at start to the topics of the @OnEvent methods its record lists, before its class is loaded; without one it would never run.',
-          fix: 'Give the class an @OnEvent method and run leyyo gen; never edit src/leyyo.lazy.gen.ts by hand.',
+          fix: 'Give the class an @OnEvent method and run leyyo extract; never edit src/leyyo/gen/lazy.ts by hand.',
         },
       );
     }
@@ -1036,8 +1036,8 @@ class ListenerPoolImpl implements ListenerPool {
         {
           listener: fqn,
           topic,
-          hint: 'The listener subscribed at start to the topics of its record; its class has no @OnEvent method of this one, so leyyo gen was not run after the class changed.',
-          fix: 'Run leyyo gen (npm run dev keeps it fresh) and start again; the messages in the dead letters can be replayed then.',
+          hint: 'The listener subscribed at start to the topics of its record; its class has no @OnEvent method of this one, so leyyo extract was not run after the class changed.',
+          fix: 'Run leyyo extract (npm run dev keeps it fresh) and start again; the messages in the dead letters can be replayed then.',
         },
       );
     }
@@ -1051,7 +1051,7 @@ class ListenerPoolImpl implements ListenerPool {
 
   /**
    * The declaration of a listener class in the shape of its record, so `lazyRecords.verify`
-   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo gen`.
+   * compares the two: built by `lazyRecords.hostDataOf`, in the order of `leyyo extract`.
    */
   private _recordDataOf(cls: AnyClass): LazyHostData {
     return lazyRecords.hostDataOf(cls, { host: listenerDef, method: onEventDef });

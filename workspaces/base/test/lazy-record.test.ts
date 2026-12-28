@@ -64,7 +64,7 @@ const defineListener = (fqn: string, { options, topic }: Declaration): AnyClass 
   return ReportListener;
 };
 
-/** The `data` of a listener's record, as `leyyo gen` writes it. */
+/** The `data` of a listener's record, as `leyyo extract` writes it. */
 const dataOf = ({ options, topic }: Declaration): LazyRecord['data'] => ({
   options,
   methods: [{ member: 'created', args: [topic] }],
@@ -80,8 +80,8 @@ interface RecordedListener {
 let sequence = 0;
 
 /**
- * Registers the record of a `@Lazy()` listener, as `src/leyyo.lazy.gen.ts` does: `recorded` is what
- * `leyyo gen` read from the class, `declared` what the class declares when it is imported (they
+ * Registers the record of a `@Lazy()` listener, as `src/leyyo/gen/lazy.ts` does: `recorded` is what
+ * `leyyo extract` read from the class, `declared` what the class declares when it is imported (they
  * differ for a stale record). Every call gives a new FQN and topic: the catalog and the registry
  * are global.
  */
@@ -150,7 +150,7 @@ describe('a listener of @Lazy()', () => {
   test('[broker-t345] a stale record warns at the first load and fails a topic its class no longer handles; a class loaded at start is mounted eagerly and compared', async () => {
     config.load({ sources: [testTool.source()] });
     const lines = logger.$testCapture();
-    // `leyyo gen` was not run after the topic of the class changed.
+    // `leyyo extract` was not run after the topic of the class changed.
     const stale = recordedListener(
       (topic) => ({ options: { retries: 0, retryDelayMs: 0 }, topic }),
       () => ({ options: { retries: 0, retryDelayMs: 0 }, topic: 'reports.other-asked' }),
@@ -163,7 +163,7 @@ describe('a listener of @Lazy()', () => {
       await main.drain();
       assert.equal(stale.loads, 1);
       assert.equal(staleOf(lines, stale.fqn), 1);
-      // Not acknowledged unhandled: to the dead letters, to be replayed after leyyo gen.
+      // Not acknowledged unhandled: to the dead letters, to be replayed after leyyo extract.
       assert.equal(main.native.get(`${stale.topic}.dlq`)?.length, 1);
     } finally {
       await host.close();

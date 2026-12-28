@@ -791,8 +791,8 @@ listeners.lazy('velo.reports.ReportListener', {
 #### A listener marked `@Lazy()`
 
 A class marked `@Lazy()` of `@leyyo/core` keeps its declaration where an eager listener has it, on
-the class, and needs no `listeners.lazy` call and no unit: `leyyo gen` reads the class and writes
-its record into `src/leyyo.lazy.gen.ts`, which `main.ts` imports first. The record holds what the
+the class, and needs no `listeners.lazy` call and no unit: `leyyo extract` reads the class and writes
+its record into `src/leyyo/gen/lazy.ts`, which `main.ts` imports first. The record holds what the
 decorators were given, so the start knows the listener without importing its file.
 
 ```ts
@@ -809,27 +809,27 @@ export class ReportListener {
 
 - **The record.** Its kind is `listener` and its `data` holds
   `{ options, methods: [{ member, args }] }`: the options of `@Listener` and, for each `@OnEvent`
-  method, its name and its topics, sorted by method and then by topics. `leyyo gen` writes it from literal values only: options, topic names or
-  policies written inline. A constant or a policy imported from elsewhere is reported by `leyyo gen`
+  method, its name and its topics, sorted by method and then by topics. `leyyo extract` writes it from literal values only: options, topic names or
+  policies written inline. A constant or a policy imported from elsewhere is reported by `leyyo extract`
   and the class is left out, as is a class without an `@OnEvent` method. Never edit the generated
   file by hand.
 - **Inherited handlers.** The record holds the `@OnEvent` methods of the class and of the classes
   of the package it extends, as the core reads them from the loaded class
   (`lazyRecords.hostDataOf`): a method with `@OnEvent` replaces the base's handler on the same
   member, and an override without the decorator keeps the base's. A change on a base class makes
-  the record stale for `leyyo gen --check`. A base class that is no class of the package (one of a
-  published package) is reported by `leyyo gen`, since its decorators cannot be read from the
+  the record stale for `leyyo extract --check`. A base class that is no class of the package (one of a
+  published package) is reported by `leyyo extract`, since its decorators cannot be read from the
   source, and the class is left out.
 - **At start** the listener is subscribed from its record (`lazyRecords.of('listener')`) with the
   topics of its methods and the options of its `@Listener`, through the same path as
   `listeners.lazy`: the consumer and its group are there from the start, and nothing is imported.
   The class loads on its first message, once, and is logged as `lazy listener loaded`.
 - **A stale record.** When the class loads, its declaration is compared with its record
-  (`lazyRecords.verify`). A record that differs (`leyyo gen` was not run after the class changed)
+  (`lazyRecords.verify`). A record that differs (`leyyo extract` was not run after the class changed)
   is the developer warning `leyyo.core.lazy.stale.record`; the consumer keeps the recorded topics
   and options until the next start. A message of a recorded topic that the class no longer handles
   fails with `leyyo.broker.lazy-topics-mismatch` and goes through the retries to `<topic>.dlq`,
-  never acknowledged unhandled (broker-t345); replay it after `leyyo gen` and a new start. A topic the class
+  never acknowledged unhandled (broker-t345); replay it after `leyyo extract` and a new start. A topic the class
   added is not subscribed until then.
 - **Loaded at start.** With `LEYYO_LAZY=off` (tests), or when other code imported the class before
   the start, the listener is mounted as an eager one, from its class (its options and topics), and

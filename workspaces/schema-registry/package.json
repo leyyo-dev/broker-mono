@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/broker-schema-registry",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Schema registry for the Leyyo broker: the JSON Schema, Avro or Protobuf schema of an event's DTO registered through the Confluent Schema Registry API (Apicurio too) or in AWS Glue, messages carrying its id in a header or in the registry's wire format, payloads checked against it",
   "keywords": [
     "leyyo",
@@ -49,7 +49,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -68,10 +68,10 @@
     "@aws-sdk/client-glue": "^3.1197.0",
     "@leyyo/broker": "^2.0.99",
     "@leyyo/cloud-aws": "^0.1.9",
-    "@leyyo/core": "^2.0.317",
-    "@leyyo/doc": "^2.0.52",
-    "@leyyo/http": "^2.0.66",
-    "@leyyo/rule-zod": "^2.0.11",
+    "@leyyo/core": "^2.0.321",
+    "@leyyo/doc": "^2.0.61",
+    "@leyyo/http": "^2.0.75",
+    "@leyyo/rule-zod": "^2.0.14",
     "avsc": "^5.7.9",
     "protobufjs": "^8.8.1"
   },
@@ -94,11 +94,11 @@
     "@leyyo/broker": "*",
     "@leyyo/broker-kafka": "*",
     "@leyyo/cloud-aws": "^0.1.9",
-    "@leyyo/core": "^2.0.317",
-    "@leyyo/doc": "^2.0.52",
-    "@leyyo/http": "^2.0.66",
-    "@leyyo/http-fetch": "^2.0.29",
-    "@leyyo/rule-zod": "^2.0.11",
+    "@leyyo/core": "^2.0.321",
+    "@leyyo/doc": "^2.0.61",
+    "@leyyo/http": "^2.0.75",
+    "@leyyo/http-fetch": "^2.0.31",
+    "@leyyo/rule-zod": "^2.0.14",
     "@leyyo/test": "^2.0.40",
     "avsc": "^5.7.9",
     "protobufjs": "^8.8.1"
