@@ -51,10 +51,13 @@ await brokers.get('main').publish('orders.order-created', { key: order.id, data:
 again a few times with a growing wait, then put aside where an operator can find it, and put back
 once the cause is fixed.
 
-**In NestJS.** Retries and dead letters are up to the transport. With RabbitMQ a team configures a
-dead letter exchange by hand (golevelup's `@golevelup/nestjs-rabbitmq` helps); the Kafka transport
-has no dead letter topic, so teams write their own catch-and-republish. Putting the messages back
-is a script nobody shares.
+**In NestJS.** `@Retry` of `@nestjs/resilience` runs a failed message handler again in the
+process, when it is on the handler itself: 3 attempts by default, with a wait that doubles from
+200 ms up to 30 s. Dead letters of a consumer are up to the transport: with RabbitMQ a team
+configures a dead letter exchange by hand (golevelup's `@golevelup/nestjs-rabbitmq` helps); the
+Kafka transport has no dead letter topic, so teams write their own catch-and-republish.
+`@nestjs/outbox` has a dead letter table with `requeue` for the messages of its own relay, not
+for a message read from a broker.
 
 **What Leyyo offers.** Every driver retries a failed message (`retries`, 3 by default) with a
 doubling wait (`retryDelayMs` 1000 up to `retryMaxDelayMs` 30000), then moves it to `<topic>.dlq`
@@ -87,8 +90,10 @@ leyyo run broker.replay orders.order-created --limit 500
 **Situation.** A handler calls a slow service and hangs. The message is neither done nor failed,
 the consumer's slot is taken, and on Kafka the poll interval passes and the group rebalances.
 
-**In NestJS.** A message handler has no time limit and no cancellation signal; a team wraps
-handlers in its own `Promise.race`, which leaves the hung work running next to the retry.
+**In NestJS.** `@Timeout` of `@nestjs/resilience` gives each attempt of a message handler a time
+budget, and `@Signal()` hands the handler the attempt's `AbortSignal`, aborted when the budget
+ends. A handler that ignores the signal keeps running in the background and its result is
+dropped; `@Timeout` has no grace period to wait for it.
 
 **What Leyyo offers.** One try takes at most `handlerTimeoutMs` (60000 by default). Then the try's
 `message.signal` is aborted with `HandlerTimeoutError`, and the broker waits `handlerGraceMs` (5 %
@@ -834,8 +839,12 @@ with a table of handled ids per service, each written a little differently, and 
 the hard parts: two pods that take the copies at the same moment, and a handler that failed after
 its id was written, whose retry is then dropped.
 
-**In NestJS.** `@nestjs/microservices` has no inbox: a handler gets every copy. The usual answer
-is a table or a Redis key written by hand in each handler, or a community package per transport.
+**In NestJS.** `@nestjs/microservices` itself has no inbox: a handler gets every copy. Two
+packages add one. `OutboxInbox` of `@nestjs/outbox` dedupes by message id per consumer: its
+`@OnOutboxMessage` handlers use it on their own, and an `@EventPattern` handler calls
+`process` or `processInTransaction` itself. `@Idempotent` of `@nestjs/idempotency` runs a
+microservice handler once per key (a property of the payload or a transport header) and answers a
+retry with the stored result.
 
 **What Leyyo offers.** The base drops the copy before the handler, on every driver. A message
 with an `event-id` header (the outbox's relay writes it) is claimed
@@ -877,7 +886,10 @@ when a pod dies between the handler and the finish, a copy runs, so a handler st
 service without a cache, or one that wants the window to survive a restart of its Redis, has a
 database already and wants the handled events there.
 
-**In NestJS.** There is no inbox to plug a store into; the table and its claim are the team's.
+**In NestJS.** The inbox of `@nestjs/outbox` takes a store of the service's own: a class with the
+three methods of `OutboxInboxStore` (`recordInbox`, `hasInbox`, `pruneInbox`), registered with
+`OutboxStorage.registerSource({ inbox })`. `@Idempotent` takes an `IdempotencyStore` the same
+way.
 
 **What Leyyo offers.** `brokerEventLedgers.attach(broker, ledger)` gives a broker any
 `BrokerEventLedger`: three calls (`claim`, `finish`, `release`) over a table of the service. It
@@ -912,8 +924,10 @@ and it has a database but no Redis, or does not want its inbox to vanish with a 
 table of handled ids by hand means the hard parts again: two pods that insert at the same moment,
 a hold that ended, a late release, and removing old rows.
 
-**In NestJS.** `@nestjs/microservices` has no inbox; the table, its unique key, its race and its
-cleanup job are the team's, per service and per database.
+**In NestJS.** `@nestjs/outbox` ships the inbox table for PostgreSQL (`PostgresOutboxStore`) and
+for MySQL and MariaDB (`MySqlOutboxStore`), with its unique key and its migrations; on another
+database the table is the team's. Nothing deletes old records: the service calls
+`OutboxInbox.prune` itself, from a job of its own.
 
 **What Leyyo offers.** `@leyyo/broker-records` keeps the inbox in one collection of a record store
 of `@leyyo/record`, on every database the record stores run on:
@@ -951,7 +965,9 @@ its own, and a consumer without messages has nothing to remove.
 or a late release that frees another delivery's claim, shows only under load, in production. A
 team that writes a ledger of its own (a table, another cache) has no way to know it is right.
 
-**In NestJS.** There is no inbox contract, so nothing to test against.
+**In NestJS.** `@nestjs/outbox/testing` exports `outboxInboxStoreContract()`: the contract of an
+inbox store as cases for any test runner, with concurrency cases on request (`concurrent`).
+`@nestjs/idempotency/testing` has `idempotencyStoreContract()` for its stores.
 
 **What Leyyo offers.** `ledgerSuite` of `@leyyo/broker-testing` is the contract as tests; every
 ledger of Leyyo runs it (memory, cache, records on memory, PostgreSQL and MySQL), and a ledger of
