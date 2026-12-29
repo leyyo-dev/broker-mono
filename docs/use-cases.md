@@ -73,7 +73,10 @@ leyyo run broker.replay orders.order-created --limit 500
 
 - The same dead letter topic name and headers on Kafka, RabbitMQ, NATS, SQS, Pub/Sub and Service
   Bus; a runbook written once works everywhere.
-- Data that fails `@Input` goes to the dead letters at once, without useless retries.
+- The retries are on for every handler and end in the dead letters on every broker; `@Retry` is
+  written on each handler and ends in whatever the transport does with a failed message.
+- Data that fails `@Input` goes to the dead letters at once. Skipping the useless retries is at
+  parity: `@Retry` does not repeat an error with a 4xx status either (except 408 and 429).
 - A dead letter keeps no credentials: the headers the logger masks (`authorization`, `cookie`,
   ...) are dropped.
 - A replay sends each message before it leaves the dead letters: a stop sends it twice, never
@@ -93,7 +96,8 @@ the consumer's slot is taken, and on Kafka the poll interval passes and the grou
 **In NestJS.** `@Timeout` of `@nestjs/resilience` gives each attempt of a message handler a time
 budget, and `@Signal()` hands the handler the attempt's `AbortSignal`, aborted when the budget
 ends. A handler that ignores the signal keeps running in the background and its result is
-dropped; `@Timeout` has no grace period to wait for it.
+dropped; `@Timeout` has no grace period to wait for it, so with `@Retry` the next attempt runs
+beside it. A handler without the decorator, on itself or its class, has no limit.
 
 **What Leyyo offers.** One try takes at most `handlerTimeoutMs` (60000 by default). Then the try's
 `message.signal` is aborted with `HandlerTimeoutError`, and the broker waits `handlerGraceMs` (5 %
@@ -114,8 +118,12 @@ await broker.subscribe({
 
 **What it brings.**
 
-- A hung handler is found and logged, never silent.
-- Work started by the handler (a `fetch`, a driver call) is told to stop.
+- Every handler has a limit without a decorator, so a hung one nobody thought of is found and
+  logged too.
+- Two tries of one message never run side by side in the process, also when a handler ignores its
+  signal.
+- Work started by the handler (a `fetch`, a driver call) is told to stop; at parity with
+  `@Timeout` and `@Signal()`.
 - Where the server lends a message for a while (SQS visibility, NATS `working()`, a RabbitMQ
   channel), a lease that cannot be kept aborts the handler too (fencing), so it never runs next to
   the consumer that has the message now.
@@ -370,8 +378,11 @@ here for teams that want request/reply between services over a broker.
 waits forever, the start of a consumer never ends, and a pod that is told to stop hangs on the
 close of its connection until Kubernetes kills it.
 
-**In NestJS.** Each client has its own timeouts, or none: kafkajs times out some requests, amqplib
-waits on a channel without end, and a `close()` that never answers holds the shutdown hook.
+**In NestJS.** The transports leave the limit to their client library: kafkajs gives each request
+30 s by default (`requestTimeout`) and tries it again, and the RabbitMQ transport sets no limit on a
+publish. The caller may put one on the observable of `emit` (`timeout` of rxjs), call by call.
+`gracePeriod` (10 s) limits how long a closing server waits for its running handlers, not the close
+of the connection itself.
 
 **What Leyyo offers.** Every call of a driver (the open, a publish, the start of a consumer, the
 health check, the close) takes at most `callTimeoutMs` (120000 by default; 0 turns the limit off).
@@ -381,7 +392,8 @@ with one warning.
 
 **What it brings.**
 
-- A silent server costs one call its time limit, not the whole pod.
+- A silent server costs one call its time limit, not the whole pod: one option for every call and
+  every broker, instead of a setting per client library.
 - Startup and shutdown have an upper bound a team can count on.
 - A late answer cannot leave a consumer running that nobody waits for.
 
@@ -394,8 +406,10 @@ with one warning.
 **Situation.** The broker's server restarts during a deploy, or the cloud removes an idle
 subscription. The service should pick up where it was, without a restart of its pods.
 
-**In NestJS.** Reconnecting is up to each client: kafkajs retries, amqplib does not (golevelup
-adds `amqp-connection-manager`), and a subscription deleted on the server is not created again.
+**In NestJS.** The Kafka and RabbitMQ transports come back by themselves too: kafkajs retries, and
+the RabbitMQ transport connects through `amqp-connection-manager`, without end by default, and sets
+its queue and consumer up again when the server cancels the consumer. The microservices package has
+no transport for JetStream, SQS, Pub/Sub or Service Bus; those are a custom strategy's work.
 
 **What Leyyo offers.** A lost connection is opened again with waits that double from 1 s up to
 30 s, spread by 20 % so the pods do not come back at once. A NATS consumer removed on the server,
@@ -404,7 +418,8 @@ an SQS broadcast queue removed under its consumer are created again with their c
 
 **What it brings.**
 
-- A restart of the server is a pause in the logs, not an incident.
+- A restart of the server is a pause in the logs, not an incident; at parity on Kafka and
+  RabbitMQ, the same on every other broker.
 - The pods do not storm the server together when it comes back.
 - A stop is never mistaken for a lost connection: it opens nothing again.
 
@@ -437,7 +452,9 @@ touches them; the tuning fields (retries, waits, timeouts) stay open and apply t
 **Situation.** A pod is told to stop. Its handlers are in the middle of their work; the drain
 should tell them to stop, not wait out the full handler timeout.
 
-**In NestJS.** `enableShutdownHooks` closes the transports; running handlers are not told.
+**In NestJS.** With `enableShutdownHooks` the transports close: Kafka waits for the handlers in
+flight up to `gracePeriod` (10 s), the others do so with `gracefulShutdown: true`. The handlers are
+not told, so each wait lasts until they end or the period does.
 
 **What Leyyo offers.** A stop of a subscription, a pause and `close()` abort the `message.signal`
 of the running tries with `BrokerUnavailableError` (`op: 'stop'`). Such a try is not tried again
@@ -791,9 +808,11 @@ accept. The consumer was down for an hour, and on its return it finds a thousand
 is over. Running them sends mails about offers that no longer exist and holds back the fresh ones
 behind them.
 
-**In NestJS.** A message has no deadline; a team puts an `expiresAt` into every payload and checks
-it at the top of every handler, or sets a TTL where the transport has one (RabbitMQ, SQS retention),
-which Kafka and NATS consumers do not get.
+**In NestJS.** Two transports pass on an expiry of their broker, given per message: `expiration` of
+`RmqRecordBuilder` (RabbitMQ, milliseconds) and `messageExpiryInterval` of `MqttRecordBuilder` (MQTT
+5, seconds). The broker then drops the late message itself. Kafka, NATS and Redis have none: a team
+puts an `expiresAt` into the payload and checks it at the top of every handler. On no transport does
+a handler learn how much time is left.
 
 **What Leyyo offers.** A publish may give its message a `deadline` (a `Date` or epoch
 milliseconds), written to the `Deadline` header as ISO 8601 in UTC. On every driver a message past
@@ -812,7 +831,8 @@ await main.publish('orders.offer-made', {
 
 **What it brings.**
 
-- One option instead of a field and a check in every payload and handler, the same on six brokers.
+- One option, the same on six brokers. It is ahead where the broker has no expiry of its own
+  (Kafka, NATS); on RabbitMQ dropping a late message is at parity.
 - Late messages are counted (`result="expired"`) and logged, never run and never mixed into the
   dead letters, which stay the list of real failures.
 - A handler that calls other services passes the time left on, so nobody works past the deadline.
@@ -844,7 +864,8 @@ packages add one. `OutboxInbox` of `@nestjs/outbox` dedupes by message id per co
 `@OnOutboxMessage` handlers use it on their own, and an `@EventPattern` handler calls
 `process` or `processInTransaction` itself. `@Idempotent` of `@nestjs/idempotency` runs a
 microservice handler once per key (a property of the payload or a transport header) and answers a
-retry with the stored result.
+retry with the stored result, for 24 hours by default (`ttl`); its lock holds across pods in a
+shared store and ends by itself when the pod dies.
 
 **What Leyyo offers.** The base drops the copy before the handler, on every driver. A message
 with an `event-id` header (the outbox's relay writes it) is claimed
@@ -862,8 +883,12 @@ BrokerKafka.create()
 
 **What it brings.**
 
-- No code in a handler: a second copy within the window never reaches it (broker-t493), and two
-  copies taken at the same moment run it once (broker-t495).
+- No code and no decorator in a handler: a second copy within the window never reaches it
+  (broker-t493). `@Idempotent` is written on each handler, and `OutboxInbox` is called in each
+  `@EventPattern` handler.
+- Two copies taken at the same moment run it once, also in two pods (broker-t495). `@Idempotent`
+  runs it once too, but fails the copy that comes meanwhile (`IDEMPOTENCY_KEY_IN_USE`) instead of
+  holding it; `OutboxInbox.process` holds it, within one process only.
 - A pod that dies in the handler loses nothing: the copy another pod holds runs once the claim of
   the dead one ran out (broker-t594).
 - A handler that fails keeps its retries: its event is free for the next delivery (broker-t494).
@@ -871,6 +896,9 @@ BrokerKafka.create()
   it; a message without an `event-id` is never taken for a copy (broker-t496).
 - The window has an end (`eventWindowMs`, 24 hours by default), so the ledger never grows without
   bound (broker-t497).
+- NestJS is ahead in one case: `processInTransaction` of `OutboxInbox` records the message in the
+  transaction of the handler's own writes, so those writes happen exactly once. The ledger here is
+  written outside that transaction.
 
 **Why it is shaped this way.** It is the broker's own ledger, not `@Idempotent` of
 `@leyyo/caller-idempotency` (decided 2026-12-23): the key is in the envelope, not in the data, a
@@ -907,7 +935,7 @@ brokerEventLedgers.attach('main', {
 **What it brings.**
 
 - The same drop, count and release as with a cache, on the store the service already runs
-  (broker-t498).
+  (broker-t498). Plugging in a store is at parity with NestJS; the handlers stay as they are.
 - A store that is down never runs a message unasked: the delivery is given back and comes again;
   a finish that fails leaves the message settled, with a warning (broker-t499).
 
@@ -943,7 +971,8 @@ BrokerInboxRecords.create().configure({ store: 'main' }).attach();
 
 - One record per event of a group in `leyyo_broker_inbox`, claimed by one insert the database
   decides, released at the revision read; times by the database's clock, so pods with different
-  clocks agree (broker-t511, broker-t512).
+  clocks agree (broker-t511, broker-t512). On PostgreSQL and MySQL a ready table is at parity; the
+  other databases of the record stores are what it adds.
 - Two pods on one store run an event once per group, and a failed try gives its claim back
   (broker-t517).
 - Old rows go by themselves: a claim removes the ended ones in the background, at most every 10
@@ -980,6 +1009,8 @@ ledgerSuite('our inbox', async () => ({ ledger: new OurInbox(database) }));
 ```
 
 **What it brings.**
+
+A ready contract for a store of the service's own is at parity with NestJS. What this one checks:
 
 - Twenty claims of one event at once: exactly one token, also when a hold just ran out
   (broker-t505); a hold that blocks until its time passed (broker-t504, broker-t506).
@@ -1089,6 +1120,13 @@ so a DTO may be reordered freely.
 - Health checks per broker (`broker-<name>` on `/infra/ready`): Nest has `@nestjs/terminus`
   indicators for some transports; Leyyo asks each server one cheap question.
 - A memory broker (`BrokerMemory`) for tests.
+- Retries of a failed handler in the process with a growing wait (`@Retry` of
+  `@nestjs/resilience`), and a time limit per attempt with an `AbortSignal` (`@Timeout`,
+  `@Signal()`). Leyyo has them on for every handler; the dead letters after them and the grace
+  period are what it adds.
+- Dropping a second copy of a message (`@Idempotent` of `@nestjs/idempotency`, `OutboxInbox` of
+  `@nestjs/outbox`), a store of the service's own for it, and a contract suite to test that store.
+- An expiry per message on RabbitMQ (`expiration` of `RmqRecordBuilder`).
 
 **broker-u29** broker-t168, broker-t135, broker-t218, broker-t260
 
