@@ -18,6 +18,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Common interfaces and providers for connecting to message brokers._
+
 🟩 leyyo
 🟩 monorepo
 
