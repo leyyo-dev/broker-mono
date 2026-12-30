@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.118 (2026-12-30)
+
+test: the hub tests run against MemoryHub of @leyyo/common-testing
+
 ## 2.0.117 (2026-12-28)
 
 Kafka lists its dead letters with a reader of its own that commits nothing (broker-655)

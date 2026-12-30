@@ -10,6 +10,7 @@ import {
   type MessagingHook,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
+import { MemoryHub } from '@leyyo/common-testing';
 import { brokers, type BrokerBase } from '@leyyo/broker';
 import { BrokerMemory } from '@leyyo/broker/testing';
 import { openMemory } from './fixtures/support.ts';
@@ -164,8 +165,8 @@ describe('endpoints read again for a late hook (leyyo/common-mono docs/hooks.md,
       purpose: 'billing',
       handler: () => Promise.resolve(),
     });
-    const central = testTool.transport();
-    hub.use(central);
+    const central = MemoryHub.create();
+    hub.use(central.transport());
     await testTool.settle();
     testMatch.same(
       central.sent
